@@ -1,6 +1,7 @@
 import type {
   CompactionOutcome,
   CompactionReason,
+  SteerSource,
   TranscriptCompactor,
 } from "@coding-agent/agent-core";
 import type { Message, UserMessage } from "@coding-agent/ai";
@@ -28,6 +29,8 @@ export interface TranscriptCompactorBinding extends ThresholdSettings {
   readonly carriedMessages: number;
   // The latest compaction of the carried Transcript, as the Session Controller folded it.
   readonly latestCompaction: LatestCompaction | undefined;
+  // The indices of the Person Messages in the carried Transcript, as the Session file folds them.
+  readonly carriedPersonMessages: readonly number[];
   // Called at most once, the first time the thrash guard keeps a due compaction from running.
   readonly onThrashGuard: () => void;
 }
@@ -42,6 +45,24 @@ interface ReturnedCompaction {
 const assistantMessagesFrom = (transcript: readonly Message[], from: number): number =>
   transcript.slice(from).filter(({ role }) => role === "assistant").length;
 
+/** The TranscriptCompactor of one Agent Run, and the wrapper that tells it the Steers taken. */
+export interface RunTranscriptCompactor extends TranscriptCompactor {
+  // Wraps the run's SteerSource, so that the port knows the text of every Steer the run takes.
+  steersFor(source: SteerSource): SteerSource;
+}
+
+type TakenSteer = ReturnType<SteerSource["take"]>;
+
+/**
+ * The indices of the user messages with string content from `from` on: the safe side when no
+ * record tells the Person Messages of a carried Transcript apart (ADR 0013 §10, CDA-559).
+ */
+export function stringUserMessages(transcript: readonly Message[], from: number): number[] {
+  return transcript.flatMap((message, index) =>
+    index >= from && message.role === "user" && typeof message.content === "string" ? [index] : [],
+  );
+}
+
 /**
  * The TranscriptCompactor of one Agent Run (ADR 0013 §1, §6). It tracks its own compactions, so it
  * knows where the messages after the latest compaction begin, and counts the `threshold`
@@ -50,10 +71,18 @@ const assistantMessagesFrom = (transcript: readonly Message[], from: number): nu
  */
 export function createTranscriptCompactor(
   binding: TranscriptCompactorBinding,
-): TranscriptCompactor {
+): RunTranscriptCompactor {
   let latest = binding.latestCompaction;
   let taskIndex: number | undefined = binding.carriedMessages;
   let prompt: string | undefined;
+  // The Person Messages other than the prompt: the carried ones, then the Steers of this run.
+  let personMessages = binding.carriedPersonMessages.filter(
+    (index) => index < binding.carriedMessages,
+  );
+  // The texts of the Steers taken but not found in the Transcript yet, oldest first, and the
+  // index from which the Transcript has not been looked through for them.
+  const takenSteers: string[] = [];
+  let lookedThrough = binding.carriedMessages + 1;
   // Where the messages after this port's latest compaction begin: each Model Turn since then has
   // added one Assistant Message from there.
   let turnsFrom: number | undefined;
@@ -77,13 +106,54 @@ export function createTranscriptCompactor(
     if (taskIndex !== undefined) {
       taskIndex = taskIndex < compaction.cutPoint ? undefined : taskIndex - compaction.cutPoint + 1;
     }
+    personMessages = personMessages
+      .filter((index) => index >= compaction.cutPoint)
+      .map((index) => index - compaction.cutPoint + 1);
+    lookedThrough = Math.max(1, lookedThrough - compaction.cutPoint + 1);
     if (compaction.reason === "threshold") consecutive += 1;
     if (consecutive >= THRASH_GUARD_LIMIT) stopped = true;
   }
 
+  // Agent Core appends each Steer it takes as a user message with exactly the Steer's text, in the
+  // order taken. Only a message with the text of the next Steer not found yet counts. Verification
+  // feedback with that same text could be taken for it, and the copied text is the same.
+  function findSteers(transcript: readonly Message[]): void {
+    for (let index = lookedThrough; index < transcript.length; index += 1) {
+      const message = transcript[index];
+      if (takenSteers.length === 0) break;
+      if (message?.role === "user" && message.content === takenSteers[0]) {
+        personMessages.push(index);
+        takenSteers.shift();
+      }
+    }
+    lookedThrough = Math.max(lookedThrough, transcript.length);
+  }
+
+  function remember(steer: TakenSteer): TakenSteer {
+    if (typeof steer?.text === "string") takenSteers.push(steer.text);
+    return steer;
+  }
+
   return {
+    steersFor(source) {
+      const { takeAll } = source;
+      return {
+        take: () => remember(source.take()),
+        ...(takeAll === undefined
+          ? {}
+          : {
+              takeAll: () => {
+                const taken = takeAll.call(source);
+                if (Array.isArray(taken)) for (const steer of taken) remember(steer);
+                return taken;
+              },
+            }),
+      };
+    },
+
     shouldCompact({ transcript }) {
       catchUp(transcript);
+      findSteers(transcript);
       const due = isCompactionDue({
         ...binding,
         transcript,
@@ -105,6 +175,7 @@ export function createTranscriptCompactor(
 
     async compact({ transcript, reason }, { signal, telemetry }): Promise<CompactionOutcome> {
       catchUp(transcript);
+      findSteers(transcript);
       const resolved = binding.summaryModel?.();
       if (resolved?.ok === false) return { outcome: "failed", message: resolved.message };
       const outcome = await runCompaction({
@@ -117,6 +188,7 @@ export function createTranscriptCompactor(
         repoRoot: binding.repoRoot,
         latestCompaction: latest,
         currentTask: prompt === undefined ? undefined : { prompt, index: taskIndex },
+        personMessages,
         systemPromptAndToolsTokens: binding.systemPromptAndToolsTokens,
       });
       if (outcome.outcome === "compacted") {

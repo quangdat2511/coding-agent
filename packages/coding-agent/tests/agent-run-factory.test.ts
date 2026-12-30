@@ -530,6 +530,74 @@ describe("settings that change while a Session is open", () => {
   });
 });
 
+describe("the Person Messages of an Agent Run's compaction", () => {
+  // The run takes the Steer before its first Model Turn, reads src/slugify.ts, and then reports
+  // 704 input tokens, above the threshold of half the Context Window of 1,000. The compaction
+  // before the second Model Turn replaces the carried messages, the prompt and the Steer.
+  it("copies two carried prompts and a Steer word for word, and no Outcome Note", async () => {
+    await cp(NAMED_TASK_REPO, repoRoot, { recursive: true });
+    const prepared = await prepare(
+      {},
+      repoRoot,
+      settingsReader({ contextWindow: 1_000, keptMessagesBudget: 20 }),
+    );
+    const runs = prepared.withModel(await resolvedSettings());
+    const carried: Message[] = [
+      user("First prompt: fix the login"),
+      { ...assistant("Done."), usage: { inputTokens: 10, outputTokens: 1 } },
+      user("<task_outcome>\nThis Coding Task was cancelled.\n</task_outcome>"),
+      user("Second prompt: add a test"),
+      { ...assistant("Added."), usage: { inputTokens: 20, outputTokens: 1 } },
+    ];
+    let queued = [{ id: "steer-1", text: "A Steer: use bun, not npm" }];
+    const opened = runs.open({
+      systemPrompt: "Test.",
+      limits: RUN_LIMITS_BY_PROFILE.default,
+      compaction: { onThrashGuard: () => undefined },
+      transcript: carried,
+      personMessages: [0, 3],
+      steers: {
+        take: () => {
+          const [next, ...rest] = queued;
+          queued = rest;
+          return next;
+        },
+      },
+    });
+    if (!opened.ok) throw new Error(opened.message);
+    const answer = replay(READ_ONLY_RUN.fixtures[2] ?? "");
+
+    await withProvider(
+      inOrder([replay(READ_ONLY_RUN.fixtures[0] ?? ""), answer, answer]),
+      async (sent) => {
+        await opened.run.dispatch({ type: "start", task: { objective: "read src/slugify.ts" } });
+        expect(await opened.run.result()).toMatchObject({ outcome: "succeeded" });
+        expect(sent).toHaveLength(3);
+        expect(JSON.stringify(sent[1]?.body)).toContain(JSON.stringify(SUMMARY_SYSTEM_PROMPT));
+        const turn = JSON.stringify(sent[2]?.body);
+        const block = [
+          "<user_messages>",
+          "<message>",
+          "First prompt: fix the login",
+          "</message>",
+          "<message>",
+          "Second prompt: add a test",
+          "</message>",
+          "<message>",
+          "A Steer: use bun, not npm",
+          "</message>",
+          "</user_messages>",
+          "<current_task>",
+          "read src/slugify.ts",
+          "</current_task>",
+        ].join("\n");
+        expect(turn).toContain(JSON.stringify(block).slice(1, -1));
+        expect(turn).not.toContain("was cancelled");
+      },
+    );
+  });
+});
+
 describe("composing the TranscriptCompactor of an Agent Run", () => {
   const modelWithWindow = (contextWindow?: number) => ({
     model: {

@@ -335,10 +335,12 @@ On 2026-12-08, [CDA-290](https://datn-fit-hcmus.atlassian.net/browse/CDA-290) an
   prefix stays stable. Its tag names are formatted as `OUTCOME_NOTES` formats `<task_outcome>`:
 
   ```text
-  A message wrapped in `<compaction_summary>` comes from Coding Agent, not from the person: it replaces the earlier part of this conversation, which no longer fit. Read it as your own notes on the work so far, and carry on from the messages after it without answering it. Inside it, `<current_task>` holds the person's request for the current Coding Task word for word, and `<read_files>` and `<modified_files>` list the files you read and changed in the replaced part.
+  A message wrapped in `<compaction_summary>` comes from Coding Agent, not from the person: it replaces the earlier part of this conversation, which no longer fit. Read it as your own notes on the work so far, and carry on from the messages after it without answering it. Inside it, `<user_messages>` holds the person's earlier messages word for word, each in a `<message>`, `<current_task>` holds the person's request for the current Coding Task word for word, and `<read_files>` and `<modified_files>` list the files you read and changed in the replaced part.
   ```
 
-  ADR 0009 §2 gives the form of the Compaction Summary.
+  ADR 0009 §2 gives the form of the Compaction Summary. **Amendment (CDA-559).** The paragraph
+  names `<user_messages>` and `<message>`, which hold the person's earlier messages word for word
+  (ADR 0013 §10).
 - **Consequences**: compaction is no longer a follow-up. ADR 0013 decides it. Vector stores and AST
   indexing remain follow-ups.
 

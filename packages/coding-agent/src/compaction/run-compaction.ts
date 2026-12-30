@@ -18,6 +18,8 @@ export interface RunCompactionInput {
   // The latest compaction of the Transcript, when message 0 is its Compaction Summary.
   readonly latestCompaction: LatestCompaction | undefined;
   readonly currentTask: CurrentCodingTask | undefined;
+  // The indices of the Person Messages in `transcript`, the current Coding Task's prompt left out.
+  readonly personMessages: readonly number[];
   readonly systemPromptAndToolsTokens: number;
   // A Manual Compaction's focus text.
   readonly focus?: string;
@@ -38,6 +40,7 @@ export async function runCompaction(input: RunCompactionInput): Promise<Compacti
     previousCompaction:
       latestCompaction === undefined ? undefined : { details: latestCompaction.details },
     currentTask: input.currentTask,
+    personMessages: input.personMessages,
   });
   if (!planned.ok) return { outcome: "failed", message: planned.message };
   const { plan } = planned;

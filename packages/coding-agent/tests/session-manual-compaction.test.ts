@@ -233,6 +233,36 @@ describe("session.compact", () => {
     expect(next?.latestCompaction).toEqual({ details: record.details, lengthAfter: 2 });
   });
 
+  it("copies the earlier prompts word for word into <user_messages>, from the Session's log", async () => {
+    const started = start();
+    const { controller, summaryModel, saved } = started;
+    await runTask(started, "  first  prompt ");
+    await runTask(started, "second prompt");
+
+    await compactionIdOf(started);
+    await waitFor(() => summaryModel.sent.length === 1, "the summary request");
+    summaryModel.answer("## Goal\nRun the tests");
+    await controller.idle();
+
+    const record = saved.compactions[0];
+    if (record?.outcome !== "completed") throw new Error("not completed");
+    expect(record.details?.userMessages).toEqual(["  first  prompt ", "second prompt"]);
+    expect(record.summary.content).toContain(
+      "<user_messages>\n<message>\n  first  prompt \n</message>\n<message>\nsecond prompt\n" +
+        "</message>\n</user_messages>",
+    );
+    expect(record.summary.content).not.toContain("<current_task>");
+
+    // A later Coding Task's run knows where the Person Messages of its Transcript are: the summary
+    // and the answers are none.
+    await runTask(started, "third prompt");
+    await runTask(started, "fourth prompt");
+    const next = started.requests.at(-1);
+    expect(next?.transcript?.[0]).toEqual(record.summary);
+    expect(next?.transcript?.[2]).toEqual(user("third prompt"));
+    expect(next?.personMessages).toEqual([2]);
+  });
+
   it("takes focus text of 2,000 code points, trimmed, with Vietnamese letters and emoji", async () => {
     const started = start();
     await runTask(started, "first");

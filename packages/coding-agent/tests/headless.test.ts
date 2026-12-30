@@ -2296,14 +2296,18 @@ describe("a headless run that compacts", () => {
             usage: { inputTokens: 2_000, outputTokens: 100 },
           },
         });
-        const { contextTokensBefore, contextTokensAfter, ...details } = (completed?.data.details ??
-          {}) as Record<string, unknown>;
-        // The kept messages hold the read, so the replaced ones read no file.
+        const { contextTokensBefore, contextTokensAfter, userMessages, ...details } = (completed
+          ?.data.details ?? {}) as Record<string, unknown>;
+        // The kept messages hold the read, so the replaced ones read no file. The replaced prompt
+        // is copied whole and is the current one (ADR 0013 §10, CDA-559).
         expect(details).toEqual({
           notes: "## Goal\nFix slugify.",
           readFiles: [],
           modifiedFiles: [],
+          currentTaskAt: 0,
+          userMessagesLeftOut: 0,
         });
+        expect(userMessages).toEqual([expect.stringMatching(/^Add a failing test/)]);
         expect(contextTokensBefore).toBeGreaterThan(THRESHOLD);
         expect(contextTokensAfter).toBeLessThan(THRESHOLD);
 

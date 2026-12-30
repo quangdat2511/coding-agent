@@ -70,6 +70,7 @@ function planned(overrides: Partial<Parameters<typeof planCompaction>[0]>): Comp
     repoRoot: root,
     previousCompaction: undefined,
     currentTask: undefined,
+    personMessages: [],
     ...overrides,
   });
   if (!result.ok) throw new Error(result.message);
@@ -173,12 +174,23 @@ describe("the summary request's context", () => {
     );
   });
 
-  it("leaves out a current Coding Task above 8,000 estimated tokens", () => {
-    const prompt = sized(8_001);
+  it("sends a current Coding Task above 8,000 estimated tokens whole", () => {
+    const prompt = sized(20_000);
     const transcript = [user(prompt), assistant(sized(200)), user("next"), assistant("ok")];
     const plan = planned({ transcript, currentTask: { prompt, index: 0 } });
 
-    expect(userMessageOf(summaryRequestContext(plan))).not.toContain("<current_task>\n");
+    expect(userMessageOf(summaryRequestContext(plan))).toContain(
+      `<current_task>\n${prompt}\n</current_task>`,
+    );
+  });
+
+  it("says that the person's own messages are kept beside the notes", () => {
+    for (const instructions of [FIRST_COMPACTION_INSTRUCTIONS, REPEATED_COMPACTION_INSTRUCTIONS]) {
+      expect(instructions).toEndWith(
+        "Coding Agent keeps the person's own messages word for word beside your notes, in " +
+          "<user_messages> and <current_task>, so the notes need not repeat them.",
+      );
+    }
   });
 
   it("leaves both reasoning text and signatures out of the summary request", () => {

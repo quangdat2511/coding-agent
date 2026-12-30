@@ -19,6 +19,15 @@ interface FoldedTranscript {
   readonly latestCompaction?: LatestCompaction;
 }
 
+// The fold, with one mark per message of `transcript`: true for a Person Message (ADR 0013 §10).
+interface MarkedTranscript extends FoldedTranscript {
+  readonly marks: boolean[];
+}
+
+type MarkedFold =
+  | ({ readonly ok: true } & MarkedTranscript)
+  | { readonly ok: false; readonly reason: string };
+
 export type TranscriptFold =
   | ({ readonly ok: true } & FoldedTranscript)
   | { readonly ok: false; readonly reason: string };
@@ -27,8 +36,76 @@ type Compaction = CompactionCompletedEvent["data"];
 
 const isRunEvent = (entry: SessionLogEntry): entry is RunEvent => "sequence" in entry;
 
-function compacted(transcript: readonly Message[], compaction: Compaction): TranscriptFold {
-  if (compaction.outcome !== "completed") return { ok: true, transcript: [...transcript] };
+// The marks of the messages that a slice of one run's events appends, in the order that
+// transcriptFromRunEvents appends them. A compaction never falls inside the slice.
+function marksOf(events: readonly RunEvent[]): boolean[] {
+  const marks: boolean[] = [];
+  for (const event of events) {
+    switch (event.type) {
+      case "run_started":
+      case "steer_taken":
+        marks.push(true);
+        break;
+      case "assistant_message_completed":
+        if (event.data.outcome === "completed") marks.push(false);
+        break;
+      case "tool_call_completed":
+        marks.push(false);
+        break;
+      case "verification_completed":
+        if (event.data.feedback !== undefined) marks.push(false);
+        break;
+      case "run_settled":
+        if (event.data.outcomeNote !== undefined) marks.push(false);
+        break;
+      // A completed compaction never falls inside the slice, and the other ones append nothing.
+      case "compaction_completed":
+      case "tool_call_queued":
+      case "cancellation_requested":
+      case "runtime_limit_reached":
+      case "model_turn_started":
+      case "assistant_message_started":
+      case "assistant_content_delta":
+      case "model_turn_completed":
+      case "candidate_completion_detected":
+      case "approval_requested":
+      case "approval_resolved":
+      case "tool_execution_started":
+      case "tool_execution_progress":
+      case "verification_started":
+      case "verification_progress":
+      case "compaction_started":
+        break;
+      default: {
+        // A new Run Event fails typecheck here until it is listed. At run time, foldSlice still
+        // falls back to the safe side when the marks do not match.
+        const unhandled: never = event;
+        void unhandled;
+        break;
+      }
+    }
+  }
+  return marks;
+}
+
+// Folds a slice of one run's events onto `carried`. If the marks do not match the messages that
+// Agent Core appended, the safe side holds: every appended user message with string content
+// counts as a Person Message, so it is copied and never lost.
+function foldSlice(carried: MarkedTranscript, events: readonly RunEvent[]): MarkedTranscript {
+  const transcript = transcriptFromRunEvents(carried.transcript, events);
+  const appended = transcript.slice(carried.transcript.length);
+  let marks = marksOf(events);
+  if (marks.length !== appended.length) {
+    marks = appended.map(({ role, content }) => role === "user" && typeof content === "string");
+  }
+  return { ...carried, transcript, marks: [...carried.marks, ...marks] };
+}
+
+function compacted(carried: MarkedTranscript, compaction: Compaction): MarkedFold {
+  const { transcript } = carried;
+  if (compaction.outcome !== "completed") {
+    return { ok: true, ...carried, transcript: [...transcript], marks: [...carried.marks] };
+  }
   const applied = applyCompaction(transcript, keepFromOf(transcript), compaction);
   if (!applied.ok) {
     return {
@@ -36,9 +113,12 @@ function compacted(transcript: readonly Message[], compaction: Compaction): Tran
       reason: `compaction ${compaction.compactionId} cannot be applied: ${applied.reason}`,
     };
   }
+  const kept = applied.transcript.length - 1;
   return {
     ok: true,
     transcript: applied.transcript,
+    // The Compaction Summary is no Person Message. The Kept Messages keep their marks.
+    marks: [false, ...carried.marks.slice(carried.marks.length - kept)],
     latestCompaction: {
       ...(applied.details === undefined ? {} : { details: applied.details }),
       lengthAfter: applied.transcript.length,
@@ -47,41 +127,39 @@ function compacted(transcript: readonly Message[], compaction: Compaction): Tran
 }
 
 // No Tool Call spans a compaction, since one runs only between Model Turns.
-function foldRun(carried: FoldedTranscript, events: readonly RunEvent[]): TranscriptFold {
-  let folded = carried;
+function foldRun(carried: MarkedTranscript, events: readonly RunEvent[]): MarkedFold {
+  let run = carried;
   let from = 0;
   for (const [index, event] of events.entries()) {
     if (event.type !== "compaction_completed" || event.data.outcome !== "completed") continue;
-    const next = compacted(
-      transcriptFromRunEvents(folded.transcript, events.slice(from, index)),
-      event.data,
-    );
+    const next = compacted(foldSlice(run, events.slice(from, index)), event.data);
     if (!next.ok) return next;
-    folded = { ...folded, ...next };
+    run = { ...run, ...next };
     from = index + 1;
   }
-  return {
-    ok: true,
-    ...folded,
-    transcript: transcriptFromRunEvents(folded.transcript, events.slice(from)),
-  };
+  return { ok: true, ...foldSlice(run, events.slice(from)) };
 }
 
-export function transcriptOf(log: readonly SessionLogEntry[]): TranscriptFold {
+function foldLog(log: readonly SessionLogEntry[]): MarkedFold {
   const runs = Map.groupBy(log.filter(isRunEvent), ({ runId }) => runId);
   const interruptedRuns = new Set(
     log.flatMap((entry) => (entry.type === "interrupted" ? [entry.runId] : [])),
   );
   const openInterruptedRuns = new Set<string>();
   const deferredMessages: Message[] = [];
-  let folded: FoldedTranscript = { transcript: [] };
+  let folded: MarkedTranscript = { transcript: [], marks: [] };
+  // Every message that the log adds outside a run's events is no Person Message.
+  const pushOthers = (...messages: Message[]) => {
+    folded.transcript.push(...messages);
+    folded.marks.push(...messages.map(() => false));
+  };
 
   for (const entry of log) {
     if (entry.type === "interrupted") {
-      folded.transcript.push(...entry.toolResults.map(({ message }) => message), entry.outcomeNote);
+      pushOthers(...entry.toolResults.map(({ message }) => message), entry.outcomeNote);
       openInterruptedRuns.delete(entry.runId);
       if (openInterruptedRuns.size === 0 && deferredMessages.length > 0) {
-        folded.transcript.push(...deferredMessages);
+        pushOthers(...deferredMessages);
         deferredMessages.length = 0;
       }
       continue;
@@ -96,12 +174,12 @@ export function transcriptOf(log: readonly SessionLogEntry[]): TranscriptFold {
       if (openInterruptedRuns.size > 0) {
         deferredMessages.push(message);
       } else {
-        folded.transcript.push(message);
+        pushOthers(message);
       }
       continue;
     }
     if (entry.type === "compaction") {
-      const next = compacted(folded.transcript, entry);
+      const next = compacted(folded, entry);
       if (!next.ok) return next;
       folded = { ...folded, ...next };
       continue;
@@ -114,8 +192,37 @@ export function transcriptOf(log: readonly SessionLogEntry[]): TranscriptFold {
     folded = next;
     if (interruptedRuns.has(entry.runId)) openInterruptedRuns.add(entry.runId);
   }
-  folded.transcript.push(...deferredMessages);
+  pushOthers(...deferredMessages);
   return { ok: true, ...folded };
+}
+
+export function transcriptOf(log: readonly SessionLogEntry[]): TranscriptFold {
+  const fold = foldLog(log);
+  if (!fold.ok) return fold;
+  const { marks: _, ...transcript } = fold;
+  return transcript;
+}
+
+/** The Person Messages of the Transcript that a Session's log folds to, and its length. */
+export interface PersonMessagesFold {
+  readonly transcriptLength: number;
+  readonly personMessages: readonly number[];
+}
+
+/**
+ * The indices of the Person Messages in the Transcript that the log folds to (ADR 0013 §10): the
+ * prompts that opened Agent Runs (`run_started`) and the Steers (`steer_taken`). Outcome Notes,
+ * Verification feedback, Tool Results, Extension Messages and Compaction Summaries are not. The
+ * fold tells them apart by the record that added each message, never by its text. Undefined when
+ * the log does not fold.
+ */
+export function personMessagesOf(log: readonly SessionLogEntry[]): PersonMessagesFold | undefined {
+  const fold = foldLog(log);
+  if (!fold.ok) return undefined;
+  return {
+    transcriptLength: fold.transcript.length,
+    personMessages: fold.marks.flatMap((person, index) => (person ? [index] : [])),
+  };
 }
 
 const transcriptOrThrow = (fold: TranscriptFold): Message[] => {
@@ -133,4 +240,5 @@ export function carriedTranscriptOf(log: readonly SessionLogEntry[], runId: stri
 export const runTranscriptOf = (
   carried: readonly Message[],
   events: readonly RunEvent[],
-): Message[] => transcriptOrThrow(foldRun({ transcript: [...carried] }, events));
+): Message[] =>
+  transcriptOrThrow(foldRun({ transcript: [...carried], marks: carried.map(() => false) }, events));
