@@ -50,6 +50,7 @@ interface Run {
   readonly prepared: PrepareOutcome<typeof BashParams>;
   readonly outcome?: ToolOutcome;
   readonly progress: readonly string[];
+  readonly updates: readonly ToolProgress[];
 }
 
 interface RunOptions {
@@ -60,17 +61,19 @@ interface RunOptions {
 async function run(input: BashInput, options: RunOptions = {}): Promise<Run> {
   const tool = bashTool(launcherFor());
   const progress: string[] = [];
+  const updates: ToolProgress[] = [];
   const ctx: ExecuteContext = {
     workspace,
     signal: options.signal ?? new AbortController().signal,
     onProgress: (update: ToolProgress) => {
       progress.push(update.output);
+      updates.push(update);
       options.onProgress?.(update);
     },
   };
   const prepared = await tool.prepare(input, ctx);
-  if (!prepared.ok) return { prepared, progress };
-  return { prepared, outcome: await tool.execute(prepared.prepared, ctx), progress };
+  if (!prepared.ok) return { prepared, progress, updates };
+  return { prepared, outcome: await tool.execute(prepared.prepared, ctx), progress, updates };
 }
 
 async function outcomeOf(input: BashInput, options: RunOptions = {}) {
@@ -84,6 +87,7 @@ describe("running a command through bash", () => {
     expect(await outcomeOf({ command: "echo hello" })).toEqual({
       isError: false,
       content: "hello\n[exit code: 0]",
+      exitCode: 0,
     });
   });
 
@@ -95,6 +99,7 @@ describe("running a command through bash", () => {
         code: "NON_ZERO_EXIT",
         message: "oops\n[exit code: 3; partial changes may remain]",
       },
+      exitCode: 3,
     });
   });
 
@@ -179,6 +184,7 @@ describe("bounding a command", () => {
     expect(await outcomeOf({ command: "sleep 1" })).toEqual({
       isError: false,
       content: "(no output)\n[exit code: 0]",
+      exitCode: 0,
     });
   });
 
@@ -194,6 +200,8 @@ describe("bounding a command", () => {
         message: "started\n[timed out after 3000 ms; partial changes may remain]",
       },
     });
+    // The tool stopped the command, so it has no exit code.
+    expect(outcome).not.toHaveProperty("exitCode");
     expect(performance.now() - started).toBeLessThan(10_000);
   }, 15_000);
 
@@ -265,6 +273,8 @@ describe("bounding a command", () => {
 
     expect(codeOf(outcome)).toBe("SIGNAL");
     expect(outcome.content).toBe("(no output)\n[cancelled; partial changes may remain]");
+    // The command did not exit by itself, so it has no exit code.
+    expect(outcome).not.toHaveProperty("exitCode");
     expect(performance.now() - started).toBeLessThan(3_000);
   });
 
@@ -295,7 +305,7 @@ describe("bounding a command", () => {
       const pid = Number((await readFile(pidFile, "utf8")).trim());
       await Bun.sleep(1_200);
 
-      expect(outcome).toEqual({ isError: false, content: "done\n[exit code: 0]" });
+      expect(outcome).toEqual({ isError: false, content: "done\n[exit code: 0]", exitCode: 0 });
       expect(isAlive(pid)).toBe(true);
       process.kill(pid, "SIGKILL");
     },
@@ -311,7 +321,7 @@ describe("bounding a command", () => {
       },
     );
 
-    expect(outcome).toEqual({ isError: false, content: "one\ntwo\n[exit code: 0]" });
+    expect(outcome).toEqual({ isError: false, content: "one\ntwo\n[exit code: 0]", exitCode: 0 });
   });
 });
 
@@ -407,6 +417,26 @@ describe("reporting progress", () => {
 
     expect(progress.at(0)).toBe("one\n");
     expect(progress.at(-1)).toBe("one\ntwo\n");
+  });
+
+  it("says how many bytes the command has written so far beside the latest output", async () => {
+    const { updates } = await run({ command: "printf one; sleep 0.2; printf 'two é'" });
+
+    expect(updates.at(0)).toEqual({ output: "one", outputBytes: 3 });
+    expect(updates.at(-1)).toEqual({ output: "onetwo é", outputBytes: 9 });
+  });
+
+  it("counts all the output, stdout and stderr, when it is longer than the tail", async () => {
+    // 3,000 lines of 10 bytes on stdout and one line of 4 bytes on stderr: 30,004 bytes, far
+    // more than the 2,048 bytes of tail that Agent Core keeps.
+    const { updates, outcome } = await run({
+      command:
+        'i=0; while [ $i -lt 3000 ]; do printf "%09d\\n" $i; i=$((i+1)); done; echo err >&2; exit 2',
+    });
+
+    expect(updates.at(-1)?.outputBytes).toBe(30_004);
+    expect(updates.at(-1)?.output).toEndWith("000002999\nerr\n");
+    expect(outcome).toMatchObject({ isError: true, exitCode: 2 });
   });
 });
 

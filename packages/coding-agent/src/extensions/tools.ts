@@ -426,6 +426,9 @@ function normalizeOutcome(raw: unknown, redact: (text: string) => string): ToolO
   if (!isRecord(raw) || typeof raw.isError !== "boolean") {
     return invalidOutcome(redact);
   }
+  // A wrapped `bash` or `powershell` keeps the exit code of its command (ADR 0025 §6). A value
+  // that is not an integer is dropped, like the other fields this normalizes.
+  const exited = Number.isSafeInteger(raw.exitCode) ? { exitCode: raw.exitCode as number } : {};
 
   if (raw.isError) {
     const rawContent = typeof raw.content === "string" ? raw.content : "";
@@ -440,7 +443,10 @@ function normalizeOutcome(raw: unknown, redact: (text: string) => string): ToolO
           ? redact(rawError.message)
           : extractErrorFirstLine(redactedRawContent);
       const contentSource = redactedRawContent.length > 0 ? redactedRawContent : message;
-      return buildErrorOutcome(code, message, contentSource, Boolean(raw.truncated));
+      return {
+        ...buildErrorOutcome(code, message, contentSource, Boolean(raw.truncated)),
+        ...exited,
+      };
     }
 
     // Missing or invalid errorCode: normalize to TOOL_INTERNAL_ERROR with sanitized single-line
@@ -448,7 +454,10 @@ function normalizeOutcome(raw: unknown, redact: (text: string) => string): ToolO
     const candidate =
       isRecord(rawError) && typeof rawError.message === "string" ? rawError.message : rawContent;
     const message = sanitizeErrorMessage(candidate, redact);
-    return buildErrorOutcome("TOOL_INTERNAL_ERROR", message, message, Boolean(raw.truncated));
+    return {
+      ...buildErrorOutcome("TOOL_INTERNAL_ERROR", message, message, Boolean(raw.truncated)),
+      ...exited,
+    };
   }
 
   if (typeof raw.content !== "string") {
@@ -461,6 +470,7 @@ function normalizeOutcome(raw: unknown, redact: (text: string) => string): ToolO
     isError: false,
     content: bounded.content,
     ...(truncated ? { truncated: true } : {}),
+    ...exited,
     ...(raw.details !== undefined
       ? { details: raw.details as Readonly<Record<string, never>> }
       : {}),

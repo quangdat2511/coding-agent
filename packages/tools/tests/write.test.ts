@@ -27,7 +27,7 @@ import type {
 import type { Static } from "typebox";
 import { Value } from "typebox/value";
 import { createWorkspaceResolver, WriteParams, writeTool } from "../src/index.ts";
-import { writeToolWith } from "../src/write.ts";
+import { MAX_REPLACED_TEXT_BYTES, writeToolWith } from "../src/write.ts";
 import { noFifos, noModeBits, permissionsIgnored } from "./platform.ts";
 
 let sandbox: string;
@@ -601,6 +601,7 @@ describe("the two phases", () => {
         input: { path: "src/new/file.ts", content: "héllo\n" },
         paths: [join(repo, "src/new/file.ts") as RepoPath],
         summary: 'create "src/new/file.ts" (7 bytes); creates parent directories',
+        change: { after: "héllo\n" },
       },
     });
     expect(await readdir(repo)).toEqual([]);
@@ -615,8 +616,94 @@ describe("the two phases", () => {
         input: { path: "a b.ts", content: "new\n" },
         paths: [join(repo, "a b.ts") as RepoPath],
         summary: 'overwrite "a b.ts" (4 bytes)',
+        change: { before: "old\n", after: "new\n" },
       },
     });
+  });
+
+  it("gives the Approval no text before for a new file, and the text that execute writes", async () => {
+    const tool = writeTool();
+    const prepared = await tool.prepare({ path: "a.ts", content: "\uFEFFnew\r\n" }, context());
+    if (!prepared.ok) throw new Error(`expected a prepared call, got: ${prepared.message}`);
+
+    expect(prepared.prepared.change).toEqual({ after: "\uFEFFnew\r\n" });
+    expect(prepared.prepared.change).not.toHaveProperty("before");
+    expect(await tool.execute(prepared.prepared, context())).toMatchObject({ isError: false });
+    expect(await readFile(join(repo, "a.ts"), "utf8")).toBe("\uFEFFnew\r\n");
+  });
+
+  it("gives no change for an overwrite of a file that is not UTF-8 text, and still writes it", async () => {
+    await writeFile(join(repo, "image.bin"), Buffer.from([0xff, 0xfe, 0x00, 0xc3]));
+    const tool = writeTool();
+    const prepared = await tool.prepare({ path: "image.bin", content: "text\n" }, context());
+    if (!prepared.ok) throw new Error(`expected a prepared call, got: ${prepared.message}`);
+
+    expect(prepared.prepared).not.toHaveProperty("change");
+    expect(await tool.execute(prepared.prepared, context())).toMatchObject({ isError: false });
+    expect(await readFile(join(repo, "image.bin"), "utf8")).toBe("text\n");
+  });
+
+  it("gives no change for an overwrite of a file larger than 1 MiB, and does not read it", async () => {
+    await writeFile(join(repo, "big.log"), "x".repeat(MAX_REPLACED_TEXT_BYTES + 1));
+    let read = false;
+    const tool = writeToolWith(fs, {
+      ...fs,
+      open: async (path, flags) => {
+        const handle = await fs.open(path, flags);
+        return Object.assign(handle, {
+          readFile: (options: { signal: AbortSignal }) => {
+            read = true;
+            return handle.readFile(options);
+          },
+        });
+      },
+    });
+
+    const prepared = await tool.prepare({ path: "big.log", content: "small\n" }, context());
+    if (!prepared.ok) throw new Error(`expected a prepared call, got: ${prepared.message}`);
+    expect(prepared.prepared).not.toHaveProperty("change");
+    expect(read).toBe(false);
+  });
+
+  it("gives the text before of a file of exactly 1 MiB", async () => {
+    const before = "x".repeat(MAX_REPLACED_TEXT_BYTES);
+    await writeFile(join(repo, "a.ts"), before);
+    const prepared = await writeTool().prepare({ path: "a.ts", content: "new\n" }, context());
+    if (!prepared.ok) throw new Error(`expected a prepared call, got: ${prepared.message}`);
+
+    expect(prepared.prepared.change).toEqual({ before, after: "new\n" });
+  });
+
+  it("gives no change when the file cannot be read, and still prepares the write", async () => {
+    await writeFile(join(repo, "a.ts"), "old\n");
+    const tool = writeToolWith(fs, {
+      ...fs,
+      open: async () => {
+        throw Object.assign(new Error("EIO: i/o error"), { code: "EIO" });
+      },
+    });
+
+    expect(await prepare({ path: "a.ts", content: "new\n" }, tool)).toEqual({
+      ok: true,
+      prepared: {
+        input: { path: "a.ts", content: "new\n" },
+        paths: [join(repo, "a.ts") as RepoPath],
+        summary: 'overwrite "a.ts" (4 bytes)',
+      },
+    });
+  });
+
+  it("writes the content it was given when the file changed after Approval", async () => {
+    await writeFile(join(repo, "a.ts"), "old\n");
+    const tool = writeTool();
+    const prepared = await tool.prepare({ path: "a.ts", content: "new\n" }, context());
+    if (!prepared.ok) throw new Error(`expected a prepared call, got: ${prepared.message}`);
+
+    await writeFile(join(repo, "a.ts"), "changed\n");
+
+    expect(prepared.prepared.change).toEqual({ before: "old\n", after: "new\n" });
+    expect(await tool.execute(prepared.prepared, context())).toMatchObject({ isError: false });
+    expect(await readFile(join(repo, "a.ts"), "utf8")).toBe("new\n");
   });
 
   it("does not mention parent directories when they already exist", async () => {

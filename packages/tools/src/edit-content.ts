@@ -11,14 +11,14 @@ import {
 import { quote } from "./messages.ts";
 import { boundToolOutput } from "./output-budget.ts";
 
-type EditResult =
-  | {
-      readonly ok: true;
-      readonly content: string;
-      readonly changed: number;
-      readonly changes: EditChanges;
-    }
-  | { readonly ok: false; readonly error: ToolError };
+export interface AppliedEdits {
+  readonly ok: true;
+  readonly content: string;
+  readonly changed: number;
+  readonly changes: EditChanges;
+}
+
+type EditResult = AppliedEdits | { readonly ok: false; readonly error: ToolError };
 
 interface Replacement {
   readonly index: number;

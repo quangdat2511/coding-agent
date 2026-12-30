@@ -1489,7 +1489,8 @@ its Outcome Note as `outcomeNote`, and any `run_settled` carries `wordingFailure
 could not word a Closing Tool Result or the note. `compaction_started` and `compaction_completed`
 are written like the other events, and `compaction_completed` keeps its `details` whole: the notes,
 the file lists, the Context Tokens before and after, and the Person Messages that the Compaction
-Summary copied (`userMessages`, `currentTaskAt` and `userMessagesLeftOut`). Only a Tool Result's `details` is left out.
+Summary copied (`userMessages`, `currentTaskAt` and `userMessagesLeftOut`). Only a Tool Result's
+`details` and `metadata.exitCode` are left out. The exit code stays in the text of the Tool Result.
 Logs written before these fields and events existed have the same `schemaVersion`, so a reader
 treats each of them as optional.
 

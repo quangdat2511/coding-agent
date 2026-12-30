@@ -823,9 +823,50 @@ describe("the two phases", () => {
         input: { path: "a b.ts", edits: [{ oldText: "old", newText: "new" }] },
         paths: [join(repo, "a b.ts") as RepoPath],
         summary: 'Apply 1 requested edit to "a b.ts"',
+        change: { before: "old\n", after: "new\n" },
       },
     });
     expect(await readFile(join(repo, "a b.ts"), "utf8")).toBe("old\n");
+  });
+
+  it("gives the Approval the text that execute writes when the file does not change", async () => {
+    const before = "\uFEFFfirst\r\nsecond\r\nthird\r\n";
+    await writeFile(join(repo, "a.ts"), before);
+    const tool = editTool();
+    const prepared = await tool.prepare(
+      {
+        path: "a.ts",
+        edits: [
+          { oldText: "first", newText: "1st" },
+          { oldText: "third", newText: "3rd\nfourth" },
+        ],
+      },
+      context(),
+    );
+    if (!prepared.ok) throw new Error(`expected a prepared call, got: ${prepared.message}`);
+
+    expect(prepared.prepared.change).toEqual({
+      before,
+      after: "\uFEFF1st\r\nsecond\r\n3rd\r\nfourth\r\n",
+    });
+    expect(await tool.execute(prepared.prepared, context())).toMatchObject({ isError: false });
+    expect(await readFile(join(repo, "a.ts"), "utf8")).toBe(prepared.prepared.change?.after ?? "");
+  });
+
+  it("applies the edits to the file as it is after Approval, not to the text it showed", async () => {
+    await writeFile(join(repo, "a.ts"), "old\n");
+    const tool = editTool();
+    const prepared = await tool.prepare(
+      { path: "a.ts", edits: [{ oldText: "old", newText: "new" }] },
+      context(),
+    );
+    if (!prepared.ok) throw new Error(`expected a prepared call, got: ${prepared.message}`);
+
+    await writeFile(join(repo, "a.ts"), "added\nold\n");
+
+    expect(prepared.prepared.change).toEqual({ before: "old\n", after: "new\n" });
+    expect(await tool.execute(prepared.prepared, context())).toMatchObject({ isError: false });
+    expect(await readFile(join(repo, "a.ts"), "utf8")).toBe("added\nnew\n");
   });
 
   it("summarizes the number of requested edits without including their text", async () => {

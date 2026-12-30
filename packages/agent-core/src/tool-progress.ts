@@ -1,7 +1,10 @@
 import type { Clock } from "./ports.ts";
+import type { ToolProgress } from "./tool-result.ts";
 
 // Tool Progress keeps only the end of a tool's output: the newest lines say what the tool is
-// doing now, and the Tool Result carries the full bounded output when the call completes.
+// doing now, and the Tool Result carries the full bounded output when the call completes. A
+// command also says how many bytes it has written in all, so a Client can show the size that the
+// tail leaves out.
 export const TOOL_PROGRESS_MAX_BYTES = 2_048;
 
 const encoder = new TextEncoder();
@@ -24,50 +27,60 @@ export function progressTail(text: string, maxBytes = TOOL_PROGRESS_MAX_BYTES): 
 // cannot flood the event log or its observers.
 export const TOOL_PROGRESS_INTERVAL_MS = 250;
 
+export const isByteCount = (value: unknown): value is number =>
+  Number.isSafeInteger(value) && (value as number) >= 0;
+
 export interface ProgressGate {
-  report(output: string): void;
+  /** `outputBytes` is the size of all the output so far, when the tool counts it. */
+  report(output: string, outputBytes?: number): void;
   /** Stop delivering. A held update is discarded: the Tool Result carries the final output. */
   close(): void;
 }
 
+const sameUpdate = (a: ToolProgress | undefined, b: ToolProgress) =>
+  a !== undefined && a.output === b.output && a.outputBytes === b.outputBytes;
+
 // Delivers a tool's progress at a bounded size and rate. An update that arrives before the
 // interval ends is held, and a newer one replaces it; the held update is delivered when the
-// interval ends. An update equal to the last delivered or held one is dropped.
+// interval ends. An update equal to the last delivered or held one, tail and size, is dropped.
 export function createProgressGate(
   clock: Pick<Clock, "monotonicMs" | "setTimer">,
-  deliver: (output: string) => void,
+  deliver: (update: ToolProgress) => void,
 ): ProgressGate {
   let open = true;
   let lastDeliveredMs: number | undefined;
-  let lastDelivered: string | undefined;
-  let held: string | undefined;
+  let lastDelivered: ToolProgress | undefined;
+  let held: ToolProgress | undefined;
   let cancelTimer: (() => void) | undefined;
 
-  const send = (output: string) => {
+  const send = (update: ToolProgress) => {
     lastDeliveredMs = clock.monotonicMs();
-    lastDelivered = output;
-    deliver(output);
+    lastDelivered = update;
+    deliver(update);
   };
 
   return {
-    report(output) {
+    report(output, outputBytes) {
       if (!open) return;
-      const tail = progressTail(output);
-      if (tail === (held ?? lastDelivered)) return;
+      const update: ToolProgress = {
+        output: progressTail(output),
+        ...(outputBytes === undefined ? {} : { outputBytes }),
+      };
+      if (sameUpdate(held ?? lastDelivered, update)) return;
       const waitMs =
         lastDeliveredMs === undefined
           ? 0
           : lastDeliveredMs + TOOL_PROGRESS_INTERVAL_MS - clock.monotonicMs();
       if (waitMs <= 0 && held === undefined) {
-        send(tail);
+        send(update);
         return;
       }
-      held = tail;
+      held = update;
       cancelTimer ??= clock.setTimer(Math.max(0, waitMs), () => {
         cancelTimer = undefined;
         const next = held;
         held = undefined;
-        if (open && next !== undefined && next !== lastDelivered) send(next);
+        if (open && next !== undefined && !sameUpdate(lastDelivered, next)) send(next);
       });
     },
     close() {

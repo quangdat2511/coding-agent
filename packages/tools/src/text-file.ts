@@ -12,7 +12,7 @@ export interface ReadFileSystem {
 }
 
 export interface ReadHandle {
-  stat(): Promise<{ isDirectory(): boolean; isFile(): boolean }>;
+  stat(): Promise<{ isDirectory(): boolean; isFile(): boolean; readonly size: number }>;
   readFile(options: { signal: AbortSignal }): Promise<Uint8Array>;
   close(): Promise<void>;
 }
@@ -22,6 +22,8 @@ export interface ReadTextOptions {
   // loses nothing on screen. `edit` writes the text back, so a replacement character would
   // silently rewrite every invalid byte in the file, including ones outside the matched text.
   readonly invalidUtf8: "replace" | "reject";
+  // The largest file to read, in bytes. A larger file fails before any byte of it is read.
+  readonly maxBytes?: number;
 }
 
 // O_NOFOLLOW refuses a final component swapped for a symbolic link after resolution, and
@@ -41,7 +43,7 @@ export async function readTextFile(
   fs: ReadFileSystem,
   path: RepoPath,
   signal: AbortSignal,
-  { invalidUtf8 }: ReadTextOptions,
+  { invalidUtf8, maxBytes }: ReadTextOptions,
 ): Promise<string | ToolError> {
   let handle: ReadHandle;
   try {
@@ -58,6 +60,12 @@ export async function readTextFile(
     const stats = await handle.stat();
     if (stats.isDirectory()) return directoryFailure(path);
     if (!stats.isFile()) return notRegularFileFailure(path);
+    if (maxBytes !== undefined && stats.size > maxBytes) {
+      return {
+        code: "PERMISSION_DENIED",
+        message: `${quote(path)} is larger than ${maxBytes} bytes`,
+      };
+    }
     const bytes = await handle.readFile({ signal });
     // ignoreBOM keeps a leading byte order mark as a character. Dropping it would change the
     // file's first bytes, which matters as soon as the text is written back.

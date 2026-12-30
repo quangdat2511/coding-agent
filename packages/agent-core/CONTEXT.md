@@ -127,7 +127,7 @@ The 40 KiB of UTF-8 that bounds a Tool Result's content, keeping the start and t
 _Avoid_: Output limit, truncation size, max output
 
 **Tool Progress**:
-The latest tail of a running Tool Call's output, delivered to observers at a bounded size and rate; each update replaces the previous one.
+The latest tail of a running Tool Call's output, with the size of all its output so far when the tool counts it, delivered to observers at a bounded size and rate; each update replaces the previous one.
 _Avoid_: Progress message, partial result, streaming output
 
 **Verification**:

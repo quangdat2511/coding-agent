@@ -53,7 +53,7 @@ const isPrepareOutcome = (outcome: unknown): outcome is PrepareOutcome => {
     prepared.paths.every((path) => typeof path === "string") &&
     (prepared.change === undefined ||
       (isRecord(prepared.change) &&
-        typeof prepared.change.before === "string" &&
+        (prepared.change.before === undefined || typeof prepared.change.before === "string") &&
         typeof prepared.change.after === "string"))
   );
 };

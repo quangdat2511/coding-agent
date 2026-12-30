@@ -3,6 +3,7 @@ import { dirname, join, relative, sep } from "node:path";
 import type {
   ExecutableTool,
   PrepareOutcome,
+  ProposedChange,
   RepoPath,
   ToolError,
   ToolOutcome,
@@ -20,6 +21,7 @@ import { symbolicLinkFailure } from "./failures.ts";
 import { describeBytes, displayPath, quote } from "./messages.ts";
 import { checkFilePath, FILE_PATH_PATTERN } from "./paths.ts";
 import { revalidatePreparedPath } from "./prepared-path.ts";
+import { type ReadFileSystem, readTextFile } from "./text-file.ts";
 import { prepareFailure, success, toolError } from "./tool-outcome.ts";
 
 export const WriteParams = Type.Object({
@@ -37,7 +39,11 @@ export function writeTool(): ExecutableTool<typeof WriteParams> {
   return writeToolWith(nodeFs);
 }
 
-export function writeToolWith(fs: WriteFileSystem): ExecutableTool<typeof WriteParams> {
+// The reading handle only reads the text that an overwrite replaces, for the Approval.
+export function writeToolWith(
+  fs: WriteFileSystem,
+  readFs: ReadFileSystem = nodeFs,
+): ExecutableTool<typeof WriteParams> {
   return {
     name: "write",
     description:
@@ -47,8 +53,9 @@ export function writeToolWith(fs: WriteFileSystem): ExecutableTool<typeof WriteP
     mutation: "mutating",
 
     // Resolves the path through its deepest existing parent and checks the target's type without
-    // creating anything, so the Approval that follows sees an operation that can run.
-    async prepare(input, { workspace }): Promise<PrepareOutcome<typeof WriteParams>> {
+    // creating anything, so the Approval that follows sees an operation that can run. The
+    // Approval also gets the text that the file holds now and the text that replaces it.
+    async prepare(input, { workspace, signal }): Promise<PrepareOutcome<typeof WriteParams>> {
       const invalid = checkInput(input);
       if (invalid !== undefined) {
         return prepareFailure<typeof WriteParams>({ code: "SCHEMA_VIOLATION", message: invalid });
@@ -65,6 +72,9 @@ export function writeToolWith(fs: WriteFileSystem): ExecutableTool<typeof WriteP
       if (!target.ok) return prepareFailure<typeof WriteParams>(target.error);
       const creates = target.kind === "missing";
       const createsParents = creates && (await parentMissing(fs, resolved.path));
+      const change = creates
+        ? { after: input.content }
+        : await replacedText(readFs, resolved.path, input.content, signal);
       const shown = displayPath(workspace.repoRoot, resolved.path);
       const action = creates ? "create" : "overwrite";
       const parents = createsParents ? "; creates parent directories" : "";
@@ -74,6 +84,7 @@ export function writeToolWith(fs: WriteFileSystem): ExecutableTool<typeof WriteP
           input,
           paths: [resolved.path],
           summary: `${action} ${quote(shown)} (${describeBytes(input.content)})${parents}`,
+          ...(change === undefined ? {} : { change }),
         },
       };
     },
@@ -105,6 +116,30 @@ function checkInput({ path, content }: WriteInput): string | undefined {
   if (invalidPath !== undefined) return invalidPath;
   if (typeof content !== "string") return "content must be a string";
   return undefined;
+}
+
+// The largest file whose text an overwrite reads for the Approval. A larger file, such as a log or
+// a build output, is replaced without being read, so prepare does not hold all of it in memory.
+export const MAX_REPLACED_TEXT_BYTES = 1024 * 1024;
+
+// The text before and after an overwrite. A file that is not UTF-8 text, that is larger than
+// MAX_REPLACED_TEXT_BYTES, or that cannot be read gives no change: the write can still replace it,
+// and no text before is better than a wrong one.
+async function replacedText(
+  fs: ReadFileSystem,
+  path: RepoPath,
+  after: string,
+  signal: AbortSignal,
+): Promise<ProposedChange | undefined> {
+  try {
+    const before = await readTextFile(fs, path, signal, {
+      invalidUtf8: "reject",
+      maxBytes: MAX_REPLACED_TEXT_BYTES,
+    });
+    return typeof before === "string" ? { before, after } : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 // Whether prepare will create at least one parent directory. Looking at the immediate parent is

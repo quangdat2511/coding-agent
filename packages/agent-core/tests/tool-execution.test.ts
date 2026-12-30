@@ -1208,3 +1208,69 @@ describe("structured tool details", () => {
     expect(JSON.stringify(result?.details)).toBe(serialized);
   });
 });
+
+describe("the exit code of a command", () => {
+  // Runs one Tool Call of a tool that returns the given outcome and gives back its Tool Result.
+  async function resultFor(outcome: unknown) {
+    const { run, model } = openTestRun({
+      tools: [{ ...fakeTool({ name: "bash" }), execute: async () => outcome as ToolOutcome }],
+      model: {
+        turns: [toolCallTurn({ toolCallId: "call-1", name: "bash", input: {} }), textTurn("Done.")],
+      },
+    });
+    await run.dispatch({ type: "start", task });
+    await run.result();
+    return { result: resultOf(await collect(run.events()), "tool_call-1"), model };
+  }
+
+  it("goes into the metadata of a successful Tool Result, and the model sees only the text", async () => {
+    const { result, model } = await resultFor({
+      isError: false,
+      content: "ok\n[exit code: 0]",
+      exitCode: 0,
+    });
+
+    expect(result?.metadata).toEqual({ durationMs: 0, exitCode: 0 });
+    expect(model.requests[1]?.context.messages.at(-1)).toEqual(
+      toolResultMessage("call-1", "ok\n[exit code: 0]", false),
+    );
+  });
+
+  it("goes into the metadata of a failed Tool Result beside its truncation flag", async () => {
+    const error = { code: "NON_ZERO_EXIT", message: "[exit code: 3]" } as const;
+    const { result } = await resultFor({
+      isError: true,
+      content: "[exit code: 3]",
+      error,
+      truncated: true,
+      exitCode: 3,
+    });
+
+    expect(result).toEqual({
+      toolCallId: "tool_call-1",
+      toolName: "bash",
+      content: "[exit code: 3]",
+      isError: true,
+      error,
+      metadata: { durationMs: 0, truncated: true, exitCode: 3 },
+    });
+  });
+
+  it("is left out when the tool gives none", async () => {
+    const error = { code: "TIMEOUT", message: "[timed out]" } as const;
+    const { result } = await resultFor({ isError: true, content: "[timed out]", error });
+
+    expect(result?.metadata).toEqual({ durationMs: 0 });
+  });
+
+  it("makes the outcome unusable when it is not an integer", async () => {
+    const { result } = await resultFor({ isError: false, content: "ok", exitCode: "0" });
+
+    expect(result?.error).toEqual({
+      code: "TOOL_INTERNAL_ERROR",
+      message:
+        "bash failed unexpectedly while executing the call: execute returned an unusable outcome",
+    });
+    expect(result?.metadata).toEqual({ durationMs: 0 });
+  });
+});

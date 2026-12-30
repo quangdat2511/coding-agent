@@ -112,6 +112,7 @@ describe("running a PowerShell command", () => {
     expect(await tool.execute(prepared.prepared, context)).toEqual({
       isError: false,
       content: "(no output)\n[exit code: 0]",
+      exitCode: 0,
     });
     expect(launches).toEqual([
       {
