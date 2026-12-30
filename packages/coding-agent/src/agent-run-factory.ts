@@ -55,6 +55,7 @@ import {
   type SkippedProjectInstructions,
   type SystemPromptFailure,
 } from "./system-prompt.ts";
+import type { BuiltInToolName } from "./tools-settings.ts";
 import { transcriptWording } from "./transcript-wording.ts";
 
 export type { AgentRunExtensionsBinding } from "./extensions/runtime.ts";
@@ -67,6 +68,8 @@ export type AgentRunsConfig = Pick<RunConfig, "givenRepoRoot" | "verification"> 
     readonly enableInstallTelemetry?: boolean;
   };
   readonly providerSessionId?: () => string | undefined;
+  // Selected Built-in Tools for the initial registry; defaults to the 7 default tools when omitted.
+  readonly selectedTools?: readonly BuiltInToolName[];
 };
 
 export type AgentRunConfig = AgentRunsConfig &
@@ -261,8 +264,12 @@ export type PreparedAgentRuns =
         { readonly ok: true } | SystemPromptFailure
       >;
       // Phase-1 `/reload` hook: updates backing Skills to static discovery and returns the base
-      // ToolRegistry (with or without `read_skill`) to pass into Extension `setup()`.
-      readonly prepareReloadBaseTools?: (staticSkills: readonly Skill[]) => ToolRegistry;
+      // ToolRegistry (rebuilt for updated Built-in Tool selection and with or without `read_skill`)
+      // to pass into Extension `setup()`.
+      readonly prepareReloadBaseTools?: (
+        staticSkills: readonly Skill[],
+        nextSelectedTools?: readonly BuiltInToolName[],
+      ) => ToolRegistry;
       // Phase-2 `/reload` hook: updates backing Skills after `resources_discover("reload")` and
       // ensures `read_skill` is added if readable Skills crossed `0 -> >= 1`.
       readonly finalizeReloadSkills?: (finalSkills: readonly Skill[]) => void;
@@ -314,15 +321,15 @@ export async function prepareAgentRuns(
   const workspace = await createWorkspaceResolver(config.givenRepoRoot);
   if (!workspace.ok) return workspace;
   const acquirer = createToolAcquirer({ launcher, env, cwd });
-  const defaultTools = createDefaultTools(launcher, acquirer);
+  let currentSelectedTools = createDefaultTools(launcher, acquirer, config.selectedTools);
 
   let activeSkills: readonly Skill[] = skills?.initialSkills ?? [];
   const readSkillTool: ExecutableTool | undefined =
     skills === undefined ? undefined : createReadSkillTool({ getSkills: () => activeSkills });
   const baseToolsFor = (includeReadSkill: boolean): ToolRegistry =>
     includeReadSkill && readSkillTool !== undefined
-      ? withExtraTool(defaultTools, readSkillTool)
-      : defaultTools;
+      ? withExtraTool(currentSelectedTools, readSkillTool)
+      : currentSelectedTools;
 
   let currentBaseTools = baseToolsFor(skills?.hasReadableSkill(activeSkills) ?? false);
 
@@ -405,14 +412,20 @@ export async function prepareAgentRuns(
       const found = await discoverProjectInstructions(workspace.workspace);
       return found.ok ? { ok: true } : found;
     },
+    prepareReloadBaseTools: (
+      staticSkills: readonly Skill[],
+      nextSelectedTools?: readonly BuiltInToolName[],
+    ) => {
+      if (nextSelectedTools !== undefined) {
+        currentSelectedTools = createDefaultTools(launcher, acquirer, nextSelectedTools);
+      }
+      activeSkills = staticSkills;
+      currentBaseTools = baseToolsFor(skills?.hasReadableSkill(activeSkills) ?? false);
+      return currentBaseTools;
+    },
     ...(skills === undefined
       ? {}
       : {
-          prepareReloadBaseTools: (staticSkills: readonly Skill[]) => {
-            activeSkills = staticSkills;
-            currentBaseTools = baseToolsFor(skills.hasReadableSkill(activeSkills));
-            return currentBaseTools;
-          },
           finalizeReloadSkills: applyFinalizedSkills,
         }),
     acquirer,

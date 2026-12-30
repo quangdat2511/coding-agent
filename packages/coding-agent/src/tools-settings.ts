@@ -5,6 +5,8 @@ import type {
   SettingValidation,
 } from "./settings/descriptors.ts";
 
+export type BuiltInToolName = (typeof BUILT_IN_TOOL_NAMES)[number];
+
 function isToolDelta(entry: string): boolean {
   return entry.startsWith("+") || entry.startsWith("-");
 }
@@ -41,10 +43,10 @@ function validateDefaultTools(value: unknown): SettingValidation<readonly string
   return { ok: true, value: written };
 }
 
-function combineDefaultTools(
+export function combineDefaultTools(
   base: readonly string[] | undefined,
   tier: readonly string[],
-): readonly string[] {
+): readonly BuiltInToolName[] {
   if (!isToolDelta(tier[0] ?? "")) {
     return BUILT_IN_TOOL_NAMES.filter((name) => tier.includes(name));
   }
@@ -56,6 +58,87 @@ function combineDefaultTools(
     else selected.delete(name);
   }
   return BUILT_IN_TOOL_NAMES.filter((name) => selected.has(name));
+}
+
+export type ParseToolsFlagResult =
+  | { readonly ok: true; readonly value: readonly string[] }
+  | { readonly ok: false; readonly message: string };
+
+/**
+ * Parses a `--tools` CLI value (comma-separated, trimmed Built-in Tool names or `+`/`-` deltas).
+ * Empty strings and empty entries are rejected.
+ */
+export function parseToolsFlag(raw: string): ParseToolsFlagResult {
+  if (raw.trim() === "") {
+    return { ok: false, message: "--tools requires a non-empty comma-separated list" };
+  }
+  const entries = raw.split(",").map((part) => part.trim());
+  for (const [index, entry] of entries.entries()) {
+    if (entry === "") {
+      return { ok: false, message: `--tools must not have an empty entry at entry ${index + 1}` };
+    }
+  }
+  const validated = validateDefaultTools(entries);
+  if (!validated.ok) {
+    return { ok: false, message: `--tools ${validated.rule}` };
+  }
+  return { ok: true, value: validated.value };
+}
+
+export interface ResolveBuiltInToolsOptions {
+  readonly settingsDefaultTools: readonly string[];
+  readonly cliTools?: readonly string[];
+  readonly platform?: NodeJS.Platform;
+}
+
+export type ResolveBuiltInToolsResult =
+  | {
+      readonly ok: true;
+      readonly tools: readonly BuiltInToolName[];
+      readonly notices: readonly string[];
+    }
+  | {
+      readonly ok: false;
+      readonly message: string;
+    };
+
+export const POWERSHELL_CLI_REFUSAL =
+  'Tool "powershell" is only available on Windows and cannot be enabled with --tools on this platform.';
+
+export function enablesPowerShell(cliTools: readonly string[]): boolean {
+  return cliTools.includes("powershell") || cliTools.includes("+powershell");
+}
+
+/**
+ * Composes Built-in Tool selection from Effective Settings and optional `--tools`, then applies
+ * the post-composition platform filter (ADR 0018 §6).
+ */
+export function resolveBuiltInTools({
+  settingsDefaultTools,
+  cliTools,
+  platform = process.platform,
+}: ResolveBuiltInToolsOptions): ResolveBuiltInToolsResult {
+  if (platform !== "win32" && cliTools !== undefined && enablesPowerShell(cliTools)) {
+    return {
+      ok: false,
+      message: POWERSHELL_CLI_REFUSAL,
+    };
+  }
+
+  const composed =
+    cliTools === undefined
+      ? BUILT_IN_TOOL_NAMES.filter((name) => settingsDefaultTools.includes(name))
+      : combineDefaultTools(settingsDefaultTools, cliTools);
+
+  if (platform === "win32" || !composed.includes("powershell")) {
+    return { ok: true, tools: composed, notices: [] };
+  }
+
+  const tools = composed.filter((name) => name !== "powershell");
+  const notice = tools.includes("bash")
+    ? 'Tool "powershell" was omitted because it is only available on Windows.'
+    : 'Tool "powershell" was omitted because it is only available on Windows. No shell tool is selected; use --tools=+bash to enable bash.';
+  return { ok: true, tools, notices: [notice] };
 }
 
 export const DEFAULT_TOOLS_SETTING = {

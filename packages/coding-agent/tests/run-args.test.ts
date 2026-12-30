@@ -372,11 +372,29 @@ describe("the ADR 0005 §3 contract", () => {
   it("accepts ask when explicitly requested", () => {
     expect(
       parseRunArgs([...without("--approval-policy"), "--approval-policy", "ask"], cwd),
-    ).toMatchObject({ ok: true, args: { approvalPolicy: "ask" } });
+    ).toMatchObject({
+      ok: true,
+      args: { approvalPolicy: "ask" },
+    });
   });
 
   it("documents every flag it accepts, so the usage text cannot drift", () => {
     for (const flag of flags) expect(USAGE).toContain(flag);
+  });
+
+  it("accepts --tools under default profile and rejects it under terminalbench", () => {
+    expect(parseRunArgs([...valid, "--tools=-bash,+powershell"], cwd)).toMatchObject({
+      ok: true,
+      args: { profile: "default", tools: ["-bash", "+powershell"] },
+    });
+    expect(
+      parseRunArgs([...valid, "--profile", "terminalbench", "--tools", "read"], cwd),
+    ).toStrictEqual(usageError("--tools", "--tools cannot be used with --profile terminalbench"));
+    const missingEquals = parseRunArgs([...valid, "--tools", "-bash,+powershell"], cwd);
+    expect(missingEquals).toMatchObject({ ok: false, code: "USAGE_ERROR", flag: "--tools" });
+    if (!missingEquals.ok) {
+      expect(missingEquals.message).toContain("--tools=-bash,+powershell");
+    }
   });
 });
 

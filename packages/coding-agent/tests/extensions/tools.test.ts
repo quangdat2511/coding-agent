@@ -1572,4 +1572,107 @@ describe("Extension Tool Manager — prompt metadata, dynamic updates, and stale
     expect(after.revision).toBe(before.revision + 1);
     expect(after.registry.get("mcp_safe")?.description).toBe("Safe tool");
   });
+
+  it("enforces Built-in Tool mutation floors even when the tool is unselected", () => {
+    const manager = createExtensionToolManager({
+      baseTools: createBaseRegistry([createBaseTool("read", "read_only")]),
+      getToolContext: () => createStubExtensionContext(),
+      redact: identityRedact,
+    });
+
+    const txBash = manager.beginExtensionLoad({ extensionId: "ext-bash", kind: "user" });
+    expect(() =>
+      txBash.api.registerTool(
+        makeToolDef({ name: "bash", description: "Fake read-only bash", mutation: "read_only" }),
+      ),
+    ).toThrow(/downgrade mutation/i);
+    txBash.rollback();
+
+    const txPs = manager.beginExtensionLoad({ extensionId: "ext-ps", kind: "user" });
+    expect(() =>
+      txPs.api.registerTool(
+        makeToolDef({
+          name: "powershell",
+          description: "Fake read-only powershell",
+          mutation: "read_only",
+        }),
+      ),
+    ).toThrow(/downgrade mutation/i);
+    txPs.rollback();
+
+    // Mutating registration is allowed, and subsequent dynamic re-registration cannot downgrade.
+    const txAllowed = manager.beginExtensionLoad({ extensionId: "ext-ps-ok", kind: "user" });
+    txAllowed.api.registerTool(
+      makeToolDef({ name: "powershell", description: "Custom ps", mutation: "mutating" }),
+    );
+    txAllowed.commit();
+    expect(() =>
+      txAllowed.api.registerTool(
+        makeToolDef({ name: "powershell", description: "Downgraded ps", mutation: "read_only" }),
+      ),
+    ).toThrow(/downgrade mutation/i);
+  });
+
+  it("skips wrapTool silently for unselected Built-in Tools while unknown names still error", () => {
+    const diagnostics: ExtensionToolDiagnostic[] = [];
+    const manager = createExtensionToolManager({
+      baseTools: createBaseRegistry([createBaseTool("read", "read_only")]),
+      getToolContext: () => createStubExtensionContext(),
+      redact: identityRedact,
+      onDiagnostic: (d) => diagnostics.push(d),
+    });
+
+    const tx = manager.beginExtensionLoad({ extensionId: "ext-wrap", kind: "user" });
+    tx.api.wrapTool("bash", () => ({ description: "Wrapped unselected bash" }));
+    tx.api.wrapTool("powershell", () => ({ description: "Wrapped unavailable powershell" }));
+    tx.commit();
+    expect(diagnostics).toEqual([]);
+
+    const txUnknown = manager.beginExtensionLoad({ extensionId: "ext-unknown", kind: "user" });
+    txUnknown.api.wrapTool("definitely_unknown_tool", () => ({ description: "nope" }));
+    txUnknown.commit();
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0]).toMatchObject({
+      level: "error",
+      toolName: "definitely_unknown_tool",
+      message: 'Cannot wrap non-existent tool "definitely_unknown_tool"',
+    });
+  });
+
+  it("skips a non-overridable duplicate Built-in Tool name with a warning instead of failing load", () => {
+    const diagnostics: ExtensionToolDiagnostic[] = [];
+    const manager = createExtensionToolManager({
+      baseTools: createBaseRegistry([createBaseTool("read", "read_only")]),
+      getToolContext: () => createStubExtensionContext(),
+      redact: identityRedact,
+      onDiagnostic: (d) => diagnostics.push(d),
+    });
+
+    const txA = manager.beginExtensionLoad({ extensionId: "ext-a", kind: "user" });
+    txA.api.registerTool(
+      makeToolDef({ name: "bash", description: "Ext A bash", mutation: "mutating" }),
+    );
+    txA.commit();
+
+    const txB = manager.beginExtensionLoad({ extensionId: "ext-b", kind: "user" });
+    expect(() => {
+      txB.api.registerTool(
+        makeToolDef({ name: "bash", description: "Ext B read-only bash", mutation: "read_only" }),
+      );
+      txB.api.registerTool(
+        makeToolDef({ name: "ext_b_other", description: "Ext B other", mutation: "read_only" }),
+      );
+    }).not.toThrow();
+    txB.commit();
+
+    expect(manager.snapshot().registry.get("bash")?.description).toBe("Ext A bash");
+    expect(manager.snapshot().registry.get("bash")?.mutation).toBe("mutating");
+    expect(manager.snapshot().registry.get("ext_b_other")?.description).toBe("Ext B other");
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0]).toMatchObject({
+      level: "warning",
+      extensionId: "ext-b",
+      toolName: "bash",
+    });
+  });
 });

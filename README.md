@@ -30,7 +30,7 @@ Hệ thống được thiết kế **language-agnostic** — dựa trên khả n
 
 - **Tác vụ lập trình đa năng:** sinh code mới, sửa lỗi và hỗ trợ review qua cùng một vòng lặp agent.
 - **Hai cách chạy:** TUI toàn màn hình để làm việc tương tác, và `coding-agent run` chạy headless cho script và benchmark.
-- **Công cụ:** `read`, `grep`, `find`, `ls` để đọc codebase; `write`, `edit`, `bash` để thay đổi.
+- **Công cụ:** mặc định gồm `read`, `grep`, `find`, `ls` để đọc codebase và `write`, `edit`, `bash` để thay đổi; có thể tuỳ chọn bật/tắt Built-in Tool qua `defaultTools` hoặc `--tools`, bao gồm `powershell` (chỉ trên Windows).
 - **Ngữ cảnh:** nạp `AGENTS.md` hoặc `CLAUDE.md` của repository, phần còn lại agent tự đọc khi cần.
 - **Planning:** system prompt yêu cầu agent lập kế hoạch đánh số trước khi gọi tool thay đổi đầu tiên; đây là chỉ dẫn cho model, runtime không chặn nếu model bỏ qua.
 - **Verification:** chạy lệnh test/lint bạn cấu hình mỗi khi agent báo xong; nếu lệnh fail, agent tiếp tục sửa.
@@ -74,7 +74,7 @@ Bật Verification bằng lệnh kiểm tra của bạn:
 export CODING_AGENT_VERIFICATION_COMMAND="bun test"
 ```
 
-Chạy được trên Linux, macOS và Windows. Trên Windows cần Git Bash và phải chạy bản compile thay vì file `cli.ts`, xem [hướng dẫn của `coding-agent`](packages/coding-agent/README.md#configuring-a-run). Toàn bộ flag, phím tắt và biến môi trường có trong [README của `coding-agent`](packages/coding-agent/README.md).
+Chạy được trên Linux, macOS và Windows. Trên Windows vẫn cần Git Bash (vì `bash` bật mặc định và Verification Runner luôn dùng Bash; `powershell` là tool tuỳ chọn) và phải chạy bản compile thay vì file `cli.ts`, xem [hướng dẫn của `coding-agent`](packages/coding-agent/README.md#configuring-a-run). Toàn bộ flag, phím tắt và biến môi trường có trong [README của `coding-agent`](packages/coding-agent/README.md).
 
 ### Phát triển
 

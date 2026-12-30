@@ -24,8 +24,11 @@ import {
   requireValue,
   SKILL_FLAG,
   skillFlagHelp,
+  TOOLS_FLAG,
+  toolsFlagHelp,
   type UsageError,
 } from "./flags.ts";
+import { parseToolsFlag } from "./tools-settings.ts";
 
 export type Profile = "default" | "terminalbench";
 
@@ -39,6 +42,7 @@ export interface RunArgs extends AgentRunFlags {
   readonly noPromptTemplates?: boolean;
   readonly skills?: readonly string[];
   readonly noSkills?: boolean;
+  readonly tools?: readonly string[];
 }
 
 export type ParseRunArgsResult = { readonly ok: true; readonly args: RunArgs } | UsageError;
@@ -61,6 +65,7 @@ export const flagOf = {
   noPromptTemplates: NO_PROMPT_TEMPLATES_FLAG,
   skills: SKILL_FLAG,
   noSkills: NO_SKILLS_FLAG,
+  tools: TOOLS_FLAG,
 } as const satisfies Record<keyof RunArgs, `--${string}`>;
 
 const fieldOf = fieldsOf(flagOf);
@@ -71,7 +76,7 @@ export const USAGE = `usage: coding-agent ${command} ${flagOf.taskFile} <path> $
                     [${flagOf.provider} <provider>] [${flagOf.thinking} <level>] ${flagOf.approvalPolicy} <policy>
                     ${flagOf.outputDir} <dir> [${flagOf.profile} <name>] [${flagOf.repoRoot} <dir>]
                     [${EXTENSION_FLAG} <path>]... [${NO_EXTENSIONS_FLAG}] [${NO_PROMPT_TEMPLATES_FLAG}]
-                    [${SKILL_FLAG} <path>]... [${NO_SKILLS_FLAG}]
+                    [${SKILL_FLAG} <path>]... [${NO_SKILLS_FLAG}] [${TOOLS_FLAG} <list>]
        coding-agent --version
 
 ${flagTable([
@@ -88,6 +93,7 @@ ${flagTable([
   promptTemplateFlagHelp.noPromptTemplatesHeadless,
   skillFlagHelp.skill,
   skillFlagHelp.noSkills,
+  toolsFlagHelp,
 ])}`;
 
 export function parseRunArgs(
@@ -142,6 +148,17 @@ export function parseRunArgs(
     );
   }
   const noSkills = raw.noSkills !== undefined;
+  let tools: readonly string[] | undefined;
+  if (raw.tools !== undefined) {
+    if (profile === "terminalbench") {
+      return fail(
+        problem(TOOLS_FLAG, `${TOOLS_FLAG} cannot be used with ${flagOf.profile} terminalbench`),
+      );
+    }
+    const parsedTools = parseToolsFlag(raw.tools);
+    if (!parsedTools.ok) return fail(problem(TOOLS_FLAG, parsedTools.message));
+    tools = parsedTools.value;
+  }
 
   return {
     ok: true,
@@ -159,6 +176,7 @@ export function parseRunArgs(
       ...(noPromptTemplates ? { noPromptTemplates } : {}),
       ...(skills === undefined ? {} : { skills }),
       ...(noSkills ? { noSkills } : {}),
+      ...(tools === undefined ? {} : { tools }),
     },
   };
 }

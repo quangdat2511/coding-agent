@@ -608,3 +608,69 @@ describe("composing the TranscriptCompactor of an Agent Run", () => {
     expect(heavy?.shouldCompact({ transcript: [user("Hi")] })).toBe(true);
   });
 });
+
+describe("reloading Built-in Tool selection", () => {
+  it("applies additions and removals on reload and keeps read_skill independent of selectedTools", async () => {
+    const launcher = createConfiguredChildLauncher();
+    if (!launcher.ok) throw new Error(launcher.message);
+    const runtime = await createStartupExtensionRuntime({
+      mode: "interactive",
+      sessionId: "reload-tools-test",
+      codingAgentHome: join(repoRoot, "home"),
+      repoRoot,
+      cwd: repoRoot,
+      noExtensions: true,
+      redact: (text) => text,
+      cancelRun: async () => false,
+    });
+    const fakeSkill = {
+      name: "demo",
+      description: "Demo skill",
+      filePath: join(repoRoot, "SKILL.md"),
+      canonicalFilePath: join(repoRoot, "SKILL.md"),
+      confinedToRepoRoot: true,
+      source: "repo" as const,
+      kind: "directory" as const,
+      skillRoot: repoRoot,
+      disableModelInvocation: false,
+    };
+    const prepared = await prepareAgentRuns(
+      { ...(await resolvedSettings({})), approvalPolicy: "ask", selectedTools: ["read", "bash"] },
+      launcher.launcher,
+      {},
+      repoRoot,
+      runtime.binding,
+      {
+        initialSkills: [fakeSkill],
+        hasReadableSkill: (skills) => skills.length > 0,
+      },
+    );
+    expect(prepared.ok).toBe(true);
+    if (!prepared.ok) return;
+    expect(prepared.toolNames).toEqual(["read", "bash", "read_skill"]);
+
+    await runtime.reload("reload-tools-test", {
+      prepareBaseTools: async () =>
+        prepared.prepareReloadBaseTools?.([fakeSkill], ["read", "edit", "write"]),
+      deferSessionStart: true,
+    });
+    const afterAddRemove = await prepared.rebuildSystemPrompt("reload");
+    expect(afterAddRemove.ok).toBe(true);
+    if (afterAddRemove.ok) {
+      expect(afterAddRemove.toolNames).toEqual(["read", "write", "edit", "read_skill"]);
+      expect(afterAddRemove.systemPrompt).not.toContain("- bash");
+      expect(afterAddRemove.systemPrompt).toContain("- edit");
+    }
+
+    await runtime.reload("reload-tools-test", {
+      prepareBaseTools: async () => prepared.prepareReloadBaseTools?.([fakeSkill], []),
+      deferSessionStart: true,
+    });
+    const afterEmpty = await prepared.rebuildSystemPrompt("reload");
+    expect(afterEmpty.ok).toBe(true);
+    if (afterEmpty.ok) {
+      expect(afterEmpty.toolNames).toEqual(["read_skill"]);
+    }
+    await runtime.shutdown("quit");
+  });
+});

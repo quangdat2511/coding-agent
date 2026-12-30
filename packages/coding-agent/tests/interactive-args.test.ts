@@ -679,6 +679,7 @@ describe("the interactive usage text", () => {
       "--skill <path>",
       "--no-skills",
       "--no-mcp",
+      "--tools <list>",
     ]) {
       expect(INTERACTIVE_USAGE).toContain(flag);
     }
@@ -694,5 +695,38 @@ describe("the interactive usage text", () => {
     expect(lineOf("--trust-repo-settings")).toContain("trust only the Repository Settings File");
     expect(lineOf("--trust-project")).toContain("nothing is saved");
     expect(lineOf("--no-trust-project")).toContain("do not trust this repository");
+  });
+
+  it("parses --tools and suggests --tools=-... when value starts with a dash", () => {
+    expect(parseInteractiveArgs(["--tools", "read, edit, bash"], cwd)).toEqual({
+      ok: true,
+      args: { repoRoot: cwd, approvalPolicy: "ask", tools: ["read", "edit", "bash"] },
+    });
+    expect(parseInteractiveArgs(["--tools=-bash,+powershell"], cwd, "win32")).toEqual({
+      ok: true,
+      args: { repoRoot: cwd, approvalPolicy: "ask", tools: ["-bash", "+powershell"] },
+    });
+    expect(parseInteractiveArgs(["--tools=+powershell"], cwd, "linux")).toMatchObject({
+      ok: false,
+      code: "USAGE_ERROR",
+      flag: "--tools",
+      message:
+        'Tool "powershell" is only available on Windows and cannot be enabled with --tools on this platform.',
+    });
+    const missingEquals = parseInteractiveArgs(["--tools", "-bash,+powershell"], cwd);
+    expect(missingEquals).toMatchObject({ ok: false, code: "USAGE_ERROR", flag: "--tools" });
+    if (!missingEquals.ok) {
+      expect(missingEquals.message).toContain("--tools=-bash,+powershell");
+    }
+    expect(parseInteractiveArgs(["--tools="], cwd)).toMatchObject({
+      ok: false,
+      code: "USAGE_ERROR",
+      flag: "--tools",
+    });
+    expect(parseInteractiveArgs(["--tools", "read,"], cwd)).toMatchObject({
+      ok: false,
+      code: "USAGE_ERROR",
+      flag: "--tools",
+    });
   });
 });

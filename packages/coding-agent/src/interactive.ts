@@ -117,6 +117,7 @@ import {
   supportedThinkingLevels,
   unsupportedThinkingLevel,
 } from "./thinking-level.ts";
+import { resolveBuiltInTools } from "./tools-settings.ts";
 import { startInteractiveProjectTrust } from "./trust/interactive.ts";
 import { type AttachOptions, attachTui, type RenderTui } from "./tui-adapter.ts";
 import { createVirtualModelRouter } from "./virtual-model-routing.ts";
@@ -193,6 +194,8 @@ export interface InteractiveOptions {
   // Replace the browser and the sign-in flows of `/login`, for tests.
   readonly openBrowser?: ProviderLoginsOptions["openBrowser"];
   readonly loginRunners?: ProviderLoginsOptions["runners"];
+  // Seam for cross-platform tests of the post-composition Built-in Tool filter.
+  readonly platform?: NodeJS.Platform;
 }
 
 // Resolves the home directory for `~/.agents/skills/` (ADR 0015 §2.1), matching `os.homedir()`'s
@@ -411,6 +414,20 @@ export async function runInteractiveWithDirectory(
       .filter(({ key }) => key === "scopedModels")
       .map(({ message }) => redact(message));
     const getSettings = () => settingsManager.getSettings();
+    const platform = options.platform ?? process.platform;
+    const resolveTools = () =>
+      resolveBuiltInTools({
+        settingsDefaultTools: getSettings().defaultTools,
+        ...(options.args.tools === undefined ? {} : { cliTools: options.args.tools }),
+        platform,
+      });
+    const initialTools = resolveTools();
+    if (!initialTools.ok) {
+      return refuse(initialTools.message);
+    }
+    for (const text of initialTools.notices) {
+      startupNotices.push({ text: redact(text), tone: "warning" });
+    }
     // Resolved at each call, so an Extension Reload or a sign-in needs no other step.
     const scopedModels = createScopedModels(
       () => ({
@@ -588,6 +605,7 @@ export async function runInteractiveWithDirectory(
         approvalPolicy: options.args.approvalPolicy,
         getSettings,
         providerSessionId,
+        selectedTools: initialTools.tools,
       },
       options.launcher,
       safeEnv,
@@ -992,13 +1010,25 @@ export async function runInteractiveWithDirectory(
             // `repo`) and conditional `read_skill` in `baseTools` before Extension `setup()` runs
             // (ADR 0015 §6.4).
             let staticReloadedSkills: SkillDiscoveryResult | undefined;
+            let reloadToolNotices: SessionNoticeInput[] = [];
             const reloaded = await runtime.reload(currentSessionId, {
               prepareBaseTools: async () => {
                 staticReloadedSkills = await discoverSkills({
                   ...skillDiscoveryOptions,
                   mode: "reload",
                 });
-                return prepared.prepareReloadBaseTools?.(staticReloadedSkills.skills);
+                const nextTools = resolveTools();
+                if (!nextTools.ok) {
+                  throw new Error(nextTools.message);
+                }
+                reloadToolNotices = nextTools.notices.map((text) => ({
+                  text: redact(text),
+                  tone: "warning" as const,
+                }));
+                return prepared.prepareReloadBaseTools?.(
+                  staticReloadedSkills.skills,
+                  nextTools.tools,
+                );
               },
               deferSessionStart: true,
             });
@@ -1024,7 +1054,7 @@ export async function runInteractiveWithDirectory(
                 ok: false,
                 message: rebuilt.message,
                 skills: finalReloadedSkills.skills,
-                notices: [...reloaded.notices, ...skillNotices],
+                notices: [...reloadToolNotices, ...reloaded.notices, ...skillNotices],
               };
             }
             const { loaded, failed, skipped, notices } = reloaded;
@@ -1037,6 +1067,7 @@ export async function runInteractiveWithDirectory(
               ...(rebuilt.toolNames === undefined ? {} : { toolNames: rebuilt.toolNames }),
               skills: finalReloadedSkills.skills,
               notices: [
+                ...reloadToolNotices,
                 ...notices,
                 ...skippedInstructionsNotices(rebuilt.skipped),
                 ...skillNotices,

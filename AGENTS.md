@@ -13,8 +13,9 @@ Verification, Safety, and Memory, and is designed to be language-agnostic (relie
 LLM's code understanding rather than per-language parsers).
 
 The codebase is a working Bun/TypeScript monorepo of five packages: the `coding-agent` executable
-runs a Full-screen TUI and a headless `coding-agent run` command, with seven tools (`read`, `grep`,
-`find`, `ls`, `write`, `edit`, `bash`), saved Sessions, Worktrees and TypeScript Extensions. The
+runs a Full-screen TUI and a headless `coding-agent run` command, with seven default Built-in Tools
+(`read`, `grep`, `find`, `ls`, `write`, `edit`, `bash`) plus opt-in Windows `powershell`, saved
+Sessions, Worktrees and TypeScript Extensions. The
 Full-screen TUI also connects to MCP Servers, which `run` never does. Context Intelligence is so far
 Project Instructions plus on-demand reads: there is no embedding, retrieval or LSP support.
 
@@ -65,7 +66,10 @@ project with its own `uv.lock`, outside the Bun workspaces. Biome, the import bo
 **Platforms**: Linux, macOS, and Windows. Windows follows Pi's native-Windows approach: Git Bash,
 MSYS, Cygwin, and WSL drive paths are normalized before resolution, junctions are rejected like
 symbolic links, and the `bash` tool runs Git Bash, or the first `bash.exe` on `PATH` that is not
-WSL's, so WSL is not required. There is no PowerShell tool. Windows-specific path handling is
+WSL's, so WSL is not required. On Windows, the opt-in `powershell` Built-in Tool runs PowerShell 7
+(`pwsh.exe`) or Windows PowerShell 5.1 (`powershell.exe`) when enabled via `defaultTools` or
+`--tools`; Windows still requires Git Bash because `bash` stays on by default and the Verification
+Runner always uses Bash. Windows-specific path handling is
 unit-tested on every
 host. CI runs the test suite on Linux, macOS and Windows for each pull request. A test that
 cannot run on Windows
