@@ -23,6 +23,11 @@ import {
 import { extensionSettingsSnapshot } from "./extensions/settings.ts";
 import { formatAutoApproveKeyCommandRefusal } from "./models-file.ts";
 import { type ProviderDirectoryStartup, prepareDirectoryStartup } from "./provider-directory.ts";
+import {
+  formatHeadlessDiagnosticLine,
+  fromSkillDiagnostic,
+  fromSkippedProjectInstructions,
+} from "./resource-diagnostics.ts";
 import { effectiveTransportRetryBound } from "./retry-settings.ts";
 import type { RunArgs } from "./run-args.ts";
 import {
@@ -272,6 +277,10 @@ export async function runHeadlessWithDirectory(
   const providerDirectory = effectiveStartup.owner;
   const stdout = printer(options.stdout, redact);
   const stderr = printer(options.stderr, redact);
+  const emitHeadlessDiagnostic = (severity: "info" | "warning" | "error", message: string) => {
+    const line = formatHeadlessDiagnosticLine({ severity, message }, { redact });
+    if (line !== undefined) stderr(line);
+  };
   const reportFatal =
     options.onFatal ?? ((error: unknown) => stderr(internalError(messageOf(error))));
   if (modelsFile?.status === "file_error") {
@@ -306,7 +315,7 @@ export async function runHeadlessWithDirectory(
     );
   }
   for (const notice of effectiveStartup.notices) {
-    stderr(diagnostic(notice));
+    emitHeadlessDiagnostic("warning", notice);
   }
 
   if (
@@ -388,7 +397,7 @@ export async function runHeadlessWithDirectory(
   let stopListening = (): void => undefined;
   let extensionRuntime: StartupExtensionRuntime | undefined;
   const stopNoticeListening = effectiveStartup.addNoticeListener((message) => {
-    stderr(diagnostic(message));
+    emitHeadlessDiagnostic("warning", message);
   });
   let activeCancel: () => Promise<boolean> = async () => false;
   try {
@@ -442,14 +451,15 @@ export async function runHeadlessWithDirectory(
           cliExtensions,
           redact,
           providerDirectory: effectiveStartup.extensionProviders,
-          onProviderConflict: (message) => stderr(diagnostic(message)),
+          onProviderConflict: (message) => emitHeadlessDiagnostic("warning", message),
           cancelRun: () => activeCancel(),
-          onDiagnostic: (diag) => stderr(diagnostic(diag.message)),
-          onToolDiagnostic: (diag) => stderr(diagnostic(`${diag.extensionId}: ${diag.message}`)),
+          onDiagnostic: (diag) => emitHeadlessDiagnostic(diag.level, diag.message),
+          onToolDiagnostic: (diag) =>
+            emitHeadlessDiagnostic(diag.level, `${diag.extensionId}: ${diag.message}`),
           onRegistryChanged: () => {
             toolRevision += 1;
           },
-          onUiNotify: (extId, text) => stderr(diagnostic(`${extId}: ${text}`)),
+          onUiNotify: (extId, text) => emitHeadlessDiagnostic("warning", `${extId}: ${text}`),
           getSettings: () => headlessExtensionSettings(settings),
         });
         if (extensionRuntime.fatalError !== undefined) {
@@ -612,30 +622,43 @@ export async function runHeadlessWithDirectory(
     if (virtualModel === undefined) await extensionRuntime?.dispatchSessionStart("startup");
 
     const { run: agentRun, skippedInstructions, skillCatalogDiagnostic } = opened;
-    for (const { path, reason } of skippedInstructions) {
-      stderr(diagnostic(`Project Instructions candidate ${path} skipped: ${reason}`));
+    for (const skipped of skippedInstructions) {
+      const line = formatHeadlessDiagnosticLine(
+        fromSkippedProjectInstructions(skipped, "startup"),
+        { redact },
+      );
+      if (line !== undefined) stderr(line);
     }
     if (finalizedSkills !== undefined) {
       for (const diag of finalizedSkills.diagnostics) {
-        stderr(diagnostic(formatSkillDiagnostic(diag)));
+        const line = formatHeadlessDiagnosticLine(fromSkillDiagnostic(diag, "startup"), {
+          redact,
+        });
+        if (line !== undefined) stderr(line);
       }
       for (const skill of finalizedSkills.skills) {
         if (skill.disableModelInvocation) {
-          stderr(
-            diagnostic(
-              `Skill "${skill.name}" (${skill.filePath}) has disable-model-invocation: true and cannot be invoked in headless mode`,
-            ),
+          const line = formatHeadlessDiagnosticLine(
+            {
+              severity: "warning",
+              message: `Skill "${skill.name}" (${skill.filePath}) has disable-model-invocation: true and cannot be invoked in headless mode`,
+            },
+            { redact },
           );
+          if (line !== undefined) stderr(line);
         }
       }
     }
     if (skillCatalogDiagnostic !== undefined) {
       const { omittedCount, totalVisibleCount } = skillCatalogDiagnostic;
-      stderr(
-        diagnostic(
-          `Skill Catalog truncated: ${omittedCount} of ${totalVisibleCount} model-visible ${totalVisibleCount === 1 ? "Skill" : "Skills"} omitted from the system prompt; all remain readable via read_skill.`,
-        ),
+      const line = formatHeadlessDiagnosticLine(
+        {
+          severity: "warning",
+          message: `Skill Catalog truncated: ${omittedCount} of ${totalVisibleCount} model-visible ${totalVisibleCount === 1 ? "Skill" : "Skills"} omitted from the system prompt; all remain readable via read_skill.`,
+        },
+        { redact },
       );
+      if (line !== undefined) stderr(line);
     }
 
     files = await openRunFiles(

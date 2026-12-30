@@ -10,7 +10,13 @@ import {
   type ToolRegistry,
   type TranscriptCompactor,
 } from "@coding-agent/agent-core";
-import type { CacheRetention, Context, Message, ThinkingLevel } from "@coding-agent/ai";
+import type {
+  AssistantMessageDiagnostic,
+  CacheRetention,
+  Context,
+  Message,
+  ThinkingLevel,
+} from "@coding-agent/ai";
 import {
   type ChildProcessLauncher,
   createDefaultTools,
@@ -63,6 +69,8 @@ export type { AgentRunExtensionsBinding } from "./extensions/runtime.ts";
 export type AgentRunsConfig = Pick<RunConfig, "givenRepoRoot" | "verification"> & {
   readonly approvalPolicy: ApprovalPolicy;
   readonly redact?: Redact;
+  // Records redacted `@coding-agent/ai` diagnostics into `DiagnosticStore` (ADR 0022 §6.2).
+  readonly onAiDiagnostic?: (diagnostic: AssistantMessageDiagnostic, sessionId?: string) => void;
   // Each Agent Run, Manual Compaction and naming request reads it once, so none sees a later change.
   readonly getSettings: () => Pick<EffectiveSettings, "compaction" | "retry"> & {
     readonly enableInstallTelemetry?: boolean;
@@ -434,9 +442,13 @@ export async function prepareAgentRuns(
       const portWith = (
         { retry, enableInstallTelemetry = false }: ReturnType<AgentRunsConfig["getSettings"]>,
         sessionModel: SessionModelConfig = modelConfig,
+        sessionId?: string,
       ) =>
         createModelPort({
           redact: config.redact,
+          ...(config.onAiDiagnostic === undefined
+            ? {}
+            : { onDiagnostic: (diag) => config.onAiDiagnostic?.(diag, sessionId) }),
           ...sessionModel,
           enableProviderAttribution: enableInstallTelemetry,
           allowReplayAttribution: () => config.getSettings().enableInstallTelemetry === true,
@@ -482,7 +494,7 @@ export async function prepareAgentRuns(
           } = request;
           const settings = config.getSettings();
           // A Session can outlive a registration. Bind the current one when each Run opens.
-          const model = portWith(settings);
+          const model = portWith(settings, modelConfig, sessionId);
           const lastPhysical = request.compaction?.lastPhysical;
           let sentModelTurn = false;
           const summaryModel: TranscriptCompactorBinding["summaryModel"] =

@@ -14,6 +14,7 @@ import type { TObject } from "typebox";
 import { type ExtensionCacheEvictionPlan, evictExtensionCaches } from "./cache.ts";
 import {
   createDefaultDiscoverySources,
+  type DiscoveryDiagnostic,
   type DiscoveryDiagnosticCode,
   discoverExtensions,
   type ExtensionSource,
@@ -31,11 +32,17 @@ import {
 } from "./entries.ts";
 import {
   type BuiltinExtensionDescriptor,
+  type FailedExtension,
   type FailedExtensionCode,
   type LoadedExtension,
   loadExtensions,
+  type SkippedExtension,
 } from "./loader.ts";
-import { beginExtensionProviderTransaction, type ExtensionProviderDirectory } from "./providers.ts";
+import {
+  beginExtensionProviderTransaction,
+  type ExtensionProviderConflictDetail,
+  type ExtensionProviderDirectory,
+} from "./providers.ts";
 import type {
   CacheWarmingDecisionEvent,
   ExtensionAPI,
@@ -206,6 +213,7 @@ export interface StartupExtensionsOptions {
   readonly getSettings?: () => ExtensionSettingsSnapshot;
   readonly providerDirectory?: ExtensionProviderDirectory;
   readonly onProviderConflict?: (message: string) => void;
+  readonly onProviderConflictDetail?: (conflict: ExtensionProviderConflictDetail) => void;
 }
 
 export interface ExtensionRuntimeReloadLoadedEntry {
@@ -230,8 +238,18 @@ export interface ExtensionReloadSummary {
   readonly skipped: readonly ExtensionRuntimeReloadSkippedEntry[];
 }
 
+export interface ExtensionRuntimeLoadDiagnostics {
+  readonly discoveryDiagnostics: readonly DiscoveryDiagnostic[];
+  readonly failed: readonly FailedExtension[];
+  readonly skipped: readonly SkippedExtension[];
+  readonly replacedBuiltins: readonly string[];
+  readonly loaded: readonly ExtensionRuntimeReloadLoadedEntry[];
+  readonly untrustedRepoNotice?: string;
+}
+
 export interface ExtensionRuntimeReloadResult extends ExtensionReloadSummary {
   readonly notices: readonly string[];
+  readonly loadDiagnostics?: ExtensionRuntimeLoadDiagnostics;
 }
 
 export interface ExtensionReloadOptions {
@@ -248,6 +266,7 @@ export interface StartupExtensionRuntime {
   readonly hasActiveExtensions: boolean;
   readonly fatalError?: string;
   readonly notices: readonly string[];
+  readonly getLoadDiagnostics?: () => ExtensionRuntimeLoadDiagnostics;
   readonly binding?: AgentRunExtensionsBinding;
   /** The accepted routing state of Virtual Models, kept as Extension Entries (ADR 0011 §6.3). */
   readonly virtualModelState: VirtualModelStateStore;
@@ -326,6 +345,7 @@ function createCompositeExtensionTransaction(params: {
   readonly getSettings: (() => ExtensionSettingsSnapshot) | undefined;
   readonly providerDirectory: ExtensionProviderDirectory | undefined;
   readonly onProviderConflict: (message: string) => void;
+  readonly onProviderConflictDetail?: (conflict: ExtensionProviderConflictDetail) => void;
 }): ExtensionTransaction {
   // `runnerTx` owns command validation/duplicate checks so composite loads validate once.
   const staging = createStagingTransaction(params.id, {
@@ -336,6 +356,7 @@ function createCompositeExtensionTransaction(params: {
     params.id,
     params.providerDirectory,
     params.onProviderConflict,
+    params.onProviderConflictDetail,
   );
   const runnerTx = params.runner.beginExtensionLoad(params.id, params.source);
   const toolTx = params.toolManager.beginExtensionLoad({
@@ -475,9 +496,12 @@ function untrustedRepoNotice(paths: readonly string[], redact: (text: string) =>
 
 interface EvaluatedDiscovery {
   readonly allowedCandidates: readonly ResolvedExtensionCandidate[];
+  readonly discoveryDiagnostics: readonly DiscoveryDiagnostic[];
+  readonly rawSkipped: readonly SkippedExtension[];
   readonly failed: readonly ExtensionRuntimeReloadFailedEntry[];
   readonly skipped: readonly ExtensionRuntimeReloadSkippedEntry[];
   readonly notices: readonly string[];
+  readonly untrustedRepoNotice?: string;
   readonly fatalError?: string;
 }
 
@@ -553,10 +577,19 @@ async function discoverAndEvaluateCandidates(
   }
 
   if (fatalError !== undefined) {
-    return { allowedCandidates: [], failed, skipped, notices, fatalError };
+    return {
+      allowedCandidates: [],
+      discoveryDiagnostics: discovery.diagnostics,
+      rawSkipped: [],
+      failed,
+      skipped,
+      notices,
+      fatalError,
+    };
   }
 
   const allowedCandidates: ResolvedExtensionCandidate[] = [];
+  const rawSkipped: SkippedExtension[] = [];
   const untrustedRepoPaths: string[] = [];
 
   for (const candidate of discovery.candidates) {
@@ -565,6 +598,13 @@ async function discoverAndEvaluateCandidates(
       const untrustedRepo = decision.code === "untrusted_repo_extension";
       if (untrustedRepo) {
         untrustedRepoPaths.push(candidate.entryPath);
+      } else {
+        rawSkipped.push({
+          source: candidate.source,
+          path: candidate.entryPath,
+          reason: decision.reason,
+          code: decision.code,
+        });
       }
       recordReloadSkip(
         skipped,
@@ -579,11 +619,21 @@ async function discoverAndEvaluateCandidates(
     allowedCandidates.push(candidate);
   }
 
+  let repoUntrustedNotice: string | undefined;
   if (untrustedRepoPaths.length > 0) {
-    notices.push(untrustedRepoNotice(untrustedRepoPaths, options.redact));
+    repoUntrustedNotice = untrustedRepoNotice(untrustedRepoPaths, options.redact);
+    notices.push(repoUntrustedNotice);
   }
 
-  return { allowedCandidates, failed, skipped, notices };
+  return {
+    allowedCandidates,
+    discoveryDiagnostics: discovery.diagnostics,
+    rawSkipped,
+    failed,
+    skipped,
+    notices,
+    ...(repoUntrustedNotice === undefined ? {} : { untrustedRepoNotice: repoUntrustedNotice }),
+  };
 }
 
 export async function createStartupExtensionRuntime(
@@ -634,6 +684,16 @@ export async function createStartupExtensionRuntime(
 
   let currentSessionId = options.sessionId;
   const startupCandidates = initial.allowedCandidates;
+  let lastLoadDiagnostics: ExtensionRuntimeLoadDiagnostics = {
+    discoveryDiagnostics: initial.discoveryDiagnostics,
+    failed: [],
+    skipped: initial.rawSkipped,
+    replacedBuiltins: [],
+    loaded: [],
+    ...(initial.untrustedRepoNotice === undefined
+      ? {}
+      : { untrustedRepoNotice: initial.untrustedRepoNotice }),
+  };
   let hasLoadedOnce = false;
   let runner: ExtensionRunner | undefined;
   let toolManager: ExtensionToolManager | undefined;
@@ -700,6 +760,9 @@ export async function createStartupExtensionRuntime(
         loaded: [] as ExtensionRuntimeReloadLoadedEntry[],
         failed: [] as ExtensionRuntimeReloadFailedEntry[],
         skipped: [] as ExtensionRuntimeReloadSkippedEntry[],
+        rawFailed: [] as FailedExtension[],
+        rawSkipped: [] as SkippedExtension[],
+        replacedBuiltins: [] as string[],
         notices: [] as string[],
       };
     }
@@ -753,6 +816,15 @@ export async function createStartupExtensionRuntime(
           getSettings: options.getSettings,
           providerDirectory: options.providerDirectory,
           onProviderConflict: (message) => options.onProviderConflict?.(options.redact(message)),
+          ...(options.onProviderConflictDetail === undefined
+            ? {}
+            : {
+                onProviderConflictDetail: (conflict) =>
+                  options.onProviderConflictDetail?.({
+                    ...conflict,
+                    message: options.redact(conflict.message),
+                  }),
+              }),
         }),
     });
     loadedHandles = loadedResult.loaded;
@@ -808,6 +880,9 @@ export async function createStartupExtensionRuntime(
       loaded,
       failed,
       skipped,
+      rawFailed: loadedResult.failed,
+      rawSkipped: loadedResult.skipped,
+      replacedBuiltins: loadedResult.replacedBuiltins,
       notices: loadNotices,
     };
   };
@@ -827,6 +902,16 @@ export async function createStartupExtensionRuntime(
         return loaded;
       }
       notices.push(...loaded.notices);
+      lastLoadDiagnostics = {
+        discoveryDiagnostics: initial.discoveryDiagnostics,
+        failed: loaded.rawFailed,
+        skipped: [...initial.rawSkipped, ...loaded.rawSkipped],
+        replacedBuiltins: loaded.replacedBuiltins,
+        loaded: loaded.loaded,
+        ...(initial.untrustedRepoNotice === undefined
+          ? {}
+          : { untrustedRepoNotice: initial.untrustedRepoNotice }),
+      };
 
       const active: ActiveAgentRunExtensions = {
         isActive: () => loadedHandles.length > 0,
@@ -903,6 +988,7 @@ export async function createStartupExtensionRuntime(
         : startupCandidates.length > 0 || builtins.length > 0;
     },
     notices,
+    getLoadDiagnostics: () => lastLoadDiagnostics,
     binding,
     virtualModelState,
     async dispatchSessionStart(reason) {
@@ -976,12 +1062,26 @@ export async function createStartupExtensionRuntime(
       }
 
       const evaluated = await discoverAndEvaluateCandidates(options, trustGate, true);
-      const evaluatedOnlyResult = (): ExtensionRuntimeReloadResult => ({
-        loaded: [],
-        failed: evaluated.failed,
-        skipped: evaluated.skipped,
-        notices: evaluated.notices,
-      });
+      const evaluatedOnlyResult = (): ExtensionRuntimeReloadResult => {
+        const loadDiagnostics: ExtensionRuntimeLoadDiagnostics = {
+          discoveryDiagnostics: evaluated.discoveryDiagnostics,
+          failed: [],
+          skipped: evaluated.rawSkipped,
+          replacedBuiltins: [],
+          loaded: [],
+          ...(evaluated.untrustedRepoNotice === undefined
+            ? {}
+            : { untrustedRepoNotice: evaluated.untrustedRepoNotice }),
+        };
+        lastLoadDiagnostics = loadDiagnostics;
+        return {
+          loaded: [],
+          failed: evaluated.failed,
+          skipped: evaluated.skipped,
+          notices: evaluated.notices,
+          loadDiagnostics,
+        };
+      };
 
       if (boundWorkspace === undefined || boundBaseTools === undefined) {
         publishShortcuts();
@@ -1008,11 +1108,24 @@ export async function createStartupExtensionRuntime(
         }
       }
 
+      const loadDiagnostics: ExtensionRuntimeLoadDiagnostics = {
+        discoveryDiagnostics: evaluated.discoveryDiagnostics,
+        failed: loaded.rawFailed,
+        skipped: [...evaluated.rawSkipped, ...loaded.rawSkipped],
+        replacedBuiltins: loaded.replacedBuiltins,
+        loaded: loaded.loaded,
+        ...(evaluated.untrustedRepoNotice === undefined
+          ? {}
+          : { untrustedRepoNotice: evaluated.untrustedRepoNotice }),
+      };
+      lastLoadDiagnostics = loadDiagnostics;
+
       return {
         loaded: loaded.loaded,
         failed: [...evaluated.failed, ...loaded.failed],
         skipped: [...evaluated.skipped, ...loaded.skipped],
         notices: [...evaluated.notices, ...loaded.notices],
+        loadDiagnostics,
       };
     },
     listLoadedExtensionIds(): readonly string[] {

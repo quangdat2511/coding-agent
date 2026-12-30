@@ -2,7 +2,7 @@ import type { renderTui, TuiHandle, TuiHandlers, TuiModel } from "@coding-agent/
 import type { TuiBoundary } from "./crash-boundary.ts";
 import type { ExtensionToolRenderers } from "./extensions/tools.ts";
 import { KEYBINDINGS_FILE_NAME } from "./keybindings-file.ts";
-import { createSessionViewProjector } from "./projection.ts";
+import { createSessionViewProjector, type ProjectionDiagnostic } from "./projection.ts";
 import type { ControllerState, ControllerUpdate, SessionController } from "./session-controller.ts";
 import type { ProjectTrust } from "./trust/project-trust.ts";
 
@@ -40,6 +40,10 @@ export interface AttachOptions {
   // The Project Trust of the process, mirrored into `TuiModel.projectTrust` for the Trust dialog
   // (ADR 0020 §7.1). Left out, the TUI has no Trust dialog and `/trust` opens nothing.
   readonly projectTrust?: Pick<ProjectTrust, "repoRoot" | "state" | "subscribe">;
+  // Diagnostic sinks feeding `DiagnosticStore` (ADR 0022 §5.3).
+  readonly onProjectionDiagnostic?: (diagnostic: ProjectionDiagnostic) => void;
+  readonly onShortcutConflict?: (conflict: ShortcutConflict) => void;
+  readonly onKeyBindingProblem?: (problem: KeyBindingProblem) => void;
 }
 
 export interface AttachedTui {
@@ -199,6 +203,7 @@ export function attachTui(
       ? {}
       : {
           onDiagnostic: (diag) => {
+            options.onProjectionDiagnostic?.(diag);
             queueMicrotask(() => {
               controller.notice(
                 `[${diag.extensionId}] tool "${diag.toolName}": ${diag.message}`,
@@ -240,6 +245,7 @@ export function attachTui(
     onExtensionShortcut: (command) => controller.runShortcut(command),
     onShortcutConflicts: (conflicts) => {
       for (const conflict of conflicts) {
+        options.onShortcutConflict?.(conflict);
         queueMicrotask(() => {
           controller.notice(describeShortcutConflict(conflict), "warning");
         });
@@ -247,6 +253,7 @@ export function attachTui(
     },
     onKeyBindingProblems: (problems) => {
       for (const problem of problems) {
+        options.onKeyBindingProblem?.(problem);
         queueMicrotask(() => {
           controller.notice(describeKeyBindingProblem(problem), "warning");
         });

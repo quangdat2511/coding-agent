@@ -1,5 +1,11 @@
 import type { JsonValue } from "@coding-agent/agent-core";
-import type { AssistantMessage, Model, ThinkingLevel, Usage } from "@coding-agent/ai";
+import type {
+  AssistantMessage,
+  AssistantMessageDiagnostic,
+  Model,
+  ThinkingLevel,
+  Usage,
+} from "@coding-agent/ai";
 import { readStream } from "./answer-request.ts";
 import type { CredentialFailure, CredentialStatus } from "./credential-status.ts";
 import { messageOf, type Redact } from "./diagnostics.ts";
@@ -76,6 +82,7 @@ export interface VirtualModelRouterOptions {
   readonly graceMs: number;
   readonly now: () => string;
   readonly newCallId?: () => string;
+  readonly onAiDiagnostic?: (diagnostic: AssistantMessageDiagnostic) => void;
 }
 
 export const ROUTING_CANCELLED = "routing was cancelled before an Agent Run started";
@@ -287,6 +294,7 @@ function createRoutingCalls({ options, view, request, signal }: RoutingCallsInpu
     try {
       return createModelPort({
         redact,
+        ...(options.onAiDiagnostic === undefined ? {} : { onDiagnostic: options.onAiDiagnostic }),
         ...resolved.value,
         sampling: {
           maxOutputTokens: call.maxTokens ?? sampling.maxOutputTokens,
