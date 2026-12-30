@@ -374,7 +374,7 @@ export interface ProviderDirectoryOwner extends ProviderDirectoryView {
   // The committed state as it is now. Later publications do not change what it resolves or binds,
   // so routing and the Agent Run that follows use one set of registrations and credential bindings.
   capture(): ProviderDirectoryView;
-  readonly updates: { publish(state: DirectoryState): Publication };
+  readonly updates: { publish(state: DirectoryState, force?: boolean): Publication };
 }
 
 export interface ProviderDirectoryStartup {
@@ -409,6 +409,24 @@ export interface CreateProviderDirectoryStartupOptions {
   readonly launcher?: ChildProcessLauncher;
   readonly home?: string;
   readonly approvalPolicy?: ApprovalPolicy;
+}
+
+function withLoginProblem(
+  problems: readonly DirectoryProblem[],
+  file?: StartupCredentialsResult,
+): readonly DirectoryProblem[] {
+  const others = problems.filter((problem) => problem.source !== "login_file");
+  if (file?.status !== "file_error") return others;
+  return [
+    ...others,
+    {
+      id: "login-file:error",
+      code: "credentials_file_error",
+      source: "login_file",
+      message: file.notice,
+      blocking: false,
+    },
+  ];
 }
 
 export function createProviderDirectoryStartup(
@@ -457,10 +475,9 @@ export function createProviderDirectoryStartup(
     credentialsFile?.status === "file_error" || credentialsFile?.status === "auto_approve_refusal"
       ? credentialsFile.refusal
       : undefined;
+  // File errors already travel as login_file problems (or a headless refusal).
   const credentialsNotice =
-    credentialsFile?.status === "loaded" || credentialsFile?.status === "file_error"
-      ? credentialsFile.notice
-      : undefined;
+    credentialsFile?.status === "loaded" ? credentialsFile.notice : undefined;
   const { state: composedState, notices } = composeStartupState(
     credentials,
     options.modelsFile,
@@ -468,22 +485,10 @@ export function createProviderDirectoryStartup(
     options.catalogProviders,
     keyCommandContext,
   );
-  const state: DirectoryState =
-    credentialsFile?.status === "file_error"
-      ? {
-          ...composedState,
-          problems: [
-            ...composedState.problems,
-            {
-              id: "login-file:error",
-              code: "credentials_file_error",
-              source: "login_file",
-              message: credentialsFile.notice,
-              blocking: false,
-            },
-          ],
-        }
-      : composedState;
+  const state = {
+    ...composedState,
+    problems: withLoginProblem(composedState.problems, credentialsFile),
+  };
   const owner = createProviderDirectoryOwner(credentials, state);
   const { extensionProviders, updateDeclared } = createExtensionProviderDirectory(
     owner,
@@ -540,7 +545,7 @@ export function createProviderDirectoryStartup(
       // Binding adds every token to the redactor before anything is published.
       const logins = bindStoredLogins(file, redactor, refresh, storedLogins);
       const loginNotices: string[] = [];
-      updateDeclared((entry) => entry.withLogins?.(logins, loginNotices) ?? entry);
+      updateDeclared(file, (entry) => entry.withLogins?.(logins, loginNotices) ?? entry);
       storedLogins = logins;
       for (const notice of loginNotices) emitNotice(notice);
     },
@@ -1350,7 +1355,10 @@ function createExtensionProviderDirectory(
 ): {
   readonly extensionProviders: ProviderDirectoryStartup["extensionProviders"];
   // Changes the providers that no Extension registered, and keeps the registered ones.
-  readonly updateDeclared: (change: (entry: ComposedProvider) => ComposedProvider) => void;
+  readonly updateDeclared: (
+    file: CredentialsFileResult,
+    change: (entry: ComposedProvider) => ComposedProvider,
+  ) => void;
 } {
   const reserved = new Set([
     ...Object.keys(PROVIDER_CREDENTIAL_ENV_VARS_BY_PROVIDER),
@@ -1358,7 +1366,7 @@ function createExtensionProviderDirectory(
     ...(modelsFile?.status === "declaration_error" ? modelsFile.reservedProviderIds : []),
   ]);
   const credentialNames = new Set(credentialVariablesWith(credentials.scrubVariables?.()));
-  let declared = startup.providers;
+  let declared = startup;
   let registrations = new Map<
     string,
     | { kind: "physical"; owner: string; entry: ComposedProvider; apiKeyEnv?: string }
@@ -1367,29 +1375,34 @@ function createExtensionProviderDirectory(
 
   const publish = (next: typeof registrations, nextDeclared = declared) => {
     const previous = registrations;
+    const previousDeclared = declared;
     // Directory listeners run synchronously, so ownership must already reflect this publication.
     registrations = next;
-    const result = owner.updates.publish({
-      ...startup,
-      providers: [
+    declared = nextDeclared;
+    const result = owner.updates.publish(
+      {
         ...nextDeclared,
-        ...[...next.values()].flatMap((held) => (held.kind === "physical" ? [held.entry] : [])),
-      ],
-      virtualModels: [...next.values()].flatMap((held) =>
-        held.kind === "virtual"
-          ? held.group.models.map((model) => ({
-              ...model,
-              provider: held.group.provider,
-              extensionId: held.owner,
-            }))
-          : [],
-      ),
-    });
+        providers: [
+          ...nextDeclared.providers,
+          ...[...next.values()].flatMap((held) => (held.kind === "physical" ? [held.entry] : [])),
+        ],
+        virtualModels: [...next.values()].flatMap((held) =>
+          held.kind === "virtual"
+            ? held.group.models.map((model) => ({
+                ...model,
+                provider: held.group.provider,
+                extensionId: held.owner,
+              }))
+            : [],
+        ),
+      },
+      nextDeclared !== previousDeclared,
+    );
     if (!result.ok) {
       registrations = previous;
+      declared = previousDeclared;
       throw new Error(result.problem.message);
     }
-    declared = nextDeclared;
   };
   const extensionProviders: ProviderDirectoryStartup["extensionProviders"] = {
     isReserved: (id) => reserved.has(id),
@@ -1459,7 +1472,12 @@ function createExtensionProviderDirectory(
   };
   return {
     extensionProviders,
-    updateDeclared: (change) => publish(registrations, declared.map(change)),
+    updateDeclared: (file, change) =>
+      publish(registrations, {
+        ...declared,
+        providers: declared.providers.map(change),
+        problems: withLoginProblem(declared.problems, file),
+      }),
   };
 }
 
@@ -1732,12 +1750,12 @@ export function createProviderDirectoryOwner(
       };
     },
     updates: {
-      publish(state) {
+      publish(state, force = false) {
         const candidate = compose(state, current.snapshot.revision, allocate, current);
         if (!candidate.ok) return candidate;
         const unchanged =
           JSON.stringify(candidate.state.snapshot) === JSON.stringify(current.snapshot);
-        if (unchanged) {
+        if (unchanged && !force) {
           current = { ...candidate.state, snapshot: current.snapshot };
           return { ok: true };
         }

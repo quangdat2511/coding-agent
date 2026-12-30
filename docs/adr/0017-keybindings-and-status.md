@@ -194,13 +194,12 @@ responsibilities or spawning Git on the ordinary path.
 
 ### 6. Login storage integration
 
-The authentication failure indicator belongs beside model identity in the model rows below the
-Prompt, on the right. The Footer's last interior row is reserved for Session Usage and Context
-Tokens. The Login storage ADR (planned as ADR 0018 in
-[CDA-421](https://datn-fit-hcmus.atlassian.net/browse/CDA-421)) owns the retained
-[CDA-409](https://datn-fit-hcmus.atlassian.net/browse/CDA-409) projection. See
-[CDA-425](https://datn-fit-hcmus.atlassian.net/browse/CDA-425) for when to display the indicator,
-Credentials File problem notices, and the Credentials File recheck on `/reload`.
+**Amendment (CDA-425).** The model rows keep the selected and dispatched identities.
+[Login storage](./0024-login-storage.md) places the authentication
+failure indicator on the right of the main Footer row, beside Session Usage and Context Tokens.
+Show `! provider/model-id` in the error tone, dropping `provider/` first when space is tight.
+[CDA-425](https://datn-fit-hcmus.atlassian.net/browse/CDA-425) also defines the Credentials File
+problem notices and the separate Credentials File recheck on `/reload`.
 
 ## Consequences
 

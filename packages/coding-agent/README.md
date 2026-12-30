@@ -1675,6 +1675,12 @@ A file error gives interactive mode one startup notice and ignores the file. Hea
 exits 2 on a file error. A saved login for a disabled flow is skipped with a notice, and other
 configured credential sources can still be used.
 
+After repairing or replacing the file, run `/reload` to use it in the current Session. If the file
+still has a problem, the notice appears again. The Footer shows a red `! provider/model` when
+authentication fails or the Models File blocks the provider. A missing credential alone shows no
+error marker. If the selected model becomes unavailable, the selection stays in place until you
+choose another with `/model`.
+
 Only the Full-screen TUI signs in and out, while no Agent Run is active:
 
 - `/login [provider]` lets you enter a literal API key for any built-in Model Provider. Enter the

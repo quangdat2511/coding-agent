@@ -245,6 +245,7 @@ type ThinkingLevel = "off" | "low" | "medium" | "high" | "max";
 
 // Not exported from index.ts. Consumers derive it with TuiModel["session"].
 export interface TuiSession {
+  readonly authFailing?: boolean;
   readonly id: string;
   // The Session name, empty until the first Coding Task.
   readonly name: string;

@@ -72,6 +72,7 @@ describe("colors", () => {
       context71: 3,
       context90: 3,
       context91: 9,
+      authFailure: 9,
       statusTone: 4,
       // Bright black, the gray of the meta tone.
       exported: 8,
@@ -240,6 +241,20 @@ describe("inside the frame", () => {
     expect(screen[ROWS - 4]).toBe(`│ › abc${" ".repeat(75)} │`);
     expect(screen[ROWS - 3]).toContain("Selected: google/gemini-test");
     expect(screen[ROWS - 2]).toBe(`│ ↑0 ↓0${" ".repeat(75)} │`);
+  });
+
+  it("narrows a failing Footer to the model id and clears it on recovery", async () => {
+    const terminal = createTestTerminal(80, ROWS);
+    const tui = mountOn(terminal, { sessionView: [], session: { ...SHOP, authFailing: true } });
+    const footer = () => unframe(terminal.screen()[ROWS - 2] ?? "");
+    await tui.flush();
+    expect(footer()).toMatch(/^↑0 ↓0 +! google\/gemini-test$/u);
+    terminal.resize(26, ROWS);
+    await tui.flush();
+    expect(footer()).toBe("↑0 ↓0    ! gemini-test");
+    tui.update({ sessionView: [], session: SHOP });
+    await tui.flush();
+    expect(footer()).toBe("↑0 ↓0");
   });
 
   it("keeps Thinking on the right and drops the shortcut before clipping the model", async () => {

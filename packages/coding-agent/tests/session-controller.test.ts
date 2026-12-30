@@ -19,6 +19,7 @@ import {
 } from "@coding-agent/agent-core";
 import {
   type AssistantMessage,
+  createOpenAIProvider,
   createProviderDirectory,
   type Message,
   type ModelStream,
@@ -30,9 +31,10 @@ import type { AgentRunRequest, OpenAgentRun } from "../src/agent-run-factory.ts"
 import { createStartupExtensionRuntime } from "../src/extensions/runtime.ts";
 import type { ProviderId } from "../src/flags.ts";
 import { createModelPort, type SessionModelPort } from "../src/model-port.ts";
+import { createProviderDirectoryOwner } from "../src/provider-directory.ts";
 import { resumeSession } from "../src/resume-session.ts";
 import type { ModelId } from "../src/run-config.ts";
-import { RUN_LIMITS_BY_PROFILE } from "../src/run-config.ts";
+import { captureCredentialSnapshot, RUN_LIMITS_BY_PROFILE } from "../src/run-config.ts";
 import {
   CANCELLATION_TIMEOUT_NOTICE,
   type ControllerActions,
@@ -116,6 +118,77 @@ const ofType = <T extends RunEvent["type"]>(log: readonly SessionLogEntry[], typ
 
 const notices = (log: readonly SessionLogEntry[]) =>
   log.flatMap((entry) => (entry.type === "session_notice" ? [entry.text] : []));
+
+it("keeps the selection through refresh, configuration blocks and disappearance", () => {
+  const provider = createOpenAIProvider();
+  const model = provider.getModels()[0];
+  if (!model) throw new Error("Missing model");
+  const selected = { provider: provider.id, id: model.id };
+  const entry = {
+    provider,
+    configuration: { usable: true, blockingProblemIds: [] },
+    credentialStatus: {
+      state: "ready",
+      source: "login",
+      note: "login_expired_refreshable",
+    } as const,
+  };
+  const initial = { providers: [entry], problems: [] };
+  const owner = createProviderDirectoryOwner(captureCredentialSnapshot({}), initial);
+  const { controller, log, updates } = start({ model: selected, providerDirectory: owner.reader });
+  expect(controller.state().session).not.toHaveProperty("authFailing");
+  expect(updates[0]).toMatchObject({ type: "opened", log: [] });
+  const publish = (state: Parameters<typeof owner.updates.publish>[0]) => {
+    expect(owner.updates.publish(state)).toEqual({ ok: true });
+    expect(controller.state().session.model).toEqual(selected);
+  };
+  publish({
+    providers: [
+      {
+        ...entry,
+        credentialStatus: { state: "failing", source: "login", failure: { kind: "login_expired" } },
+      },
+    ],
+    problems: [],
+  });
+  expect(controller.state().session.authFailing).toBe(true);
+  expect(notices(log())).toHaveLength(1);
+  expect(notices(log())[0]).toContain("/login openai");
+  publish(initial);
+  expect(controller.state().session).not.toHaveProperty("authFailing");
+  publish({
+    providers: [
+      {
+        ...entry,
+        configuration: { usable: false, blockingProblemIds: ["blocked"] },
+        credentialStatus: { state: "missing", source: "none" },
+      },
+    ],
+    problems: [
+      {
+        id: "blocked",
+        code: "models_file_blocked",
+        source: "models_file",
+        providerId: provider.id,
+        message: "blocked",
+        blocking: true,
+      },
+    ],
+  });
+  expect(controller.state().session.authFailing).toBe(true);
+  expect(notices(log())).toHaveLength(2);
+  publish(initial);
+  publish({
+    providers: [{ ...entry, credentialStatus: { state: "missing", source: "none" } }],
+    problems: [],
+  });
+  expect(controller.state().session).not.toHaveProperty("authFailing");
+  expect(notices(log())).toHaveLength(2);
+  publish({ providers: [], problems: [] });
+  expect(notices(log())).toHaveLength(3);
+  expect(notices(log())[2]).toContain("no longer available");
+  controller.stop();
+});
 
 // Waits for the run's Approval and returns its id.
 async function approvalOf(log: () => readonly SessionLogEntry[], runId: string): Promise<string> {
@@ -2843,6 +2916,33 @@ function fakeSwitcher(
 }
 
 const secret = "sk-secret";
+
+it("opens the resumed Session with its auth notice without appending to the old Session", async () => {
+  const provider = createOpenAIProvider();
+  const model = provider.getModels()[0];
+  if (!model) throw new Error("Missing model");
+  const owner = createProviderDirectoryOwner(captureCredentialSnapshot({}), {
+    providers: [
+      {
+        provider,
+        configuration: { usable: true, blockingProblemIds: [] },
+        credentialStatus: { state: "failing", source: "login", failure: { kind: "login_invalid" } },
+      },
+    ],
+    problems: [],
+  });
+  const { controller, updates, log } = start({
+    sessions: fakeSwitcher({ saved: { model: { provider: provider.id, id: model.id } } }).sessions,
+    providerDirectory: owner.reader,
+  });
+  expect(
+    await controller.act("session.resume", { sessionId: RESUMED_ID, discard: 0 }),
+  ).toMatchObject({ ok: true });
+  expect(notices(log())).toEqual([]);
+  const opened = updates.findLast((update) => update.type === "opened");
+  expect(opened?.state.session.authFailing).toBe(true);
+  expect(notices(opened?.log ?? [])).toEqual([expect.stringContaining("/logout openai")]);
+});
 
 function startSwitching(switcher: ReturnType<typeof fakeSwitcher>) {
   const fakes = fakeRuns();

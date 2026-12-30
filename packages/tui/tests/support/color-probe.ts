@@ -129,6 +129,9 @@ for (const percent of [70, 71, 90, 91]) {
   colors[`context${percent}`] = colorOf(terminal, `${percent}%/1.0k`);
 }
 colors.statusTone = colorOf(terminal, "status cyan");
+tui.update({ sessionView: [], session: { ...SESSION, authFailing: true } });
+await tui.flush();
+colors.authFailure = colorOf(terminal, "! google/gemini-test");
 tui.update({ sessionView: [], session });
 await terminal.press("/export", KEYS.enter);
 await tui.flush();

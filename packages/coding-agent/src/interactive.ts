@@ -17,6 +17,7 @@ import { BUILD_INFO } from "./build-info.ts";
 import type { WarmingClock } from "./cache-warmer.ts";
 import { systemClock } from "./clock-and-ids.ts";
 import { pickLatest } from "./continue-latest.ts";
+import { readCredentialsFile } from "./credentials-file.ts";
 import { diagnostic, messageOf, type Redact } from "./diagnostics.ts";
 import type { ExitCode } from "./exit-codes.ts";
 import { createExtensionUiStore } from "./extension-ui.ts";
@@ -1197,6 +1198,12 @@ export async function runInteractiveWithDirectory(
       }),
       extensionUi,
       keybindings: keybindingsFile.overrides,
+      providerDirectory: providerDirectory.reader,
+      reloadCredentials: async () => {
+        const file = await readCredentialsFile(home);
+        effectiveStartup.useCredentialsFile(file);
+        return file.status === "loaded" ? file.notice : undefined;
+      },
       reloadKeybindings: () => readKeybindingsFile(home, options.readKeybindingsText),
       skills: finalizedStartupSkills.skills,
       promptTemplates: initialPromptTemplates.templates,
@@ -1239,7 +1246,10 @@ export async function runInteractiveWithDirectory(
           currentResourcePhase = "reload";
           collectingPhase = "reload";
           pendingReloadDiagnostics = [];
-          pendingReloadSilentDiagnostics = [];
+          pendingReloadSilentDiagnostics = providerDirectory.reader
+            .snapshot()
+            .problems.filter((problem) => problem.source === "login_file")
+            .map((problem) => fromDirectoryProblem(problem, "reload"));
           recordedKeyTableKeys.clear();
           try {
             const preflight = await prepared.checkProjectInstructions?.();
