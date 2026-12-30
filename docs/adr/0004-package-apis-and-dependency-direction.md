@@ -854,6 +854,13 @@ Execution ports remain separate from the data-only
 `ProviderDirectoryReader`, and process-lifetime caches and status for still-effective
 registrations persist across Session switches.
 
+**Amendment (CDA-425).** A non-blocking Credentials File problem has
+`DirectoryProblem.source: "login_file"`. The Session Controller subscribes to the Provider
+Directory and projects `authFailing?: boolean` on `ControllerState.session`. The TUI adapter
+passes this JSON field to `TuiModel.session`. It is present only when the selected provider is
+blocked by configuration or its Credential Status is failing. The TUI has no dependency on
+the Provider Directory.
+
 The internal `ProviderDirectoryReader` exposes `snapshot()` and `subscribe()`. Its snapshot
 contains safe model metadata, configuration usability, Credential Status, and current problems.
 `listModels` includes all models. `listAvailableModels` requires usable configuration and a

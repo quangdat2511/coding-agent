@@ -1574,7 +1574,10 @@ export function createSessionController(options: SessionControllerOptions): Sess
   }
 
   // Ignore temporary removals while Extensions unregister and register again on /reload.
-  function projectDirectory(snapshot = options.providerDirectory?.snapshot()): void {
+  function projectDirectory(
+    snapshot = options.providerDirectory?.snapshot(),
+    announce = notify,
+  ): void {
     if (snapshot === undefined) return;
     const { model } = session;
     const provider = snapshot.providers.find((entry) => entry.id === model?.provider);
@@ -1603,9 +1606,9 @@ export function createSessionController(options: SessionControllerOptions): Sess
       const reason = provider?.configuration.usable
         ? `Authentication failed for ${model.provider}.`
         : `Fix the configuration for ${model.provider} in models.json first.`;
-      notify(`${reason} Run ${command} ${model.provider}.`, "error");
+      announce(`${reason} Run ${command} ${model.provider}.`, "error");
     } else if (warnMissing) {
-      notify(
+      announce(
         `Model ${model.provider}/${model.id} is no longer available. Choose another with /model.`,
         "warning",
       );
@@ -2908,7 +2911,10 @@ export function createSessionController(options: SessionControllerOptions): Sess
     for (const text of unloadedNotices) log.push(redactSessionLogEntry(noticeEntry(text), redact));
     nameSession = opened.nameSession;
     observedModel = undefined;
-    projectDirectory();
+    // Until opened, an appended update would still belong to the previous Session.
+    projectDirectory(options.providerDirectory?.snapshot(), (text, tone) => {
+      log.push(redactSessionLogEntry(noticeEntry(text, tone), redact));
+    });
     publish({ type: "opened", log: [...log], state: state() });
     next.commit();
   }

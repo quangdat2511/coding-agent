@@ -2916,6 +2916,33 @@ function fakeSwitcher(
 
 const secret = "sk-secret";
 
+it("opens the resumed Session with its auth notice without appending to the old Session", async () => {
+  const provider = createOpenAIProvider();
+  const model = provider.getModels()[0];
+  if (!model) throw new Error("Missing model");
+  const owner = createProviderDirectoryOwner(captureCredentialSnapshot({}), {
+    providers: [
+      {
+        provider,
+        configuration: { usable: true, blockingProblemIds: [] },
+        credentialStatus: { state: "failing", source: "login", failure: { kind: "login_invalid" } },
+      },
+    ],
+    problems: [],
+  });
+  const { controller, updates, log } = start({
+    sessions: fakeSwitcher({ saved: { model: { provider: provider.id, id: model.id } } }).sessions,
+    providerDirectory: owner.reader,
+  });
+  expect(
+    await controller.act("session.resume", { sessionId: RESUMED_ID, discard: 0 }),
+  ).toMatchObject({ ok: true });
+  expect(notices(log())).toEqual([]);
+  const opened = updates.findLast((update) => update.type === "opened");
+  expect(opened?.state.session.authFailing).toBe(true);
+  expect(notices(opened?.log ?? [])).toEqual([expect.stringContaining("/logout openai")]);
+});
+
 function startSwitching(switcher: ReturnType<typeof fakeSwitcher>) {
   const fakes = fakeRuns();
   let items = 0;
