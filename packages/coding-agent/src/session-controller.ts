@@ -9,6 +9,7 @@ import {
   type RunLimits,
   type SteerSource,
   type UsageTotals,
+  withoutBoundReasoning,
 } from "@coding-agent/agent-core";
 import type { CacheRetention, Message, ThinkingLevel } from "@coding-agent/ai";
 import {
@@ -1937,6 +1938,17 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (waiting === undefined) startFollowUp();
   }
 
+  function replaceSystemPrompt(
+    systemPrompt: string,
+    { nextTools, record }: ReturnType<typeof diffSystemPrompt>,
+  ): void {
+    session.systemPrompt = systemPrompt;
+    if (nextTools !== undefined) session.toolNames = nextTools;
+    if (record !== undefined) {
+      session.transcript = session.transcript.map((message) => withoutBoundReasoning(message));
+    }
+  }
+
   async function syncSystemPromptForRun(): Promise<Started> {
     if (systemPromptRevision === toolRegistryRevision) return ok;
     const rebuild = options.extensions?.rebuildSystemPrompt;
@@ -1983,8 +1995,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
           };
         }
       }
-      session.systemPrompt = rebuilt.systemPrompt;
-      if (diff.nextTools !== undefined) session.toolNames = diff.nextTools;
+      replaceSystemPrompt(rebuilt.systemPrompt, diff);
       systemPromptRevision = targetRevision;
       measureContext();
     }
@@ -3014,8 +3025,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
         result.systemPrompt,
         result.toolNames,
       );
-      session.systemPrompt = result.systemPrompt;
-      if (diff.nextTools !== undefined) session.toolNames = diff.nextTools;
+      replaceSystemPrompt(result.systemPrompt, diff);
       systemPromptRevision = revisionAtReload;
       if (diff.record !== undefined) {
         const { record } = diff;

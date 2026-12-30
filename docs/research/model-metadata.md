@@ -1,8 +1,8 @@
 # Curated Model Catalog metadata
 
 Evidence for [CDA-357](https://datn-fit-hcmus.atlassian.net/browse/CDA-357). The sources in the
-tables were read on **2026-12-16**. Context Window counts input and output together. Output Limit
-is the maximum output for one reply. A dash indicates an omitted field. Catalog rows absent
+tables were read on **2026-12-16**, except the `claude-haiku-5-5` row, read on **2026-12-28**.
+Context Window counts input and output together. Output Limit is the maximum output for one reply. A dash indicates an omitted field. Catalog rows absent
 from these tables have neither limit.
 
 The catalogs keep their existing pricing independently of this evidence. See
@@ -19,6 +19,7 @@ Message Batches beta limits are outside these rows.
 | `claude-fable-5` | 1,000,000 | 128,000 | [Model documentation](https://platform.claude.com/docs/en/models/overview#all-models) |
 | `claude-haiku-4-5` | 200,000 | 64,000 | [Model documentation](https://platform.claude.com/docs/en/models/overview#all-models) |
 | `claude-haiku-4-5-20251001` | 200,000 | 64,000 | [Model documentation](https://platform.claude.com/docs/en/models/overview#all-models) |
+| `claude-haiku-5-5` | 1,000,000 | 128,000 | [Model documentation](https://platform.claude.com/docs/en/models/haiku-5-5/overview) |
 | `claude-opus-4-1` | 200,000 | 32,000 | [Model documentation](https://platform.claude.com/docs/en/models/overview#all-models) |
 | `claude-opus-4-1-20250805` | 200,000 | 32,000 | [Model documentation](https://platform.claude.com/docs/en/models/overview#all-models) |
 | `claude-opus-4-5` | 200,000 | 64,000 | [Model documentation](https://platform.claude.com/docs/en/models/overview#all-models) |

@@ -21,6 +21,10 @@ describe("ProviderDirectory", () => {
       contextWindow: 200_000,
       maxOutputTokens: 64_000,
     });
+    expect(directory.getModel("anthropic", "claude-haiku-5-5")).toMatchObject({
+      contextWindow: 1_000_000,
+      maxOutputTokens: 128_000,
+    });
     const google = directory.getModel("google", "gemini-3.5-flash-lite");
     expect(google).toMatchObject({
       maxOutputTokens: 65_536,

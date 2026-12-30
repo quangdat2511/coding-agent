@@ -48,6 +48,8 @@ export interface SavedSession {
   readonly log: readonly SavedLogEntry[];
   readonly extensionEntries: readonly StoredExtensionEntry[];
   readonly systemPrompt?: SystemPromptRecord;
+  // How many entries of `log` were saved before `systemPrompt`.
+  readonly entriesBeforePrompt: number;
   readonly openRunIds: readonly string[];
   // The latest `session_model_selected`, absent when the file has none (ADR 0009 §4.11).
   readonly selection?: ModelSelection;
@@ -306,6 +308,7 @@ export function parseSavedSession(
   let lastActivity = 0;
   let name: string | undefined;
   let systemPrompt: SystemPromptRecord | undefined;
+  let entriesBeforePrompt = 0;
   const events: RunEvent[] = [];
   const log: SavedLogEntry[] = [];
   const extensionEntries: StoredExtensionEntry[] = [];
@@ -416,6 +419,7 @@ export function parseSavedSession(
       }
       case "system_prompt":
         systemPrompt = line.fields as unknown as SystemPromptRecord;
+        entriesBeforePrompt = log.length;
         break;
       case "name":
         name = String(fields.name);
@@ -484,6 +488,7 @@ export function parseSavedSession(
     log,
     extensionEntries,
     ...(systemPrompt === undefined ? {} : { systemPrompt }),
+    entriesBeforePrompt,
     openRunIds: [...openRunIds],
     ...(selection === undefined ? {} : { selection }),
     notStartedTasks,

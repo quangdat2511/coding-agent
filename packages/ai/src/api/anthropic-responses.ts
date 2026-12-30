@@ -480,12 +480,12 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
           } else if (pendingToolBlocks.has(chunk.index)) {
             const pending = pendingToolBlocks.get(chunk.index);
             if (pending) {
-              // Finalize the tool call — arguments stay as the raw accumulated string.
+              // Arguments stay as the raw accumulated string, which is empty for a call without any.
               const toolCallBlock: ToolCallBlock = {
                 type: "tool_call",
                 toolCallId: pending.toolCallId,
                 name: pending.name,
-                arguments: pending.argumentsAccumulator,
+                arguments: pending.argumentsAccumulator || "{}",
               };
               completedBlocksByIndex.set(chunk.index, toolCallBlock);
               pendingToolBlocks.delete(chunk.index);

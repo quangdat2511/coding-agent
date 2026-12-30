@@ -995,11 +995,12 @@ describe("run events", () => {
 });
 
 describe("public runtime surface", () => {
-  it("exports only applyCompaction, openAgentRun and transcriptFromRunEvents, so the reducer and the tool call scheduler stay internal", () => {
+  it("exports only its four functions, so the reducer and the tool call scheduler stay internal", () => {
     expect(Object.keys(surface)).toEqual([
       "applyCompaction",
       "openAgentRun",
       "transcriptFromRunEvents",
+      "withoutBoundReasoning",
     ]);
   });
 });

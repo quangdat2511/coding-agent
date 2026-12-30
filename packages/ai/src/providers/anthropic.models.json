@@ -27,6 +27,19 @@
     "maxOutputTokens": 64000
   },
   {
+    "id": "claude-haiku-5-5",
+    "name": "Claude Haiku 5.5",
+    "provider": "anthropic",
+    "contextWindow": 1000000,
+    "maxOutputTokens": 128000,
+    "cost": {
+      "input": 0.1,
+      "output": 0.5,
+      "cacheRead": 0.01,
+      "cacheWrite": 0.125
+    }
+  },
+  {
     "id": "claude-opus-4-1",
     "name": "Claude Opus 4.1 (latest)",
     "provider": "anthropic",

@@ -15,11 +15,14 @@ Source: <https://platform.claude.com/docs/en/about-claude/pricing>
 | `claude-opus-5` | 5.00 | 25.00 | 0.50 | 6.25 | 10.00 |
 | `claude-sonnet-5` | 2.00 | 10.00 | 0.20 | 2.50 | 4.00 |
 | `claude-haiku-4-5` | 1.00 | 5.00 | 0.10 | 1.25 | 2.00 |
+| `claude-haiku-5-5` | 0.10 | 0.50 | 0.01 | 0.125 | 0.20 |
 
 - Sonnet 5's $2/$10 was introductory pricing and is now the standard price. The planned
   increase to $3/$15 was cancelled.
-- There is no long-context premium for these three models. Claude 4.6 and later include the 1M window
-  at standard price. The only prompt-length tier on the page is Claude Haiku 5.5's, above 100k tokens.
+- **Claude Haiku 5.5 has a prompt-length tier above 100k tokens:** 0.50 / 2.50 / 0.05, with cache writes
+  of 0.625 (5m) and 1.00 (1h). The table records the ≤100k tier. Its row was read on **2026-12-28**.
+- The other three models have no long-context premium. Claude 4.6 and later include the 1M window at
+  standard price.
 - The adapter writes 5-minute ephemeral cache entries, so `cacheWrite` takes the 5-minute rate.
 
 ## Google (Gemini API, paid tier, Standard)
@@ -141,8 +144,9 @@ effect:
 ## Rates this record leaves out
 
 Model Cost has one rate per token type. Prompt-length tiers (xAI from 200k, OpenAI above 272k,
-Gemini 3.1 Pro above 200k, and OpenRouter's `min_prompt_tokens` overrides), time-of-day schedules
-and per-hour cache storage are not expressed. A long prompt on those direct models therefore costs
-up to twice what the catalog computes. An OpenRouter tier can differ by more: on 2026-11-30,
+Gemini 3.1 Pro above 200k, Claude Haiku 5.5 above 100k, and OpenRouter's `min_prompt_tokens`
+overrides), time-of-day schedules and per-hour cache storage are not expressed. A long prompt
+therefore costs up to twice what the catalog computes on the direct xAI, OpenAI and Gemini models,
+and five times on Claude Haiku 5.5. An OpenRouter tier can differ by more: on 2026-11-30,
 `qwen/qwen3.7-flash` cost over six times its recorded rates above 256k prompt tokens, and
 `anthropic/claude-haiku-5.5` five times above 100k.

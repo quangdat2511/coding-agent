@@ -372,6 +372,14 @@ ends in a Context Overflow. ADR 0002 gives its order inside an Agent Run.
   valid Cut Point before `i`. If the whole Transcript stays under the budget, the Cut Point is the
   earliest valid Cut Point.
 - Messages from `keepFrom` on are always kept, and they count toward the sum.
+- **Amendment (CDA-531).** `applyCompaction` empties the Reasoning Blocks of Claude models in the
+  Kept Messages: every block on the `messages` API variant, and every block of an OpenRouter model
+  whose id starts with `anthropic/` or `~anthropic/`. Newer Claude models bind each thinking block
+  to everything sent before it, so a block from before the Compaction fails the next request with
+  HTTP 400. All of them go, because removing only some fails the same check. The emptied block stays
+  in place, so a reply that held only reasoning is still a valid message. Live runs and Resume share
+  this function, so a Session saved before this change is repaired when it is resumed. Reasoning
+  Blocks of other models are kept.
 - A larger kept part plus the Compaction Summary can stay above the Compaction Threshold. Then the
   next Model Turn compacts again, and the thrash guard of §6 bounds the repeats.
 - Nothing to compact: when the only message before the Cut Point is a previous Compaction Summary,

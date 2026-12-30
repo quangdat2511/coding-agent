@@ -1615,6 +1615,12 @@ The same-model and API-variant rule above applies to every retained Assistant Me
 Transcript, including after Resume. Existing Session records carry the blocks in
 `assistant_message_completed` (ADR 0009 §4.9).
 
+**Amendment (CDA-531).** Claude models get back only the Reasoning Blocks they produced since the
+latest Compaction (ADR 0013 §8) and since the latest change of the system prompt or the tool names
+(ADR 0009 §4.7). Agent Core exports `withoutBoundReasoning(message)`, which empties the Reasoning
+Blocks of one Claude message, so that `applyCompaction` and Coding Agent share the rule. A
+`tool_use` block that streams no input gets the arguments `{}`.
+
 Offline verification uses fake HTTP and synthetic credentials on both `messages` paths.
 Live repository tool-loop acceptance is pending for Anthropic and Custom `messages` because
 usable Provider Credentials are unavailable. Record the model, API variant and request

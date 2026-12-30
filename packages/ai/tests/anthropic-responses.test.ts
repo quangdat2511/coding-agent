@@ -1067,6 +1067,30 @@ describe("Anthropic stream finishReason handling", () => {
     }
   });
 
+  it("gives a finished tool call that streamed no arguments an empty JSON object", async () => {
+    mockEvents = [
+      {
+        type: "content_block_start",
+        index: 0,
+        content_block: { type: "tool_use", id: "toolu_no_args", name: "ls", input: {} },
+      },
+      {
+        type: "content_block_delta",
+        index: 0,
+        delta: { type: "input_json_delta", partial_json: "" },
+      },
+      { type: "content_block_stop", index: 0 },
+      { type: "message_delta", delta: { stop_reason: "tool_use", stop_sequence: null } },
+      { type: "message_stop" },
+    ];
+
+    const turnEndEvent = await collectTurnEndEvent(stream(model, context, { apiKey: "test-key" }));
+
+    expect(turnEndEvent.message.content).toEqual([
+      { type: "tool_call", toolCallId: "toolu_no_args", name: "ls", arguments: "{}" },
+    ]);
+  });
+
   it("emits error event and rejects result() when stream has no finish_reason", async () => {
     mockEvents = [
       { type: "content_block_start", index: 0, content_block: { type: "text" } },

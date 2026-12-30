@@ -76,7 +76,8 @@ The first message a Compaction keeps. Every message before it is replaced.
 _Avoid_: Boundary, split point, first kept entry
 
 **Kept Messages**:
-The messages from the Cut Point on, which a Compaction keeps word for word.
+The messages from the Cut Point on. A Compaction keeps their text, Tool Calls and Tool Results word
+for word, and empties the Reasoning Blocks of Claude models.
 _Avoid_: Kept tail, recent history
 
 **Overflow Recovery**:

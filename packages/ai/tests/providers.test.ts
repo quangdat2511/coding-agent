@@ -165,6 +165,14 @@ describe("Built-in Providers & Registry", () => {
         cacheWrite: 2.5,
       });
 
+      const haiku55 = models.find((m) => m.id === "claude-haiku-5-5");
+      expect(haiku55?.cost).toEqual({
+        input: 0.1,
+        output: 0.5,
+        cacheRead: 0.01,
+        cacheWrite: 0.125,
+      });
+
       const haiku45 = models.find((m) => m.id === "claude-haiku-4-5");
       expect(haiku45?.cost).toEqual({
         input: 1.0,

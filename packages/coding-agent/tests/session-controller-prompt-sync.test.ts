@@ -1,5 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import type { AgentResult, AgentRun, RunEvent } from "@coding-agent/agent-core";
+import type { Message } from "@coding-agent/ai";
+import type { AgentRunRequest } from "../src/agent-run-factory.ts";
 import { RUN_LIMITS_BY_PROFILE } from "../src/run-config.ts";
 import {
   type ControllerUpdate,
@@ -159,6 +161,7 @@ function setupController(
     systemPrompt?: string;
     toolNames?: readonly string[];
     file?: SessionFile;
+    transcript?: readonly Message[];
   } = {},
 ) {
   const agent = createFakeOpenRun();
@@ -169,6 +172,7 @@ function setupController(
       systemPrompt: options.systemPrompt ?? "prompt-v0",
       toolNames: options.toolNames ?? ["read"],
       file: options.file,
+      ...(options.transcript === undefined ? {} : { transcript: options.transcript }),
     },
     root: "/tmp/repo",
     model: { provider: "google", id: "gemini-test" },
@@ -243,6 +247,68 @@ describe("SessionController revision-locked systemPrompt synchronization", () =>
 
     agent.last().succeed();
     await controller.idle();
+  });
+
+  describe("Claude reasoning in the Transcript of the next Agent Run", () => {
+    const reasoningOf = async (
+      systemPrompt: string,
+      change: (controller: ReturnType<typeof createSessionController>) => unknown,
+    ) => {
+      const seen: AgentRunRequest[] = [];
+      const agent = createFakeOpenRun();
+      const { controller } = setupController({
+        transcript: [
+          { role: "user", content: "first" },
+          {
+            role: "assistant",
+            content: [
+              { type: "reasoning", text: "", signature: "signed", api: "messages" },
+              { type: "text", text: "done" },
+            ],
+            model: "claude-haiku-5-5",
+            finishReason: { reason: "end_turn", rawReason: "end_turn" },
+          },
+        ],
+        openRun: (input) => {
+          seen.push(input);
+          return agent.openRun(input);
+        },
+        extensions: {
+          dispatchInput: async ({ text }) => ({ action: "continue", text, transformed: false }),
+          rebuildSystemPrompt: async () => ({ ok: true, systemPrompt, toolNames: ["read"] }),
+          reload: async () => ({
+            ok: true,
+            systemPrompt,
+            toolNames: ["read"],
+            loaded: [],
+            failed: [],
+            skipped: [],
+          }),
+        },
+      });
+      await change(controller);
+      await controller.act("session.submit", { text: "second", kind: "followUp" });
+      agent.last().succeed();
+      await controller.idle();
+      const reply = seen[0]?.transcript?.[1]?.content;
+      return Array.isArray(reply) ? reply[0] : undefined;
+    };
+
+    it.each([
+      ["/reload", (controller) => controller.act("extensions.reload", {})],
+      ["a tool registry change", (controller) => controller.toolRegistryChanged()],
+    ] as [string, Parameters<typeof reasoningOf>[1]][])(
+      "is emptied when %s changes the system prompt, and kept when it does not",
+      async (_name, change) => {
+        expect(await reasoningOf("prompt-v1", change)).toEqual({
+          type: "reasoning",
+          text: "",
+          redacted: true,
+          api: "messages",
+        });
+        expect(await reasoningOf("prompt-v0", change)).toMatchObject({ signature: "signed" });
+      },
+    );
   });
 
   it("loops on toolRegistryRevision across await rebuildSystemPrompt when concurrent updates arrive", async () => {
