@@ -8,6 +8,7 @@ const edited: ExtensionSettingsSnapshot = {
   compaction: {
     enabled: false,
     contextWindow: 200_000,
+    thresholdPercent: 60,
     outputReserve: 8_000,
     keptMessagesBudget: 10_000,
   },

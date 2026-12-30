@@ -15,6 +15,7 @@ export function extensionSettingsSnapshot(
     compaction: Object.freeze({
       enabled: compaction.enabled,
       contextWindow: compaction.contextWindow,
+      thresholdPercent: compaction.thresholdPercent,
       outputReserve: compaction.outputReserve,
       keptMessagesBudget: compaction.keptMessagesBudget,
     }),

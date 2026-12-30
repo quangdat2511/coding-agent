@@ -299,7 +299,8 @@ The number of Context Tokens above which Coding Agent compacts before the next M
 _Avoid_: Reserve tokens, compaction limit
 
 **Output Reserve**:
-The tokens that the Compaction Threshold leaves free below the Context Window for the model's reply.
+The tokens kept for the model's reply. They cap the Compaction Threshold, except where its floor of
+half the Context Window applies.
 _Avoid_: Reserve tokens, headroom, buffer
 
 **Manual Compaction**:

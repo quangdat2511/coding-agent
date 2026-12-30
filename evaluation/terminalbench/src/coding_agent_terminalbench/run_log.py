@@ -52,6 +52,7 @@ class CompactionRecord:
 
     enabled: bool | None
     context_window: int | None
+    threshold_percent: int | None
     output_reserve: int | None
     kept_messages_budget: int | None
 
@@ -384,6 +385,7 @@ def _compaction_of(value: Any) -> CompactionRecord | None:
     return CompactionRecord(
         enabled=enabled if isinstance(enabled, bool) else None,
         context_window=count_of(value, "contextWindow"),
+        threshold_percent=count_of(value, "thresholdPercent"),
         output_reserve=count_of(value, "outputReserve"),
         kept_messages_budget=count_of(value, "keptMessagesBudget"),
     )

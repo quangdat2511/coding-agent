@@ -158,6 +158,7 @@ describe("Stage 4 SettingsSnapshot", () => {
       ["Prompt Queue", "followUpMode"],
       ["Compaction", "compaction.enabled"],
       ["Compaction", "compaction.contextWindow"],
+      ["Compaction", "compaction.thresholdPercent"],
       ["Compaction", "compaction.outputReserve"],
       ["Compaction", "compaction.keptMessagesBudget"],
       ["Transport Retry", "retry.enabled"],
@@ -363,6 +364,7 @@ describe("Stage 4 headless refusal", () => {
       expect(manager.drainErrors().map((error) => error.key)).toEqual([
         "compaction.enabled",
         "compaction.contextWindow",
+        "compaction.thresholdPercent",
         "compaction.outputReserve",
         "compaction.keptMessagesBudget",
       ]);

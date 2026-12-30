@@ -13,6 +13,7 @@ import {
   COMPACTION_KEPT_MESSAGES_BUDGET_SETTING,
   COMPACTION_OUTPUT_RESERVE_SETTING,
   COMPACTION_SECTION,
+  COMPACTION_THRESHOLD_PERCENT_SETTING,
   type CompactionSettings,
   DEFAULT_COMPACTION_SETTINGS,
 } from "../compaction/settings.ts";
@@ -105,6 +106,8 @@ export function effectiveSettingsOf(effective: Readonly<SettingsObject>): Effect
       enabled: read(COMPACTION_ENABLED_SETTING) ?? DEFAULT_COMPACTION_SETTINGS.enabled,
       contextWindow:
         read(COMPACTION_CONTEXT_WINDOW_SETTING) ?? DEFAULT_COMPACTION_SETTINGS.contextWindow,
+      thresholdPercent:
+        read(COMPACTION_THRESHOLD_PERCENT_SETTING) ?? DEFAULT_COMPACTION_SETTINGS.thresholdPercent,
       outputReserve:
         read(COMPACTION_OUTPUT_RESERVE_SETTING) ?? DEFAULT_COMPACTION_SETTINGS.outputReserve,
       keptMessagesBudget:

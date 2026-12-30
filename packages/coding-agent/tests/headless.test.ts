@@ -1309,6 +1309,7 @@ describe("a headless run of the named task on Google", () => {
           compaction: {
             enabled: true,
             contextWindow: 1_000_000,
+            thresholdPercent: 75,
             outputReserve: 16_384,
             keptMessagesBudget: 20_000,
           },
@@ -1868,6 +1869,27 @@ describe("a headless run and the Settings File", () => {
     },
   );
 
+  it.each([9, 49, 101, 75.5, "75"])(
+    "exits 2 before any Agent Run for compaction.thresholdPercent %p, naming the key and not the value",
+    async (value) => {
+      const { settings, prepare } = withSettings((path) =>
+        Bun.write(path, JSON.stringify({ compaction: { thresholdPercent: value } })),
+      );
+      await runNamedTask(
+        inOrder([googleTurn({ text: "never reached" })]),
+        ({ result, stderr, sent, outputDir }) => {
+          expect(result).toEqual({ exitCode: 2 });
+          expect(stderr).toBe(
+            `coding-agent: invalid configuration: compaction.thresholdPercent in ${settings.path} must be a whole number from 50 to 100\n`,
+          );
+          expect(sent).toHaveLength(0);
+          expect(existsSync(outputDir)).toBe(false);
+        },
+        { prepare },
+      );
+    },
+  );
+
   it.each([0, -1, 1.5, "16384"])(
     "exits 2 before any Agent Run for compaction.outputReserve %p, naming the key and not the value",
     async (value) => {
@@ -2063,7 +2085,12 @@ describe("a headless run and the Settings File", () => {
         Bun.write(
           path,
           JSON.stringify({
-            compaction: { enabled: true, contextWindow: 200_000, keptMessagesBudget: 30_000 },
+            compaction: {
+              enabled: true,
+              contextWindow: 200_000,
+              thresholdPercent: 60,
+              keptMessagesBudget: 30_000,
+            },
           }),
         ),
       );
@@ -2086,6 +2113,7 @@ describe("a headless run and the Settings File", () => {
     const expected = {
       enabled: false,
       contextWindow: 200_000,
+      thresholdPercent: 60,
       outputReserve: 16_384,
       keptMessagesBudget: 30_000,
     };
@@ -2109,6 +2137,7 @@ describe("a headless run and the Settings File", () => {
     expect(compaction).toEqual({
       enabled: true,
       contextWindow: 1_000_000,
+      thresholdPercent: 75,
       outputReserve: 16_384,
       keptMessagesBudget: 20_000,
     });
@@ -2138,9 +2167,9 @@ describe("a headless run and the Settings File", () => {
 });
 
 describe("a headless run that compacts", () => {
-  // A Context Window of 40,000 gives a Compaction Threshold of 23,616, above the system prompt and
-  // the tools. A Kept Messages budget of 20 keeps only the newest Tool Call and its Tool Result, so
-  // a second compaction replaces more than the first one's summary.
+  // A Context Window of 40,000 gives a Compaction Threshold of 23,616 (below 75% of it, 30,000),
+  // above the system prompt and the tools. A Kept Messages budget of 20 keeps only the newest Tool
+  // Call and its Tool Result, so a second compaction replaces more than the first one's summary.
   const THRESHOLD = 23_616;
   const smallWindow = () =>
     withSettings((path) =>
@@ -2178,7 +2207,9 @@ describe("a headless run that compacts", () => {
     const { prepare } = withSettings((path) =>
       Bun.write(
         path,
-        JSON.stringify({ compaction: { outputReserve: 2_000, keptMessagesBudget: 20 } }),
+        JSON.stringify({
+          compaction: { thresholdPercent: 100, outputReserve: 2_000, keptMessagesBudget: 20 },
+        }),
       ),
     );
     const read = (id: string, inputTokens: number): Respond => {
@@ -2219,7 +2250,7 @@ describe("a headless run that compacts", () => {
     };
     const answer = replay("anthropic/text-turn.txt");
 
-    // A 5,000-token Output Reserve gives a threshold of 95,000. Using the raw cap would compact
+    // At 100%, a 5,000-token Output Reserve gives a threshold of 95,000. Using the raw cap would compact
     // after the first read, and using only the setting would skip Compaction after the second.
     await runNamedTask(
       inOrder([read("toolu_first", 90_000), read("toolu_second", 96_000), answer, answer]),
@@ -2300,6 +2331,7 @@ describe("a headless run that compacts", () => {
         expect(written.compaction).toEqual({
           enabled: false,
           contextWindow: 40_000,
+          thresholdPercent: 75,
           outputReserve: 16_384,
           keptMessagesBudget: 20,
         });
@@ -2325,8 +2357,20 @@ describe("a headless run that compacts", () => {
       );
     }
     expect(recorded).toEqual([
-      { enabled: true, contextWindow: 200_000, outputReserve: 16_384, keptMessagesBudget: 20 },
-      { enabled: true, contextWindow: 1_048_576, outputReserve: 16_384, keptMessagesBudget: 20 },
+      {
+        enabled: true,
+        contextWindow: 200_000,
+        thresholdPercent: 75,
+        outputReserve: 16_384,
+        keptMessagesBudget: 20,
+      },
+      {
+        enabled: true,
+        contextWindow: 1_048_576,
+        thresholdPercent: 75,
+        outputReserve: 16_384,
+        keptMessagesBudget: 20,
+      },
     ]);
   });
 
@@ -2414,6 +2458,7 @@ describe("headless extension defaults and --extension wiring", () => {
           compaction: {
             enabled: true,
             contextWindow: 500_000,
+            thresholdPercent: 75,
             outputReserve: 16_384,
             keptMessagesBudget: 20_000,
           },

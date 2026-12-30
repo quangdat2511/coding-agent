@@ -383,6 +383,7 @@ compacts its Transcript like an interactive Agent Run, under both Evaluation Pro
   compaction: {
     enabled: boolean;
     contextWindow: number;
+    thresholdPercent: number; // CDA-558
     outputReserve: number;
     keptMessagesBudget: number;
   }
@@ -423,8 +424,11 @@ compacts its Transcript like an interactive Agent Run, under both Evaluation Pro
   compaction variable must not match either.
 - **Recorded runs**: the runs recorded before this build have no compaction. Later runs carry the
   system prompt paragraph about Compaction Summaries (ADR 0003 §5, as amended), also with
-  compaction switched off. The threshold of the evaluation model is 983,616 tokens, so compaction
-  does not start on the recorded tasks (ADR 0013 §12).
+  compaction switched off. Since CDA-558, the threshold is `thresholdPercent` of the Context Window,
+  capped at the Context Window minus the Output Reserve (ADR 0013 §2). At the default of 75, the
+  1,000,000-token window of the evaluation model gives 750,000 tokens. Before CDA-558 it was
+  983,616 tokens. The heaviest recorded task peaked at an estimated 150,000 tokens (ADR 0013 §12),
+  so compaction is not expected to start on the recorded tasks under either threshold.
 
 On 2026-12-10, [CDA-303](https://datn-fit-hcmus.atlassian.net/browse/CDA-303) amended §3 of this
 record: exit code 2 also covers a Settings File that is valid JSON but not a JSON object. For a
@@ -976,6 +980,17 @@ On 2026-12-27, [Wayfinder: Stage 6 Group 3, Crash logs, diagnostics and Telemetr
   `build:artifact` and `artifact-manifest.json` remain Linux-only, while
   `scripts/smoke-compiled-binary.ts` adds zero-network probes for `bug-report` and `--profile
   terminalbench` telemetry isolation.
+
+On 2026-12-29, [CDA-558](https://datn-fit-hcmus.atlassian.net/browse/CDA-558) ([ADR 0013](./0013-context-compaction.md) §2, §5) amended this record:
+
+- **`compaction.thresholdPercent` in headless runs** (§3, §4, §5): `coding-agent run` reads and
+  checks `compaction.thresholdPercent` under both Evaluation Profiles, like the other compaction
+  keys. An invalid value ends the run with exit code 2. The Compaction Threshold of a headless run
+  is `thresholdPercent` of the Context Window, capped at the Context Window minus the Output
+  Reserve. A TerminalBench container has no Settings File, so an evaluation uses the default of 75,
+  and the evaluation model's threshold is 750,000 tokens instead of 983,616. `run.json` records
+  `thresholdPercent` with the other bound compaction values. No environment variable overrides
+  `thresholdPercent`, so a TerminalBench job cannot change it today.
 
 On 2026-12-30, [Wayfinder: Stage 6 Group 1, RPC mode, SDK and ACP](https://datn-fit-hcmus.atlassian.net/browse/CDA-543) ([ADR 0025](./0025-rpc-mode.md), [ADR 0029](./0029-live-reasoning.md)) amended this record:
 

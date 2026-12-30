@@ -139,6 +139,7 @@ const STRUCTURAL_KEYS: ReadonlySet<string> = new Set([
   "text",
   "thinkingLevel",
   "thinkingLevels",
+  "thresholdPercent",
   "tokensAfter",
   "tokensBefore",
   "tone",

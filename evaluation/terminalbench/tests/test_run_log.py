@@ -242,6 +242,7 @@ class RunLogTest(unittest.TestCase):
             CompactionRecord(
                 enabled=True,
                 context_window=1_000_000,
+                threshold_percent=75,
                 output_reserve=16_384,
                 kept_messages_budget=20_000,
             ),
@@ -252,6 +253,16 @@ class RunLogTest(unittest.TestCase):
         del record["compaction"]
 
         self.assertIsNone(self.read(record=record).record.compaction)
+
+    def test_a_run_json_written_before_threshold_percent_has_no_threshold_percent(self) -> None:
+        record = run_record_data()
+        del record["compaction"]["thresholdPercent"]
+
+        compaction = self.read(record=record).record.compaction
+        self.assertIsNotNone(compaction)
+        assert compaction is not None
+        self.assertIsNone(compaction.threshold_percent)
+        self.assertEqual(compaction.context_window, 1_000_000)
 
     def test_a_count_that_no_provider_recorded_stays_absent(self) -> None:
         log = complete_events()
