@@ -223,6 +223,11 @@ export interface PromptRule {
 const matches = (prompt: string | RegExp, text: string): boolean =>
   typeof prompt === "string" ? text.includes(prompt) : prompt.test(text);
 
+// The answer to a compaction's summary request (ADR 0009 §2), which no prompt rule answers.
+export const COMPACTION_NOTES = {
+  text: "Notes of the conversation.",
+} as const satisfies ModelReply;
+
 export const LOOPBACK_MODEL_FLAGS = [
   "--provider",
   "anthropic",
@@ -248,6 +253,9 @@ export function startLoopbackModel({
     const queued = replies.shift();
     if (queued !== undefined) return queued;
     const { text, step } = lastPrompt(request);
+    // A compaction's summary request carries the whole old conversation in one user message, so
+    // the keyword of an earlier prompt would match again and break `/compact` in a tour.
+    if (text.startsWith("<conversation>")) return COMPACTION_NOTES;
     const rule = byPrompt.find(({ prompt }) => matches(prompt, text));
     if (rule !== undefined) return rule.replies[step] ?? { text: "Done." };
     return otherwise(request);

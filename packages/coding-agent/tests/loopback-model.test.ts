@@ -8,13 +8,16 @@ import {
   type Message,
   type ModelStreamEvent,
 } from "@coding-agent/ai";
+import { summaryRequestContext } from "../src/compaction/summary-request.ts";
 import {
+  COMPACTION_NOTES,
   heldReply,
   type LoopbackModel,
   lastPrompt,
   type ModelRequest,
   readRuleFile,
   startLoopbackModel,
+  TOUR_RULES,
 } from "./support/loopback-model.ts";
 
 const provider = createAnthropicProvider();
@@ -42,7 +45,8 @@ interface Answer {
   readonly message?: AssistantMessage;
 }
 
-// Asks the loopback model through the real Anthropic adapter, as the agent does.
+// Asks the loopback model through the real Anthropic adapter, as the agent does: with the agent's
+// default of two retries, so that a reply the SDK would retry shows up as a second request.
 async function ask(
   { env }: LoopbackModel,
   messages: Message[],
@@ -54,7 +58,7 @@ async function ask(
   const stream = provider.stream(
     haiku,
     { messages },
-    { apiKey: env.ANTHROPIC_API_KEY, baseURL: env.ANTHROPIC_BASE_URL, maxRetries: 0 },
+    { apiKey: env.ANTHROPIC_API_KEY, baseURL: env.ANTHROPIC_BASE_URL, maxRetries: 2 },
   );
   for await (const event of stream) {
     events.push(event);
@@ -102,17 +106,12 @@ describe("loopback model", () => {
     const loopback = started();
     const hold = heldReply();
     loopback.willReply({ text: "Released.", heldUntil: hold.released });
-    let streamStarted = false;
-    const answering = ask(loopback, [prompt("Hi")], (event) => {
-      if (event.type === "stream_start") streamStarted = true;
-    });
-    let settled = false;
-    void answering.then(() => {
-      settled = true;
-    });
-    while (!streamStarted) await Bun.sleep(5);
+    const seen: string[] = [];
+    const answering = ask(loopback, [prompt("Hi")], ({ type }) => void seen.push(type));
+    while (!seen.includes("stream_start")) await Bun.sleep(5);
     await Bun.sleep(100);
-    expect(settled).toBe(false);
+    // The stream is open, and nothing of the reply came before the release.
+    expect(seen).toEqual(["stream_start"]);
     hold.release();
     expect(textDeltas(await answering)).toEqual(["Released."]);
   });
@@ -217,6 +216,20 @@ describe("loopback model", () => {
       ],
     };
     expect(lastPrompt(merged)).toEqual({ text: "Please list the files", step: 0 });
+  });
+
+  test("answers a compaction's summary request with notes, not with an earlier prompt's rule", async () => {
+    const loopback = started({ rules: TOUR_RULES });
+    for (const earlier of ["list the files", "expired"]) {
+      const { messages } = summaryRequestContext({
+        conversation: `[User]: ${earlier}\n[Assistant]: Done.`,
+        previousNotes: undefined,
+        requestTask: undefined,
+      });
+      const answer = await ask(loopback, messages);
+      expect(errorOf(answer)).toBeUndefined();
+      expect(answer.message?.content).toEqual([{ type: "text", text: COMPACTION_NOTES.text }]);
+    }
   });
 
   test("reads prompt rules from a JSON file", async () => {
