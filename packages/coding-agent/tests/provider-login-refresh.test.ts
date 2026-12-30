@@ -1,4 +1,4 @@
-import { expect, it } from "bun:test";
+import { expect, it, onTestFinished, setSystemTime } from "bun:test";
 import { readdir, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createOAuthLoginRefresh, type ProviderLogin } from "@coding-agent/ai";
@@ -468,14 +468,16 @@ it.each(["login", "logout"] as const)(
 );
 
 it("ignores a rejected Model Turn that used the previous token generation", async () => {
+  onTestFinished(() => {
+    setSystemTime();
+  });
   using server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
     fetch: () => Response.json(rotated),
   });
   await withTemporaryDirectory(async (home) => {
-    // Enter the margin while the first Model Turn is still in flight.
-    const expires = Date.now() + 5 * 60_000 + 750;
+    const expires = Date.now() + 60 * 60_000;
     const run = await setup(home, expires, server);
     const entered = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
@@ -495,7 +497,8 @@ it("ignores a rejected Model Turn that used the previous token generation", asyn
         void first.catch(() => {});
         try {
           await Promise.race([entered.promise, first]);
-          await Bun.sleep(Math.max(0, expires - Date.now() - 5 * 60_000 + 25));
+          // Enter the margin while the first Model Turn is still in flight.
+          setSystemTime(expires - 60_000);
           await run.request();
           expect(sent.map(({ headers }) => headers.get("authorization"))).toEqual([
             "Bearer original-access",

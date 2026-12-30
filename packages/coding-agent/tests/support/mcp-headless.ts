@@ -2,7 +2,7 @@
 import { expect } from "bun:test";
 import { existsSync } from "node:fs";
 import { rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { LOOPBACK_MODEL_FLAGS, type ModelRequest } from "./loopback-model.ts";
 import {
   type McpFixture,
@@ -22,6 +22,8 @@ export async function expectHeadlessIgnoresMcp(
     const { directory, home, root, model, authStorePath, logPath } = fixture;
     const task = join(directory, "task.md");
     await writeFile(task, "Say hello.\n");
+    // The random folder name can itself contain "mcp".
+    const withoutFolderName = (text: string) => text.replaceAll(basename(directory), "");
     const run = async (): Promise<readonly ModelRequest[]> => {
       const output = join(directory, "out");
       const before = model.requests.length;
@@ -35,9 +37,10 @@ export async function expectHeadlessIgnoresMcp(
         ],
         { cwd: root, env: fixture.env },
       );
-      expect(finished.stderr).not.toMatch(/mcp/i);
+      expect(withoutFolderName(finished.stderr)).not.toMatch(/mcp/i);
       expect(finished.exitCode).toBe(0);
-      expect(JSON.stringify(await Bun.file(join(output, "run.json")).json())).not.toMatch(/mcp/i);
+      const runRecord = await Bun.file(join(output, "run.json")).text();
+      expect(withoutFolderName(runRecord)).not.toMatch(/mcp/i);
       await rm(output, { recursive: true });
       return model.requests.slice(before);
     };
