@@ -40,3 +40,5 @@ export function symlinksDisallowed(): Promise<boolean> {
   })();
   return symlinksDisallowedPromise;
 }
+// The PowerShell Built-in Tool is available only on Windows.
+export const notWindows = !onWindows;
