@@ -145,6 +145,7 @@ def run_record_data(**overrides: Any) -> dict[str, Any]:
         "compaction": {
             "enabled": True,
             "contextWindow": 1_000_000,
+            "thresholdPercent": 75,
             "outputReserve": 16_384,
             "keptMessagesBudget": 20_000,
         },

@@ -427,7 +427,8 @@ compacts its Transcript like an interactive Agent Run, under both Evaluation Pro
   compaction switched off. Since CDA-558, the threshold is `thresholdPercent` of the Context Window,
   capped at the Context Window minus the Output Reserve (ADR 0013 §2). At the default of 75, the
   1,000,000-token window of the evaluation model gives 750,000 tokens. Before CDA-558 it was
-  983,616 tokens, so compaction did not start on the recorded tasks (ADR 0013 §12).
+  983,616 tokens. The heaviest recorded task peaked at an estimated 150,000 tokens (ADR 0013 §12),
+  so compaction is not expected to start on the recorded tasks under either threshold.
 
 On 2026-12-10, [CDA-303](https://datn-fit-hcmus.atlassian.net/browse/CDA-303) amended §3 of this
 record: exit code 2 also covers a Settings File that is valid JSON but not a JSON object. For a

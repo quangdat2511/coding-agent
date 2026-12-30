@@ -107,7 +107,8 @@ export const COMPACTION_THRESHOLD_PERCENT_SETTING: SettingKeyDescriptor<number> 
     label: "Compaction threshold percent",
     description:
       "Compact when the Context Tokens pass this percentage of the Context Window. The threshold " +
-      "also stays below the Context Window minus the Output Reserve.",
+      "is capped at the Context Window minus the Output Reserve, but never falls below half the " +
+      "Context Window.",
     kind: "integer",
     min: MIN_THRESHOLD_PERCENT,
     max: MAX_THRESHOLD_PERCENT,
