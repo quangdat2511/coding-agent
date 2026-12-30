@@ -1,6 +1,8 @@
 import { describe, expect, it } from "bun:test";
 import { cp, mkdir, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { InMemoryTelemetryContext } from "@coding-agent/ai/telemetry";
+import { assertRecordedSpansMatchSchemas } from "@coding-agent/ai/telemetry/testing";
 import type { TuiModel } from "@coding-agent/tui";
 import { createConfiguredChildLauncher } from "../src/child-launcher.ts";
 import type { BuiltinExtensionDescriptor } from "../src/extensions/loader.ts";
@@ -8,6 +10,7 @@ import { type ExtensionUIContext, Type } from "../src/extensions/public.ts";
 import { runHeadless } from "../src/headless.ts";
 import { runInteractive } from "../src/interactive.ts";
 import type { InteractiveArgs } from "../src/interactive-args.ts";
+import { CODING_AGENT_TELEMETRY_SCHEMAS } from "../src/telemetry-schema.ts";
 import { type FakeTui, fakeTui, waitFor } from "./support/fake-tui.ts";
 import { NAMED_TASK_FILE, NAMED_TASK_REPO, READ_ONLY_RUN } from "./support/named-task.ts";
 import { bunLikeShebang, runProcess, withTemporaryDirectory } from "./support/process.ts";
@@ -94,6 +97,7 @@ async function awaitIdle(tui: FakeTui): Promise<void> {
 }
 
 function startInteractive(options: {
+  readonly telemetry?: InMemoryTelemetryContext;
   readonly cwd: string;
   readonly repoRoot: string;
   readonly agentHome: string;
@@ -114,6 +118,7 @@ function startInteractive(options: {
         approvalPolicy: "ask",
       };
   const exited = runInteractive({
+    telemetry: options.telemetry,
     args,
     cwd: options.cwd,
     userHome: options.agentHome,
@@ -1109,4 +1114,72 @@ describe("Extensions API source-mode end-to-end integration", () => {
       expect(await readdir(directory)).not.toContain("out-refused");
     });
   }, 30_000);
+});
+
+it("records all nine span kinds in a Session without recording sensitive payloads", async () => {
+  const telemetry = new InMemoryTelemetryContext();
+  await withTemporaryDirectory(async (directory) => {
+    const repoRoot = join(directory, "private-repo");
+    await cp(NAMED_TASK_REPO, repoRoot, { recursive: true });
+    await withProvider(
+      inOrder([
+        () =>
+          googleToolCallsResponse([
+            { id: "call", name: "bash", args: { command: "echo private-output" } },
+          ]),
+        () => googleTextResponse("private-answer"),
+      ]),
+      async () => {
+        const { tui, exited } = startInteractive({
+          telemetry,
+          cwd: directory,
+          repoRoot,
+          agentHome: join(directory, "home"),
+          builtins: [
+            {
+              id: "builtin:example",
+              setup(api) {
+                api.on("session_start", () => {
+                  throw new Error("private-failure");
+                });
+                api.on("run_event", () => {});
+              },
+            },
+          ],
+        });
+        await waitFor(() => tui.mounted(), "mount");
+        try {
+          await tui.act("session.submit", { kind: "steer", text: "private-prompt" });
+          await waitFor(() => !!tui.latest().pendingApproval, "approval");
+          await tui.act("run.resolveApproval", {
+            approvalId: tui.latest().pendingApproval?.approvalId ?? "",
+            runId: tui.latest().run?.id ?? "",
+            decision: "allow",
+          });
+          await awaitOutcomes(tui, 1);
+          await awaitIdle(tui);
+          await tui.act("session.compact", { focus: "private-focus" });
+        } finally {
+          await tui.act("app.quit", { discard: 0 });
+          await exited;
+        }
+      },
+    );
+  });
+  const spans = telemetry.getSpans();
+  assertRecordedSpansMatchSchemas(spans, CODING_AGENT_TELEMETRY_SCHEMAS);
+  expect(new Set(spans.map((s) => s.name))).toEqual(
+    new Set(CODING_AGENT_TELEMETRY_SCHEMAS.flatMap((s) => Object.keys(s.spans))),
+  );
+  expect(spans.every((s) => s.settled)).toBe(true);
+  for (const span of spans) {
+    if (span.parentId !== null) {
+      const parent = spans.find((p) => p.id === span.parentId);
+      expect(span.endSequence).toBeLessThan(parent?.endSequence ?? 0);
+    }
+    if (span.attributes["coding_agent.ai.purpose"] === "model_turn")
+      expect(spans.find((p) => p.id === span.parentId)?.name).toBe("coding_agent.turn");
+  }
+  expect(JSON.stringify(spans)).not.toContain("private-");
+  expect(JSON.stringify(spans)).not.toContain(SECRET);
 });

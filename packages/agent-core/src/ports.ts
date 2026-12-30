@@ -7,6 +7,7 @@ import type {
   ThinkingLevel,
   UserMessage,
 } from "@coding-agent/ai";
+import type { TelemetryContext } from "@coding-agent/ai/telemetry";
 import type { JsonValue } from "./json.ts";
 import type { UsageTotals } from "./result.ts";
 
@@ -19,7 +20,11 @@ export interface ModelPort {
   readonly subscriptionBacked?: boolean;
   stream(
     context: Context,
-    request: { readonly signal: AbortSignal; readonly parallelToolCalls: false },
+    request: {
+      readonly telemetry?: TelemetryContext;
+      readonly signal: AbortSignal;
+      readonly parallelToolCalls: false;
+    },
   ): ModelStream;
 }
 
@@ -76,7 +81,7 @@ export interface TranscriptCompactor {
   shouldCompact(input: { readonly transcript: readonly Message[] }): boolean;
   compact(
     request: CompactionRequest,
-    ctx: { readonly signal: AbortSignal },
+    ctx: { readonly telemetry?: TelemetryContext; readonly signal: AbortSignal },
   ): Promise<CompactionOutcome>;
 }
 

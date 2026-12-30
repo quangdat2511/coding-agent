@@ -8,3 +8,4 @@ export type {
   SessionController,
 } from "./session-controller.ts";
 export type { SessionLogEntry } from "./session-log.ts";
+export * from "./telemetry-schema.ts";

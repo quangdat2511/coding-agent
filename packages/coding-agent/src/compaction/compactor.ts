@@ -103,7 +103,7 @@ export function createTranscriptCompactor(
       return due && binding.summaryModel?.().ok !== false;
     },
 
-    async compact({ transcript, reason }, { signal }): Promise<CompactionOutcome> {
+    async compact({ transcript, reason }, { signal, telemetry }): Promise<CompactionOutcome> {
       catchUp(transcript);
       const resolved = binding.summaryModel?.();
       if (resolved?.ok === false) return { outcome: "failed", message: resolved.message };
@@ -111,6 +111,7 @@ export function createTranscriptCompactor(
         transcript,
         model: resolved?.model() ?? binding.model,
         signal,
+        telemetry,
         keptMessagesBudget: binding.keptMessagesBudget,
         contextWindow: binding.contextWindow,
         repoRoot: binding.repoRoot,

@@ -10,6 +10,7 @@ import type {
   ToolRegistry,
   WorkspaceResolver,
 } from "@coding-agent/agent-core";
+import type { TelemetryContext } from "@coding-agent/ai/telemetry";
 import type { TObject } from "typebox";
 import { type ExtensionCacheEvictionPlan, evictExtensionCaches } from "./cache.ts";
 import {
@@ -164,6 +165,7 @@ export interface HostedBuiltinExtension extends Omit<BuiltinExtensionDescriptor,
 }
 
 export interface StartupExtensionsOptions {
+  readonly telemetry?: TelemetryContext;
   readonly mode: "headless" | "interactive";
   readonly sessionId: string;
   readonly codingAgentHome: string;
@@ -768,6 +770,7 @@ export async function createStartupExtensionRuntime(
     }
 
     const createdRunner = createExtensionRunner({
+      ...(options.telemetry && { telemetry: options.telemetry }),
       sessionId: currentSessionId,
       repoRoot: params.workspace.repoRoot as RepoPath,
       hasUI: options.mode === "interactive",

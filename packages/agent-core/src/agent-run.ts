@@ -31,6 +31,7 @@ import type {
 } from "./ports.ts";
 import type { AgentFailure, AgentResult, UsageTotals } from "./result.ts";
 import type { AgentRun, CommandResult, OpenRunConfig, RunCommand } from "./run.ts";
+import { createRunTelemetry } from "./run-telemetry.ts";
 import { taskMessage, toolResultMessage } from "./run-transcript.ts";
 import type {
   AgentPhase,
@@ -207,6 +208,10 @@ function withoutPhase(state: AgentState): StateWithoutPhase {
 
 export function createAgentRun(config: OpenRunConfig, initial: ReadyState): AgentRun {
   const log = createEventLog();
+  const runTelemetry =
+    config.telemetry && !config.telemetry.disabled
+      ? createRunTelemetry(config.telemetry, config, initial)
+      : undefined;
   const guard = createLimitGuard(config.limits, config.clock);
   let state: AgentState = initial;
   const phase = (): AgentPhase => state.phase;
@@ -268,7 +273,9 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
     }
     const sequence = log.lastSequence + 1;
     state = { ...next, lastSequence: sequence };
-    log.append({ runId: state.runId, sequence, occurredAt, ...event });
+    const committed = { runId: state.runId, sequence, occurredAt, ...event };
+    log.append(committed);
+    runTelemetry?.observe(committed, state);
     return sequence;
   }
 
@@ -908,7 +915,9 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
         return "settled";
       }
 
-      const mutating = preflight.ok && preflight.tool.mutation === "mutating";
+      const mutation = preflight.ok ? preflight.tool.mutation : undefined;
+      runTelemetry?.prepareTool(toolCall, preflightContext.toolNames, mutation);
+      const mutating = mutation === "mutating";
       const remaining = queue.slice(index + 1);
 
       let result: ToolResult;
@@ -1130,7 +1139,11 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
               messages: state.transcript.map((message) => structuredClone(message)),
               tools,
             },
-            { signal: abortEffects.signal, parallelToolCalls: false },
+            {
+              signal: abortEffects.signal,
+              parallelToolCalls: false,
+              ...(runTelemetry && { telemetry: runTelemetry.turn() }),
+            },
           ),
         (blockIndex, delta) => {
           if (breachedLimit !== undefined || state.phase !== "streaming_model") return;
@@ -1348,6 +1361,7 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
     try {
       returned = await runUnderDeadline(async () =>
         compactor.compact(structuredClone({ transcript, reason, keepFrom }), {
+          ...(runTelemetry && { telemetry: runTelemetry.compaction() }),
           signal: abortEffects.signal,
         }),
       );
@@ -1425,6 +1439,7 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
     keepFrom: number,
   ): Promise<"recovered" | "settled"> {
     overflowRecoveryRan = true;
+    runTelemetry?.recovering();
     closeModelTurn({ kind: "failed", failure }, "failed", failure.code);
     if (stopsBeforeModelTurn()) return "settled";
     const compaction = await compactTranscript(compactor, "overflow", keepFrom);

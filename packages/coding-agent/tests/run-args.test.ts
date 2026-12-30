@@ -399,8 +399,10 @@ describe("the ADR 0005 §3 contract", () => {
 });
 
 describe("public runtime surface", () => {
-  it("exports runHeadless, runInteractive and projectSessionLogEntry, the three entry points ADR 0004 §6 pins it to", () => {
+  it("exports the three application entry points and the telemetry catalogs", () => {
     expect(Object.keys(surface)).toEqual([
+      "CODING_AGENT_TELEMETRY_SCHEMA",
+      "CODING_AGENT_TELEMETRY_SCHEMAS",
       "projectSessionLogEntry",
       "runHeadless",
       "runInteractive",

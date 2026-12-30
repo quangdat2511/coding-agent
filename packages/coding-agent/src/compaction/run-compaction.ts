@@ -1,5 +1,6 @@
 import type { CompactionOutcome } from "@coding-agent/agent-core";
 import type { Message } from "@coding-agent/ai";
+import type { TelemetryContext } from "@coding-agent/ai/telemetry";
 import type { SessionModelPort } from "../model-port.ts";
 import type { LatestCompaction } from "../session-transcript.ts";
 import { type CurrentCodingTask, finishCompaction, planCompaction } from "./compaction-summary.ts";
@@ -7,6 +8,7 @@ import { measureContextTokens } from "./context-tokens.ts";
 import { requestSummary } from "./summary-request.ts";
 
 export interface RunCompactionInput {
+  readonly telemetry?: TelemetryContext;
   readonly transcript: readonly Message[];
   readonly model: SessionModelPort;
   readonly signal: AbortSignal;
@@ -55,6 +57,7 @@ export async function runCompaction(input: RunCompactionInput): Promise<Compacti
       ...(input.focus === undefined ? {} : { focus: input.focus }),
     },
     signal: input.signal,
+    telemetry: input.telemetry,
     ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
   });
   if (summarized.outcome !== "summarized") return summarized;

@@ -1,5 +1,6 @@
 import { homedir } from "node:os";
 import { resolveCacheRetention, type ThinkingLevel } from "@coding-agent/ai";
+import type { TelemetryContext } from "@coding-agent/ai/telemetry";
 import type { ChildProcessLauncher, ToolAcquirer } from "@coding-agent/tools";
 import { renderTui } from "@coding-agent/tui";
 import {
@@ -176,6 +177,7 @@ import {
 // startup to the end of the run, and a problem in a Settings File is a startup notice.
 
 export interface InteractiveOptions {
+  readonly telemetry?: TelemetryContext;
   readonly boundary?: AttachOptions["boundary"];
   readonly installTelemetryReporter?: InstallTelemetryReporter;
   readonly args: InteractiveArgs;
@@ -644,6 +646,7 @@ export async function runInteractiveWithDirectory(
     // Only when nothing has been invalidated; lets callers buffer early changes until activeController is ready.
     let pendingRegistryChanges = 0;
     extensionRuntime = await createStartupExtensionRuntime({
+      ...(options.telemetry && { telemetry: options.telemetry }),
       mode: "interactive",
       sessionId: picked?.id ?? sessionId,
       codingAgentHome: home,
@@ -776,6 +779,7 @@ export async function runInteractiveWithDirectory(
     const providerSessionId = () => activeController?.sessionId ?? picked?.id ?? sessionId;
     const prepared = await prepareAgentRuns(
       {
+        telemetry: options.telemetry,
         ...settings,
         redact,
         approvalPolicy: options.args.approvalPolicy,
@@ -841,6 +845,7 @@ export async function runInteractiveWithDirectory(
       if (lock.taken === undefined) await takeLock(settings.repoRoot);
     } else {
       const read = await resumeSession({
+        ...(options.telemetry && { telemetry: options.telemetry }),
         locks: picked.locks,
         sessionId: picked.id,
         builtNow,
@@ -945,6 +950,7 @@ export async function runInteractiveWithDirectory(
         taken?.lock === undefined
           ? undefined
           : createSessionFile({
+              ...(options.telemetry && { telemetry: options.telemetry }),
               ...builtNow,
               folder: taken.folder,
               sessionId,
@@ -1069,6 +1075,7 @@ export async function runInteractiveWithDirectory(
     // Ctrl+N and Ctrl+R take the new Session's lock first, and the controller releases the
     // previous one once it has switched (§5.5). §5.8's notice is not repeated.
     switcher = createSessionSwitcher({
+      ...(options.telemetry && { telemetry: options.telemetry }),
       locks: rootLocks,
       prepared,
       check,
@@ -1093,6 +1100,7 @@ export async function runInteractiveWithDirectory(
       completionGeneration += 1;
     };
     const controller = createSessionController({
+      ...(options.telemetry && { telemetry: options.telemetry }),
       session,
       root: settings.repoRoot,
       ...selection,
@@ -1139,6 +1147,7 @@ export async function runInteractiveWithDirectory(
         scopedEntries: scopedModels.entries,
         scopedThinkingLevel: scopedModels.thinkingLevelOf,
         virtual: createVirtualModelRouter({
+          ...(options.telemetry && { telemetry: options.telemetry }),
           directory: providerDirectory,
           state: runtime.virtualModelState,
           redact,

@@ -24,6 +24,7 @@ import { isCompleteResponse } from "../utils/messages.ts";
 import { numberOrUndefined } from "../utils/number.ts";
 import { isContextOverflowError } from "../utils/overflow.ts";
 import { fetchWithoutAuthRetry, sanitizeMaxRetries } from "../utils/retry.ts";
+import { sdkFailure, startAiSpan } from "./ai-span.ts";
 
 const PROMPT_CACHE_KEY_MAX = 64;
 
@@ -276,7 +277,7 @@ export function stream(
   const eventStream = createModelEventStream();
   const diagnostics = providerDiagnostics(model.provider, "chat_completions", options?.redact);
 
-  (async () => {
+  startAiSpan(model, "chat_completions", options, async (requestSpan) => {
     try {
       const thinkingFields = thinkingLevelRequestFields(
         model,
@@ -294,7 +295,7 @@ export function stream(
         maxRetries: sanitizeMaxRetries(options?.maxRetries),
         // Delegate fetch dynamically to globalThis so runtime interceptors, test mocks,
         // and environment proxies are resolved on each request rather than frozen at module load.
-        fetch: (url, init) => fetchWithoutAuthRetry(url, init),
+        fetch: requestSpan?.fetch ?? fetchWithoutAuthRetry,
       });
       const messages = buildParams(context, roundTripReasoning ? model.id : undefined);
       const tools = buildTools(context.tools);
@@ -382,6 +383,7 @@ export function stream(
       }
 
       for await (const chunk of response) {
+        requestSpan?.chunk(chunk.id, chunk.model);
         const choice = chunk.choices?.[0];
 
         if (choice?.finish_reason != null) {
@@ -532,6 +534,7 @@ export function stream(
       }
 
       if (!finishReason) {
+        requestSpan?.protocolError();
         throw new Error("Stream ended without a finish reason");
       }
 
@@ -584,6 +587,7 @@ export function stream(
       };
 
       diagnostics.finish(finalMsg);
+      requestSpan?.finish(finalMsg);
       eventStream.push({
         type: "turn_end",
         message: finalMsg,
@@ -618,6 +622,9 @@ export function stream(
         error instanceof OpenAI.APIError &&
         !(error instanceof OpenAI.APIConnectionError) &&
         !(error instanceof OpenAI.APIUserAbortError);
+      requestSpan?.error(
+        code ?? sdkFailure(OpenAI, error, fromProvider && httpStatus === undefined),
+      );
       eventStream.push(
         diagnostics.failure(error, {
           message: errorMessage,
@@ -630,7 +637,7 @@ export function stream(
       );
       eventStream.end();
     }
-  })();
+  });
 
   return eventStream;
 }

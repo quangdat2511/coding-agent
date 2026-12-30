@@ -6,6 +6,7 @@ import type {
   ThinkingLevel,
   Usage,
 } from "@coding-agent/ai";
+import type { TelemetryContext } from "@coding-agent/ai/telemetry";
 import { readStream } from "./answer-request.ts";
 import type { CredentialFailure, CredentialStatus } from "./credential-status.ts";
 import { messageOf, type Redact } from "./diagnostics.ts";
@@ -72,6 +73,7 @@ export interface VirtualModelRouter {
 }
 
 export interface VirtualModelRouterOptions {
+  readonly telemetry?: TelemetryContext;
   readonly directory: ProviderDirectoryOwner;
   readonly state: VirtualModelStateStore;
   readonly redact: Redact;
@@ -293,6 +295,7 @@ function createRoutingCalls({ options, view, request, signal }: RoutingCallsInpu
     const { sampling } = resolved.value;
     try {
       return createModelPort({
+        telemetry: options.telemetry,
         redact,
         ...(options.onAiDiagnostic === undefined ? {} : { onDiagnostic: options.onAiDiagnostic }),
         ...resolved.value,
@@ -349,7 +352,7 @@ function createRoutingCalls({ options, view, request, signal }: RoutingCallsInpu
           ...(call.systemPrompt === undefined ? {} : { systemPrompt: call.systemPrompt }),
           messages: [{ role: "user", content: call.prompt }],
         },
-        { signal, parallelToolCalls: false, cacheRetention: "none" },
+        { signal, parallelToolCalls: false, cacheRetention: "none", telemetryPurpose: "routing" },
       );
       credentialFailed = () => stream.credentialFailed?.() === true;
       const end = await readStream(stream, (reported) => {

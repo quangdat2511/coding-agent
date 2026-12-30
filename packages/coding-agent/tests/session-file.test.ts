@@ -2,6 +2,8 @@ import { describe, expect, it } from "bun:test";
 import { join } from "node:path";
 import type { RunEvent } from "@coding-agent/agent-core";
 import type { UserMessage } from "@coding-agent/ai";
+import { InMemoryTelemetryContext } from "@coding-agent/ai/telemetry";
+import { assertRecordedSpansMatchSchemas } from "@coding-agent/ai/telemetry/testing";
 import { parseSavedSession } from "../src/saved-session.ts";
 import {
   createSessionFile,
@@ -9,6 +11,7 @@ import {
   SCHEMA_VERSION,
   type SessionFileSystem,
 } from "../src/session-file.ts";
+import { CODING_AGENT_TELEMETRY_SCHEMAS } from "../src/telemetry-schema.ts";
 import { stripRawUsage } from "../src/turn-cost.ts";
 import { withTemporaryDirectory } from "./support/process.ts";
 import { savedLines, sessionFileNames, sessionFileOptions } from "./support/session-file.ts";
@@ -798,3 +801,78 @@ it.each(["EBUSY", "EPERM"])(
     expect(SCHEMA_VERSION).toBe(3);
   },
 );
+
+it("traces physical writes, counts Windows retries and rethrows the same disk error synchronously", () => {
+  const telemetry = new InMemoryTelemetryContext();
+  const error = Object.assign(new Error(secret), { code: "ENOSPC" });
+  let attempts = 0;
+  const file = createSessionFile(
+    sessionFileOptions("/private", {
+      telemetry,
+      platform: "win32",
+      sleep: () => {},
+      files: {
+        create() {
+          if (!attempts++) throw Object.assign(new Error(secret), { code: "EBUSY" });
+        },
+        append() {
+          throw error;
+        },
+      },
+    }),
+  );
+  file.saveSystemPrompt(sessionFileOptions("/private"), runStarted.occurredAt);
+  expect(telemetry.getSpans()).toHaveLength(0);
+  file.save(runStarted);
+  let thrown: unknown;
+  try {
+    file.save(completed(2, "message", "completed"));
+  } catch (e) {
+    thrown = e;
+  }
+  expect(thrown).toBe(error);
+  const spans = telemetry.getSpans();
+  assertRecordedSpansMatchSchemas(spans, CODING_AGENT_TELEMETRY_SCHEMAS);
+  expect(spans[0]).toMatchObject({
+    settled: true,
+    attributes: { "coding_agent.session.retry_count": 1 },
+  });
+  expect(spans[1]).toMatchObject({
+    settled: true,
+    status: { status: "error", error: { code: "ENOSPC" } },
+    attributes: { "coding_agent.session.event_type": "assistant_message_completed" },
+  });
+  expect(JSON.stringify(spans)).not.toContain(secret);
+});
+
+it("preserves a disk exception even when its error code cannot be read", () => {
+  const telemetry = new InMemoryTelemetryContext();
+  const failure = {
+    get code(): never {
+      throw new Error(secret);
+    },
+  };
+  const file = reopenSessionFile({
+    path: "private",
+    sessionId: "s",
+    telemetry,
+    redact: (t) => t,
+    files: {
+      create() {},
+      append() {
+        throw failure;
+      },
+    },
+  });
+  let caught: unknown;
+  try {
+    file.save(runStarted);
+  } catch (error) {
+    caught = error;
+  }
+  expect(caught === failure).toBe(true);
+  expect(telemetry.getSpans()[0]?.status).toEqual({
+    status: "error",
+    error: { name: "SessionWriteError", code: "OTHER" },
+  });
+});

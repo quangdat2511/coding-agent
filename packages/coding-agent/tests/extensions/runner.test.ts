@@ -6,6 +6,7 @@ import type {
   ToolRegistry,
   WorkspaceResolver,
 } from "@coding-agent/agent-core";
+import { InMemoryTelemetryContext } from "@coding-agent/ai/telemetry";
 import type {
   ExtensionContext,
   ExtensionEntry,
@@ -1568,7 +1569,9 @@ describe("ExtensionRunner — signals, toolCallId FIFO, shutdown budget/re-entra
   it("short-circuits cache_warming_decision on signal.aborted, shutdown, or invalidation (rechecked between handlers)", async () => {
     const controller = new AbortController();
     const calls: string[] = [];
+    const telemetry = new InMemoryTelemetryContext();
     const runner = createExtensionRunner({
+      telemetry,
       sessionId: "sess-1",
       repoRoot: REPO_ROOT,
       hasUI: true,
@@ -1597,6 +1600,10 @@ describe("ExtensionRunner — signals, toolCallId FIFO, shutdown budget/re-entra
 
     const abortedMidDispatch = await runner.dispatchCacheWarmingDecision(event, controller.signal);
     expect(abortedMidDispatch).toEqual({ action: "warm", extensionOverride: false });
+    expect(telemetry.getSpans().at(-1)).toMatchObject({
+      status: { status: "ok" },
+      attributes: { "coding_agent.extension.outcome": "cancelled" },
+    });
     expect(calls).toEqual(["first:false"]);
 
     const preAborted = await runner.dispatchCacheWarmingDecision(event, controller.signal);
@@ -1730,7 +1737,9 @@ describe("ExtensionRunner — Extension Commands (ADR 0014 §3)", () => {
     const notices: ExtensionNotice[] = [];
     let releaseStale: (() => void) | undefined;
 
+    const telemetry = new InMemoryTelemetryContext();
     const runner = createExtensionRunner({
+      telemetry,
       sessionId: "sess-1",
       repoRoot: REPO_ROOT,
       hasUI: true,
@@ -1821,6 +1830,10 @@ describe("ExtensionRunner — Extension Commands (ADR 0014 §3)", () => {
     ac.abort();
     releaseStale?.();
     expect(await pending).toBeNull();
+    expect(telemetry.getSpans().at(-1)).toMatchObject({
+      status: { status: "ok" },
+      attributes: { "coding_agent.extension.outcome": "cancelled" },
+    });
     expect(diagnostics).toHaveLength(4);
     expect(notices).toEqual([]);
   });
@@ -2464,5 +2477,105 @@ describe("ExtensionRunner — resources_discover hook (ADR 0015 §5)", () => {
     expect(contributions).toEqual([]);
     expect(secondCalled).toBe(false);
     expect(diagnostics).toEqual([]);
+  });
+});
+
+it("observes the guard decision once and closes abandoned hooks on abort", async () => {
+  const telemetry = new InMemoryTelemetryContext();
+  const runner = createExtensionRunner({
+    telemetry,
+    sessionId: "s",
+    repoRoot: REPO_ROOT,
+    hasUI: false,
+    ui: createStubUI(),
+    cancelRun: async () => false,
+  });
+  const tx = runner.beginExtensionLoad("guard", "user");
+  let reads = 0;
+  const held = Promise.withResolvers<void>();
+  tx.api.on("tool_call", (event) => {
+    if (event.input.command === "wait") return held.promise;
+    return {
+      get block(): true {
+        if (reads++) throw new Error("read twice");
+        return true;
+      },
+      reason: "blocked",
+    };
+  });
+  tx.commit();
+  const tool = runner.decorateTool(createBaseTool("bash"));
+  const abort = new AbortController();
+  const ctx = { workspace: createStubWorkspace(), signal: abort.signal };
+  expect(await tool.prepare({ command: "test" }, ctx)).toMatchObject({
+    ok: false,
+    code: "PERMISSION_DENIED",
+  });
+  expect(reads).toBe(1);
+  const pending = tool.prepare({ command: "wait" }, ctx);
+  abort.abort();
+  await Promise.resolve();
+  expect(telemetry.getSpans().map((s) => s.settled)).toEqual([true, true]);
+  expect(telemetry.getSpans().at(-1)).toMatchObject({
+    status: { status: "ok" },
+    attributes: { "coding_agent.extension.outcome": "cancelled" },
+  });
+  held.resolve();
+  await pending;
+});
+
+it("keeps session_start fail-open without inspecting a thrown value twice", async () => {
+  const telemetry = new InMemoryTelemetryContext();
+  const runner = createExtensionRunner({
+    telemetry,
+    sessionId: "s",
+    repoRoot: REPO_ROOT,
+    hasUI: false,
+    ui: createStubUI(),
+    cancelRun: async () => false,
+    sessionStartTimeoutMs: 30,
+  });
+  const tx = runner.beginExtensionLoad("test", "user");
+  let reads = 0;
+  tx.api.on("session_start", () => {
+    throw new Proxy(
+      {},
+      {
+        getPrototypeOf() {
+          if (reads++) throw new Error("second inspection");
+          return Object.prototype;
+        },
+      },
+    );
+  });
+  tx.api.on("session_start", () => new Promise<void>(() => {}));
+  tx.commit();
+  await runner.dispatchSessionStart({ reason: "startup" });
+  expect(reads).toBe(1);
+  expect(telemetry.getSpans().map((s) => s.attributes["coding_agent.error.type"])).toEqual([
+    "exception",
+    "timeout",
+  ]);
+});
+
+it("records an omitted system prompt section as completed", async () => {
+  const telemetry = new InMemoryTelemetryContext();
+  const runner = createExtensionRunner({
+    telemetry,
+    sessionId: "s",
+    repoRoot: REPO_ROOT,
+    hasUI: false,
+    ui: createStubUI(),
+    cancelRun: async () => false,
+  });
+  const tx = runner.beginExtensionLoad("optional", "user");
+  tx.api.registerSystemPromptSection({ id: "rules", render: () => undefined });
+  tx.commit();
+  expect(
+    await runner.renderSystemPromptSections({ repoRoot: REPO_ROOT, reason: "startup" }),
+  ).toEqual([]);
+  expect(telemetry.getSpans()[0]).toMatchObject({
+    status: { status: "ok" },
+    attributes: { "coding_agent.extension.outcome": "completed" },
   });
 });

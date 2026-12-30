@@ -174,6 +174,8 @@ function checkLimits(limits: unknown): ConfigProblem | undefined {
 }
 
 const checks = {
+  telemetry: (value) =>
+    value === undefined ? undefined : checkPort("telemetry", value, ["startSpan"]),
   model: checkModel,
   systemPrompt: (value) =>
     typeof value === "string"

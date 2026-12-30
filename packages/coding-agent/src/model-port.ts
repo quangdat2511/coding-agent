@@ -9,6 +9,7 @@ import type {
   StreamOptions,
   ThinkingLevel,
 } from "@coding-agent/ai";
+import type { TelemetryContext } from "@coding-agent/ai/telemetry";
 import { BUILD_INFO } from "./build-info.ts";
 import { type Redact, withoutControls } from "./diagnostics.ts";
 import { mergeHeadersCaseInsensitively } from "./models-file.ts";
@@ -26,6 +27,7 @@ export type ModelPortConfig = SessionModelConfig & {
   readonly enableProviderAttribution?: boolean;
   readonly allowReplayAttribution?: () => boolean;
   readonly providerSessionId?: string | undefined;
+  readonly telemetry?: TelemetryContext;
   readonly transportRetryBound: number;
   readonly redact?: Redact;
   readonly onDiagnostic?: (diagnostic: AssistantMessageDiagnostic) => void;
@@ -34,6 +36,8 @@ export type ModelPortConfig = SessionModelConfig & {
 // The per-request options Agent Core and Coding Agent's auxiliary requests add to a port's
 // configured `StreamOptions`.
 export interface SessionModelRequest {
+  readonly telemetryPurpose?: StreamOptions["telemetryPurpose"];
+  readonly telemetry?: TelemetryContext;
   readonly signal: AbortSignal;
   readonly parallelToolCalls: false;
   // Replaces the configured `maxOutputTokens` for this request only.
@@ -134,6 +138,7 @@ export function createModelPort({
   allowReplayAttribution,
   providerSessionId,
   model: selected,
+  telemetry,
   redact,
   onDiagnostic,
   bindModel,
@@ -212,6 +217,10 @@ export function createModelPort({
     stream: (context, request) =>
       stream(context, {
         ...optionsFor(request),
+        ...((request.telemetry ?? telemetry) && {
+          telemetry: request.telemetry ?? telemetry,
+          telemetryPurpose: request.telemetryPurpose ?? "model_turn",
+        }),
         signal: request.signal,
       }),
     capture: (context, request) => {
@@ -237,6 +246,7 @@ export function createModelPort({
           }
           return stream(snapshot, {
             ...replayOptions,
+            ...(telemetry && { telemetry, telemetryPurpose: "cache_warming" }),
             ...outputCapOptions(model, maxTokens),
             signal: overrideOptions?.signal ?? request.signal,
           });

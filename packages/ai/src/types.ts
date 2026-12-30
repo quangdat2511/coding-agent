@@ -1,6 +1,7 @@
 import type { TSchema } from "typebox";
 import type { AssistantMessageDiagnostic } from "./diagnostics.ts";
 import type { ThinkingLevel } from "./model-validation.ts";
+import type { AiRequestPurpose, TelemetryContext } from "./telemetry/index.ts";
 
 // Content blocks
 export interface TextBlock {
@@ -163,6 +164,8 @@ export interface Context {
 
 // Stream
 export interface StreamOptions {
+  telemetry?: TelemetryContext;
+  telemetryPurpose?: AiRequestPurpose;
   redact?: (text: string) => string;
   temperature?: number;
   maxTokens?: number;

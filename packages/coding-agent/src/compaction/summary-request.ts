@@ -1,5 +1,6 @@
 import type { UsageTotals } from "@coding-agent/agent-core";
 import type { AssistantMessage, Context, Usage } from "@coding-agent/ai";
+import type { TelemetryContext } from "@coding-agent/ai/telemetry";
 import {
   FINISHED_REASONS,
   outputCapFor,
@@ -122,6 +123,7 @@ export type SummaryOutcome =
   | { readonly outcome: "cancelled"; readonly usage?: UsageTotals };
 
 export interface RequestSummaryOptions {
+  readonly telemetry?: TelemetryContext;
   readonly model: SessionModelPort;
   readonly input: SummaryRequestInput;
   // The port's signal: its abort is an accepted cancel.
@@ -144,6 +146,7 @@ export async function requestSummary({
   model,
   input,
   signal,
+  telemetry,
   timeoutMs = SUMMARY_TIMEOUT_MS,
 }: RequestSummaryOptions): Promise<SummaryOutcome> {
   let usage: Usage | undefined;
@@ -155,7 +158,7 @@ export async function requestSummary({
   let raced: RaceOutcome<Answer>;
   try {
     raced = await raceTimeout(
-      (requestSignal) => summaryAnswer(model, input, requestSignal, observe),
+      (requestSignal) => summaryAnswer(model, input, requestSignal, observe, telemetry),
       { signal, timeoutMs },
     );
   } catch (error) {
@@ -183,12 +186,14 @@ async function summaryAnswer(
   input: SummaryRequestInput,
   signal: AbortSignal,
   observe: (usage: Usage) => void,
+  telemetry: RequestSummaryOptions["telemetry"],
 ): Promise<Answer> {
   const cap = summaryOutputCap(model.identity.provider);
   // No later request reads this prefix. Use the provider default Thinking Level (ADR 0013 §9).
   const stream = model.stream(summaryRequestContext(input), {
     signal,
     parallelToolCalls: false,
+    ...(telemetry && { telemetry, telemetryPurpose: "compaction_summary" as const }),
     cacheRetention: "none",
     thinkingLevelPolicy: "provider-default",
     ...(cap === undefined ? {} : { maxOutputTokens: cap }),

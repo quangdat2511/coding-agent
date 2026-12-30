@@ -1,3 +1,4 @@
+import { classifyStatus, startAiSpan } from "./ai-span.ts";
 /**
  * Google `generateContent` streaming adapter.
  *
@@ -81,6 +82,8 @@ interface GoogleUsageMetadata {
 }
 
 interface GoogleGenerateContentResponse {
+  responseId?: string;
+  modelVersion?: string;
   candidates?: GoogleCandidate[];
   error?: {
     code?: number;
@@ -335,7 +338,7 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
   const eventStream = createModelEventStream();
   const diagnostics = providerDiagnostics(model.provider, "generate_content", options?.redact);
 
-  (async () => {
+  startAiSpan(model, "generate_content", options, async (requestSpan) => {
     try {
       const { thinkingLevel, temperature, maxTokens } = options ?? {};
       const providerThinkingLevel =
@@ -373,6 +376,7 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
 
       for (let attempt = 0; attempt <= maxRetries; attempt++) {
         try {
+          requestSpan?.attempt();
           response = await globalThis.fetch(url, {
             method: "POST",
             headers: {
@@ -384,6 +388,7 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
             signal: options?.signal,
           });
 
+          requestSpan?.response(response);
           if (response.ok) break;
 
           // Retryable server errors (5xx, 429)
@@ -402,6 +407,7 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
             response.headers.get("x-request-id") ?? response.headers.get("x-goog-request-id"),
           );
         } catch (err) {
+          if (!(err instanceof GoogleHttpError)) requestSpan?.transportError(err);
           if ((err as Error)?.name === "AbortError" || options?.signal?.aborted) {
             throw err;
           }
@@ -450,6 +456,7 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
           const chunk = parseSseLine(line);
           if (!chunk) continue;
 
+          requestSpan?.chunk(chunk.responseId, chunk.modelVersion);
           throwIfGoogleApiError(chunk);
 
           const candidate = chunk.candidates?.[0];
@@ -550,6 +557,7 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
       if (buffer.trim()) {
         const chunk = parseSseLine(buffer.trim());
         if (chunk) {
+          requestSpan?.chunk(chunk.responseId, chunk.modelVersion);
           throwIfGoogleApiError(chunk);
           const candidate = chunk.candidates?.[0];
           if (candidate?.finishReason && !finishReason) {
@@ -562,6 +570,7 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
       }
 
       if (!finishReason) {
+        requestSpan?.protocolError();
         throw new Error("Stream ended without a finish reason");
       }
 
@@ -614,6 +623,7 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
       };
 
       diagnostics.finish(finalMsg);
+      requestSpan?.finish(finalMsg);
       eventStream.push({
         type: "turn_end",
         message: finalMsg,
@@ -631,6 +641,10 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
         ? "context_overflow"
         : undefined;
       const fromProvider = error instanceof GoogleHttpError || error instanceof GoogleStreamError;
+      requestSpan?.error(
+        code ??
+          (error instanceof GoogleStreamError ? classifyStatus(error.providerCode) : undefined),
+      );
       eventStream.push(
         diagnostics.failure(error, {
           message: errorMessage,
@@ -646,7 +660,7 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
       );
       eventStream.end();
     }
-  })();
+  });
 
   return eventStream;
 }

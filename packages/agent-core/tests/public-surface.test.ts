@@ -527,7 +527,7 @@ describe("agent result", () => {
 });
 
 describe("run construction", () => {
-  it("takes ten injected collaborators, an optional Transcript to start from, an optional Steer source and an optional compactor", () => {
+  it("takes ten injected collaborators, an optional Transcript to start from, an optional Steer source optional compaction and telemetry", () => {
     const fields = {
       model: true,
       systemPrompt: true,
@@ -542,9 +542,10 @@ describe("run construction", () => {
       steers: true,
       compactor: true,
       wording: true,
+      telemetry: true,
     } satisfies Record<keyof OpenRunConfig, true>;
 
-    expect(Object.keys(fields)).toHaveLength(13);
+    expect(Object.keys(fields)).toHaveLength(14);
   });
 
   it("takes a Steer synchronously, so it is either still queued or already taken (compile-time)", () => {
@@ -995,8 +996,9 @@ describe("run events", () => {
 });
 
 describe("public runtime surface", () => {
-  it("exports only its four functions, so the reducer and the tool call scheduler stay internal", () => {
+  it("exports only the telemetry schema and four public functions", () => {
     expect(Object.keys(surface)).toEqual([
+      "AGENT_CORE_TELEMETRY_SCHEMA",
       "applyCompaction",
       "openAgentRun",
       "transcriptFromRunEvents",

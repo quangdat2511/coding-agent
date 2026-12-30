@@ -3,6 +3,8 @@ import { existsSync } from "node:fs";
 import { chmod, cp, mkdir, readdir, realpath, symlink, writeFile } from "node:fs/promises";
 import { basename, delimiter, dirname, join } from "node:path";
 import { createCustomProvider } from "@coding-agent/ai";
+import { InMemoryTelemetryContext } from "@coding-agent/ai/telemetry";
+import { assertRecordedSpansMatchSchemas } from "@coding-agent/ai/telemetry/testing";
 import type { ChildProcessLauncher } from "@coding-agent/tools";
 import { openRun } from "../src/agent-run-factory.ts";
 import { BUILD_INFO } from "../src/build-info.ts";
@@ -22,6 +24,7 @@ import {
   type ProviderDirectoryStartup,
 } from "../src/provider-directory.ts";
 import { captureCredentialSnapshot } from "../src/run-config.ts";
+import { CODING_AGENT_TELEMETRY_SCHEMAS } from "../src/telemetry-schema.ts";
 import { loggedEvents, verificationsOf } from "./support/event-log.ts";
 import {
   NAMED_TASK_FILE,
@@ -65,6 +68,7 @@ interface Run {
 }
 
 interface Scenario {
+  readonly telemetry?: HeadlessOptions["telemetry"];
   // The provider and model the run is asked for; Google's recorded named task by default.
   readonly target?: { readonly provider: string; readonly model: string };
   readonly env?: Record<string, string>;
@@ -105,6 +109,7 @@ async function runNamedTask(
           ? runHeadless
           : (options: HeadlessOptions) => runHeadlessWithDirectory(options, scenario.startup);
       const result = await run({
+        telemetry: scenario.telemetry,
         args: {
           taskFile: NAMED_TASK_FILE,
           provider: target.provider,
@@ -3072,5 +3077,20 @@ describe("headless Telemetry isolation", () => {
         }
       });
     },
+  );
+});
+
+it("keeps programmatic telemetry out of TerminalBench artifacts", async () => {
+  const telemetry = new InMemoryTelemetryContext();
+  await runNamedTask(
+    replayInOrder(readOnlyRun),
+    async ({ result, outputDir }) => {
+      expect(result.exitCode).toBe(0);
+      const spans = telemetry.getSpans();
+      assertRecordedSpansMatchSchemas(spans, CODING_AGENT_TELEMETRY_SCHEMAS);
+      expect(spans.filter((s) => s.name === "coding_agent.ai.request")).toHaveLength(3);
+      expect(await writtenText(outputDir)).not.toMatch(/telemetry|coding_agent\.ai\.request/);
+    },
+    { telemetry, profile: "terminalbench" },
   );
 });

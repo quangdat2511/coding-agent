@@ -12,6 +12,7 @@ import {
   withoutBoundReasoning,
 } from "@coding-agent/agent-core";
 import type { CacheRetention, Message, ThinkingLevel } from "@coding-agent/ai";
+import type { TelemetryContext } from "@coding-agent/ai/telemetry";
 import {
   type ModelAgentRuns,
   type OpenAgentRun,
@@ -709,6 +710,7 @@ export interface SessionExtensions {
 }
 
 export type SessionControllerOptions = SessionSelection & {
+  readonly telemetry?: TelemetryContext;
   readonly session: OpenedSession;
   // The canonical Repository Root.
   readonly root: string;
@@ -1835,6 +1837,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     let currentRef: ActiveRun | undefined;
     try {
       opened = runModel.openRun({
+        ...(options.telemetry && { telemetry: options.telemetry }),
         systemPrompt: session.systemPrompt,
         transcript: session.transcript,
         limits: options.limits,
@@ -3241,6 +3244,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
           systemPrompt: session.systemPrompt,
           transcript: session.transcript,
           latestCompaction: session.latestCompaction,
+          ...(options.telemetry && { telemetry: options.telemetry, sessionId: session.id }),
           ...(trimmed === "" ? {} : { focus: trimmed }),
         },
         abort.signal,
