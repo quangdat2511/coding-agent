@@ -3018,6 +3018,34 @@ it("checks the Credentials File before a Follow-up opens its Agent Run", async (
   controller.stop();
 });
 
+// ADR 0025 §5.8 and ADR 0009 §7.3 as CDA-578 amended it: the run of a submit that waits for the
+// check is about to start, so the Session is not idle and a cancel without a run id stops it.
+it("is not idle while a submit waits for the check, and a cancel without a run id stops it", async () => {
+  let release = (): void => undefined;
+  const started = start({
+    checkCredentials: () =>
+      new Promise((resolve) => {
+        release = () => resolve({ changed: false });
+      }),
+  });
+  const { controller } = started;
+  const idles: boolean[] = [];
+  controller.subscribe((update) => {
+    if (update.type === "state") idles.push(update.state.idle);
+  });
+  expect(controller.state().idle).toBe(true);
+  const submitted = controller.act("session.submit", { text: "first", kind: "steer" });
+  await waitFor(() => !controller.state().idle, "the submit to wait for the check");
+  expect(await controller.act("run.cancel", {})).toEqual({ ok: true });
+  release();
+  expect(await submitted).toMatchObject({ ok: false });
+  expect(started.requests).toHaveLength(0);
+  expect(controller.state().idle).toBe(true);
+  expect(controller.state().run).toBeUndefined();
+  expect(idles.at(-1)).toBe(true);
+  controller.stop();
+});
+
 it("opens the Agent Run with the credentials in use when the check fails", async () => {
   const started = start({
     checkCredentials: async () => {

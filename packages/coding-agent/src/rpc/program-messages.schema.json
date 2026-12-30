@@ -93,34 +93,6 @@
               "properties": {
                 "runId": {
                   "type": "string"
-                }
-              },
-              "required": ["runId"],
-              "additionalProperties": false
-            },
-            "jsonrpc": {
-              "type": "string",
-              "const": "2.0"
-            },
-            "id": {
-              "$ref": "#/definitions/RpcId"
-            },
-            "method": {
-              "type": "string",
-              "const": "run.cancel"
-            }
-          },
-          "required": ["id", "jsonrpc", "method", "params"]
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "params": {
-              "type": "object",
-              "properties": {
-                "runId": {
-                  "type": "string"
                 },
                 "approvalId": {
                   "type": "string"
@@ -377,6 +349,33 @@
             "method": {
               "type": "string",
               "const": "session.export"
+            }
+          },
+          "required": ["id", "jsonrpc", "method"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "params": {
+              "type": "object",
+              "properties": {
+                "runId": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            },
+            "jsonrpc": {
+              "type": "string",
+              "const": "2.0"
+            },
+            "id": {
+              "$ref": "#/definitions/RpcId"
+            },
+            "method": {
+              "type": "string",
+              "const": "run.cancel"
             }
           },
           "required": ["id", "jsonrpc", "method"]

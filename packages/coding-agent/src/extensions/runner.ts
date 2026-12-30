@@ -227,14 +227,17 @@ export interface ExtensionRunner {
   /**
    * Starts an Extension Command asynchronously (fire-and-isolate) with no wall-clock timeout.
    * `invokedName` overrides the command name shown in error notices when cross-extension
-   * disambiguation (CDA-342) renames the command (for example, `"deploy:1"`).
+   * disambiguation (CDA-342) renames the command (for example, `"deploy:1"`). `signal` is a
+   * cancel: it aborts the handler's `ctx.signal`, beside an Extension Reload and
+   * `session_shutdown` (ADR 0025 §6). Resolves when the handler ends, with its failure if it threw.
    */
   dispatchCommand(
     extensionId: string,
     name: string,
     args: string,
     invokedName?: string,
-  ): Promise<void>;
+    signal?: AbortSignal,
+  ): Promise<ExtensionCommandOutcome>;
   shutdown(event: SessionShutdownEvent): Promise<void>;
 }
 
@@ -616,6 +619,14 @@ interface PendingToolCallEntry {
   readonly name: string;
   prepared: boolean;
 }
+
+// How an Extension Command's handler ended. `message` names the Extension and the command, and is
+// redacted.
+export type ExtensionCommandOutcome =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly message: string };
+
+const COMMAND_ENDED: ExtensionCommandOutcome = { ok: true };
 
 interface ActiveCommandInvocation {
   readonly controller: AbortController;
@@ -1939,14 +1950,15 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
       name: string,
       args: string,
       invokedName?: string,
-    ): Promise<void> {
+      signal?: AbortSignal,
+    ): Promise<ExtensionCommandOutcome> {
       // Extension Commands are never dispatched in Headless mode (`hasUI: false`, ADR 0014 §3.6).
       if (invalidated || shutdownPromise !== undefined || !options.hasUI) {
-        return Promise.resolve();
+        return Promise.resolve(COMMAND_ENDED);
       }
       const command = extensionsById.get(extensionId)?.commands.get(name);
       if (command === undefined) {
-        return Promise.resolve();
+        return Promise.resolve(COMMAND_ENDED);
       }
 
       const invocation: ActiveCommandInvocation = {
@@ -1956,18 +1968,23 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
       };
       inFlightCommands.add(invocation);
       const displayName = invokedName ?? name;
+      const cancel = (): void => invocation.controller.abort();
+      if (signal?.aborted) cancel();
+      else signal?.addEventListener("abort", cancel, { once: true });
 
-      return (async () => {
+      return (async (): Promise<ExtensionCommandOutcome> => {
         let commandSpan: ReturnType<NonNullable<typeof beginHook>> | undefined;
         try {
           // Yield so dispatchCommand() never runs extension code synchronously on the caller's stack.
           await Promise.resolve();
           if (invocation.invalidated || invocation.controller.signal.aborted || invalidated) {
-            return;
+            return COMMAND_ENDED;
           }
-          // No fixed wall-clock timeout: bounded by per-invocation ctx.signal on reload/shutdown.
+          // No fixed wall-clock timeout: bounded by per-invocation ctx.signal on cancel, reload and
+          // shutdown.
           commandSpan = beginHook?.(extensionId, "command", invocation.controller.signal);
           await command.handler(args, createCommandContext(extensionId, invocation));
+          return COMMAND_ENDED;
         } catch (error) {
           commandSpan?.error(error);
           const message = `Extension "${extensionId}" command "/${displayName}" failed: ${sanitizeErrorMessage(error, redact, "extension error")}`;
@@ -1978,7 +1995,9 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
           } else {
             emitIssue(extensionId, "command", message);
           }
+          return { ok: false, message: redact(message) };
         } finally {
+          signal?.removeEventListener("abort", cancel);
           commandSpan?.[Symbol.dispose]();
           inFlightCommands.delete(invocation);
         }

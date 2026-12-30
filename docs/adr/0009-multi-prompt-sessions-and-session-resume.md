@@ -1028,7 +1028,7 @@ reword it ([ADR 0025](./0025-rpc-mode.md) §6). The text stays as the TUI shows 
 | `session.new` | `discard` | Promise | `sessionId` | `run_active`, `compacting`, `follow_ups_waiting {count}`, `failed {message}` |
 | `session.list` | none | Promise | `root`, `sessions` | `failed {message}` |
 | `session.resume` | `sessionId`, `discard` | Promise | nothing | `run_active`, `compacting`, `follow_ups_waiting {count}`, `current`, `held {pid?, hostname?}`, `damaged`, `newer`, `not_found`, `failed {message}` |
-| `run.cancel` | `runId` | Promise | nothing | `settled`, `failed {message}` |
+| `run.cancel` (**Amendment (CDA-578)**) | `runId?` | Promise | nothing | `settled`, `failed {message}` |
 | `run.resolveApproval` | `runId`, `approvalId`, `decision`, `reason?` | Promise | nothing | `settled`, `failed {message}` |
 | `session.compact` | `focus?` | Promise | `compactionId` | `stopping`, `failed {message}`, `run_active`, `compacting`, `focus_too_long {limit}`, `no_model` (**Amendment (CDA-516)**), `nothing_to_compact` |
 | `compaction.cancel` | `compactionId` | Promise | nothing | `settled`, `stopping` |
@@ -2379,6 +2379,44 @@ On 2026-12-30, [Wayfinder: Stage 6 Group 2, Package manager](https://datn-fit-hc
   otherwise). Both are exposed in RPC mode (ADR 0025 §5.6).
 - **Flags `--package <source>` and `--offline`** (§9.1): accepted on interactive, One-shot, and RPC
   entry points; rejected on headless `coding-agent run`. See ADR 0030 §§2.4, 3.4, 5.1, 5.2.
+
+On 2026-12-30, [CDA-578](https://datn-fit-hcmus.atlassian.net/browse/CDA-578) amended this record:
+
+- **State** (§7.2): `ControllerState` gains `idle: boolean`, `run.itemIds?: string[]` and
+  `extensionCommands?: { id, extensionId, command }[]`.
+  - `idle` is true only when nothing runs or is about to start: no Agent Run, no Manual Compaction,
+    no Extension Command, no Extension Reload, no Virtual Model that is still picking, and no
+    Follow-up that starts next. A Follow-up starts next when Follow-ups are queued and none of the
+    reasons of `queue.waiting` holds, for example while the edit of the head Follow-up holds the
+    queue after a success. A Follow-up or a `session.submit` whose run is being prepared counts
+    too, for example while the Credentials File is checked (ADR 0025 §9).
+  - `run.itemIds` names the Follow-ups that the run took, in queue order. It is left out for a run
+    that `session.submit` opened at once, whose reply carries the `runId`.
+  - `extensionCommands` lists the Extension Commands whose handler has not ended, in start order,
+    and is left out while none runs. `command` is the name the command was invoked by.
+- **Actions** (§7.3): `session.submit` still replies at once for an Extension Command, with
+  `{ ok: true, handled: true, commandId }`. When the handler ends, a failure comes first as a
+  Session notice, with the text that the Full-screen TUI showed before, and then a state without the
+  command. A command that a cancel, an Extension Reload or `session_shutdown` aborted and that threw
+  counts as failed too.
+- **`run.cancel` without a run id** (§7.3): `runId` is optional. There is no run id while only an
+  Extension Command runs, while a Virtual Model picks, or before `session.submit` has answered.
+  - Without `runId`, the cancel stops whatever runs or is about to start. It aborts `ctx.signal` of
+    every running Extension Command, cancels the active Agent Run, ends the picking of a Virtual
+    Model, cancels a Manual Compaction and stops a Follow-up whose run is being prepared or that
+    starts next, for example once the edit of the head Follow-up ends. A `session.submit` whose run
+    is being prepared opens none and replies `failed`. A Follow-up whose run did not open goes back to the head of the queue with `waiting: "cancelled"`, as after a cancelled
+    run, and no Session notice. The reply is `ok` when something was stopped and `settled` when
+    nothing was there.
+  - With `runId`, the cancel is as before, and it also aborts `ctx.signal` of every running
+    Extension Command, so that a command does not start the next run. A `runId` that names a
+    settled run still changes nothing.
+  - An Extension's `ctx.cancelRun()` is not `run.cancel`: it cancels the active Agent Run and
+    aborts no Extension Command, so that a command can cancel a run and go on.
+  - A signal (`stop`) also aborts the running Extension Commands.
+  - Rejected: a run id for an Extension Command, which would make a Client track two kinds of id.
+    Rejected: refusing a cancel without a run id, which would leave a Client no way to stop a
+    command that starts no run.
 
 ## Considered options
 

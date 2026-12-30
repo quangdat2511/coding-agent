@@ -875,6 +875,7 @@ describe("SessionController slash commands — Extension Commands and ambiguous_
       invokedName: string;
       args: string;
       runId?: string;
+      signal?: AbortSignal;
     }> = [];
     let shouldFail = false;
 
@@ -897,7 +898,7 @@ describe("SessionController slash commands — Extension Commands and ambiguous_
       text: "/deploy staging --dry-run",
       kind: "steer",
     });
-    expect(idleReply).toEqual({ ok: true, handled: true });
+    expect(idleReply).toEqual({ ok: true, handled: true, commandId: "extension-command-1" });
     await Bun.sleep(0);
     expect(invocations).toEqual([
       {
@@ -905,6 +906,7 @@ describe("SessionController slash commands — Extension Commands and ambiguous_
         name: "deploy",
         invokedName: "deploy",
         args: "staging --dry-run",
+        signal: expect.any(AbortSignal),
       },
     ]);
     handlerGate.resolve();
@@ -919,7 +921,7 @@ describe("SessionController slash commands — Extension Commands and ambiguous_
       text: "/deploy prod",
       kind: "steer",
     });
-    expect(activeReply).toEqual({ ok: true, handled: true });
+    expect(activeReply).toEqual({ ok: true, handled: true, commandId: "extension-command-2" });
     expect(controller.state().queue.items).toEqual([]);
     await Bun.sleep(0);
 
@@ -929,6 +931,7 @@ describe("SessionController slash commands — Extension Commands and ambiguous_
       invokedName: "deploy",
       args: "prod",
       runId: "run-1",
+      signal: expect.any(AbortSignal),
     });
     // Error is isolated and reported via an error Session notice naming extensionId and command.
     expect(notices()).toEqual([
@@ -950,6 +953,7 @@ describe("SessionController slash commands — Extension Commands and ambiguous_
       name: string;
       invokedName: string;
       args: string;
+      signal?: AbortSignal;
     }> = [];
     const { controller, fakes } = setup({
       extensions: {
@@ -984,7 +988,7 @@ describe("SessionController slash commands — Extension Commands and ambiguous_
 
     expect(
       await controller.act("session.submit", { text: "/deploy:2 staging", kind: "steer" }),
-    ).toEqual({ ok: true, handled: true });
+    ).toEqual({ ok: true, handled: true, commandId: "extension-command-1" });
     await Bun.sleep(0);
     expect(invocations).toEqual([
       {
@@ -992,6 +996,7 @@ describe("SessionController slash commands — Extension Commands and ambiguous_
         name: "deploy",
         invokedName: "deploy:2",
         args: "staging",
+        signal: expect.any(AbortSignal),
       },
     ]);
   });

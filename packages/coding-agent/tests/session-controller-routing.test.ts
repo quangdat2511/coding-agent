@@ -535,6 +535,89 @@ describe("a Coding Task on a Virtual Model", () => {
   });
 });
 
+describe("idle while a Virtual Model picks (ADR 0025 §5.8)", () => {
+  it("stays false while the model is being picked, until the run it opens settles", async () => {
+    const session = await start();
+    const { controller } = session;
+    expect(controller.state().idle).toBe(true);
+    const first = session.submit("first");
+    const { end } = await session.routed(1);
+    // No Agent Run is open yet.
+    expect(controller.state().run).toBeUndefined();
+    expect(controller.state().idle).toBe(false);
+    end(picked());
+    await first;
+    expect(controller.state()).toMatchObject({ idle: false, run: { id: expect.any(String) } });
+    await session.settle();
+    await controller.idle();
+    expect(controller.state().idle).toBe(true);
+  });
+
+  it("stops the picking on a cancel without a run id, and the Follow-ups wait", async () => {
+    const session = await start();
+    const { controller } = session;
+    const first = session.submit("first");
+    expect(await controller.act("run.cancel", {})).toEqual({ ok: true });
+    // The router may still answer: no run opens.
+    (await session.routed(1)).end(picked());
+    expect(await first).toMatchObject({ ok: false });
+    expect(controller.state().idle).toBe(true);
+    expect(session.requests).toHaveLength(0);
+    expect(await controller.act("run.cancel", {})).toEqual({
+      ok: false,
+      reason: { code: "settled" },
+    });
+
+    // A Follow-up whose model is being picked goes back to wait, as after a cancelled run.
+    const second = session.submit("second");
+    (await session.routed(2)).end(picked());
+    await second;
+    expect(await session.submit("third")).toEqual({ ok: true, itemId: "queued-1" });
+    await session.settle();
+    await session.routed(3);
+    expect(controller.state().idle).toBe(false);
+    expect(await controller.act("run.cancel", {})).toEqual({ ok: true });
+    await controller.idle();
+    expect(controller.state()).toMatchObject({
+      idle: true,
+      queue: { items: [{ id: "queued-1", text: "third" }], waiting: "cancelled" },
+    });
+    expect(session.notices()).toEqual([]);
+  });
+
+  it("leaves no cancel behind when a listener cancels, without a run id, the run a pick opened", async () => {
+    const session = await start();
+    const { controller } = session;
+    let cancelled: Promise<unknown> | undefined;
+    controller.subscribe((update) => {
+      if (cancelled === undefined && update.type === "state" && update.state.run !== undefined) {
+        cancelled = controller.act("run.cancel", {});
+      }
+    });
+    const first = session.submit("first");
+    (await session.routed(1)).end(picked());
+    await first;
+    expect(await cancelled).toEqual({ ok: true });
+    await controller.idle();
+
+    // A later pick that fails for a real reason is reported as before.
+    const second = session.submit("second");
+    (await session.routed(2)).end(picked());
+    await second;
+    expect(await session.submit("third")).toEqual({ ok: true, itemId: "queued-1" });
+    await session.settle();
+    (await session.routed(3)).end({ ok: false, cancelled: false, message: KEPT });
+    await controller.idle();
+    expect(controller.state().queue).toMatchObject({
+      items: [{ id: "queued-1", text: "third" }],
+      waiting: "failed",
+    });
+    expect(session.notices()).toEqual([
+      `The next Follow-up could not start: ${KEPT}. It is back at the head of the queue.`,
+    ]);
+  });
+});
+
 describe("selecting a Virtual Model", () => {
   it("is saved with its kind and takes any Thinking Level", async () => {
     const session = await start("physical");

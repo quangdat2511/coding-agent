@@ -312,7 +312,7 @@ function setupWithRunner({
       repoRoot: "/repo" as RepoPath,
       hasUI: true,
       ui: NOOP_UI,
-      cancelRun: async () => false,
+      cancelRun: () => requireController().cancelRunForExtension(),
       commandActions: commandActionsProxy,
     });
     for (const cmd of commands) {
@@ -347,6 +347,7 @@ function setupWithRunner({
           invocation.name,
           invocation.args,
           invocation.invokedName,
+          invocation.signal,
         ),
       onSessionShutdown: async (reason) => {
         await runner.transitionShutdown(reason);
@@ -456,7 +457,7 @@ describe("ExtensionCommandContext — waitForIdle", () => {
       text: "/wait-idle",
       kind: "followUp",
     });
-    expect(submitted).toEqual({ ok: true, handled: true });
+    expect(submitted).toEqual({ ok: true, handled: true, commandId: "extension-command-1" });
     await waitStarted.promise;
     await Promise.resolve();
     expect(idleResolved).toBe(false);
@@ -661,7 +662,7 @@ describe("ExtensionCommandContext — newSession, reload, and compact", () => {
 
     // `ctx.compact()` without focus starts Manual Compaction and returns `{ ok: true }`.
     expect(await controller.act("session.submit", { text: "/run-compact", kind: "steer" })).toEqual(
-      { ok: true, handled: true },
+      { ok: true, handled: true, commandId: "extension-command-1" },
     );
     await Bun.sleep(20);
     expect(results).toEqual([{ ok: true }]);
@@ -691,7 +692,7 @@ describe("ExtensionCommandContext — newSession, reload, and compact", () => {
         text: "/run-compact   keep errors\nand decisions  ",
         kind: "steer",
       }),
-    ).toEqual({ ok: true, handled: true });
+    ).toEqual({ ok: true, handled: true, commandId: "extension-command-2" });
     await Bun.sleep(20);
     expect(results).toEqual([{ ok: true }, { ok: true }]);
     expect(held.requests).toHaveLength(2);
@@ -1665,5 +1666,270 @@ describe("Prompt Queue delivery modes with Extension Messages (ADR 0016 §3.4)",
         { role: "user", content: "Run the linter" },
       ],
     });
+  });
+});
+
+const statesOf = (updates: readonly ControllerUpdate[]) =>
+  updates.flatMap((update) => (update.type === "state" ? [update.state] : []));
+
+async function until(condition: () => boolean, what: string): Promise<void> {
+  for (let tries = 0; !condition(); tries += 1) {
+    if (tries > 500) throw new Error(`timed out waiting for ${what}`);
+    await Bun.sleep(1);
+  }
+}
+
+describe("idle, run.itemIds and running Extension Commands (ADR 0025 §§5.8, 6)", () => {
+  it("keeps idle false from an Extension Command's start, through the run it starts, to its end", async () => {
+    const gate = Promise.withResolvers<void>();
+    let ended = false;
+    const { controller, fakes, updates } = setupWithRunner({
+      commands: [
+        {
+          extensionId: "ext-a",
+          name: "drive",
+          options: {
+            description: "Runs a task, then waits",
+            async handler(_args, ctx) {
+              await ctx.sendUserMessage("go");
+              await ctx.waitForIdle();
+              await gate.promise;
+              ended = true;
+            },
+          },
+        },
+      ],
+    });
+    expect(controller.state().idle).toBe(true);
+    const before = statesOf(updates).length;
+
+    expect(await controller.act("session.submit", { text: "/drive", kind: "followUp" })).toEqual({
+      ok: true,
+      handled: true,
+      commandId: "extension-command-1",
+    });
+    expect(controller.state()).toMatchObject({
+      idle: false,
+      extensionCommands: [{ id: "extension-command-1", extensionId: "ext-a", command: "drive" }],
+    });
+    await until(() => fakes.runs.length === 1, "the run the command starts");
+    fakes.runs[0]?.settle(SUCCEEDED);
+    await until(() => controller.state().run === undefined, "the run to settle");
+    await Bun.sleep(5);
+    // The run has settled and the command has not ended.
+    expect(controller.state().idle).toBe(false);
+    gate.resolve();
+    await until(() => ended && controller.state().idle, "the command to end");
+
+    const shown = statesOf(updates).slice(before);
+    expect(shown.slice(0, -1).every((state) => !state.idle)).toBe(true);
+    expect(shown.at(-1)).toMatchObject({ idle: true });
+    expect(shown.at(-1)).not.toHaveProperty("extensionCommands");
+    expect(shown.some((state) => state.run !== undefined)).toBe(true);
+  });
+
+  it("reports a command that threw to every Client, then publishes its end", async () => {
+    const { controller, updates } = setupWithRunner({
+      commands: [
+        {
+          extensionId: "ext-a",
+          name: "boom",
+          options: {
+            description: "Throws",
+            async handler() {
+              throw new Error("it broke");
+            },
+          },
+        },
+      ],
+    });
+    const before = updates.length;
+    await controller.act("session.submit", { text: "/boom", kind: "followUp" });
+    await until(() => controller.state().idle, "the command to end");
+
+    const after = updates.slice(before);
+    const failure = after.findIndex(
+      (update) => update.type === "appended" && update.entry.type === "session_notice",
+    );
+    const end = after.findLastIndex(
+      (update) => update.type === "state" && update.state.extensionCommands === undefined,
+    );
+    expect(after[failure]).toMatchObject({
+      entry: {
+        type: "session_notice",
+        text: '[ext-a] Extension "ext-a" command "/boom" failed: it broke',
+      },
+    });
+    expect(failure).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(failure);
+  });
+
+  it("aborts ctx.signal of a running command on a cancel with or without a run id", async () => {
+    const aborted: string[] = [];
+    const { controller, fakes } = setupWithRunner({
+      commands: [
+        {
+          extensionId: "ext-a",
+          name: "wait",
+          options: {
+            description: "Waits until it is cancelled",
+            async handler(args, ctx) {
+              if (args === "run") await ctx.sendUserMessage("go");
+              await new Promise((resolve) => ctx.signal.addEventListener("abort", resolve));
+              aborted.push(args);
+            },
+          },
+        },
+      ],
+    });
+
+    // Nothing runs: there is nothing to stop.
+    expect(await controller.act("run.cancel", {})).toEqual({
+      ok: false,
+      reason: { code: "settled" },
+    });
+
+    // Only the command runs, so there is no run id.
+    await controller.act("session.submit", { text: "/wait alone", kind: "followUp" });
+    await Bun.sleep(5);
+    expect(controller.state().idle).toBe(false);
+    expect(await controller.act("run.cancel", {})).toEqual({ ok: true });
+    await until(() => controller.state().idle, "the command to end");
+    expect(aborted).toEqual(["alone"]);
+
+    // The command started a run: a cancel that names it stops both.
+    await controller.act("session.submit", { text: "/wait run", kind: "followUp" });
+    await until(() => controller.state().run !== undefined, "the run the command starts");
+    const runId = controller.state().run?.id ?? "";
+    expect(await controller.act("run.cancel", { runId })).toEqual({ ok: true });
+    await until(() => controller.state().idle, "the command and the run to end");
+    expect(aborted).toEqual(["alone", "run"]);
+    expect(fakes.runs).toHaveLength(1);
+
+    // A cancel that names a settled run changes nothing.
+    await controller.act("session.submit", { text: "/wait late", kind: "followUp" });
+    expect(await controller.act("run.cancel", { runId })).toEqual({
+      ok: false,
+      reason: { code: "settled" },
+    });
+    await Bun.sleep(5);
+    expect(aborted).toEqual(["alone", "run"]);
+    expect(await controller.act("run.cancel", {})).toEqual({ ok: true });
+    await until(() => controller.state().idle, "the last command to end");
+  });
+
+  it("cancels the run on ctx.cancelRun() and leaves the commands running, the caller included", async () => {
+    const steps: string[] = [];
+    const other = Promise.withResolvers<void>();
+    const { controller, fakes } = setupWithRunner({
+      commands: [
+        {
+          extensionId: "ext-a",
+          name: "stop-run",
+          options: {
+            description: "Starts a run, cancels it and goes on",
+            async handler(_args, ctx) {
+              await ctx.sendUserMessage("go");
+              steps.push(`cancelled: ${await ctx.cancelRun()}`);
+              await ctx.waitForIdle();
+              steps.push(`signal aborted: ${ctx.signal.aborted}`);
+            },
+          },
+        },
+        {
+          extensionId: "ext-b",
+          name: "hold",
+          options: {
+            description: "Waits",
+            async handler(_args, ctx) {
+              await other.promise;
+              steps.push(`hold aborted: ${ctx.signal.aborted}`);
+            },
+          },
+        },
+      ],
+    });
+    await controller.act("session.submit", { text: "/hold", kind: "followUp" });
+    await controller.act("session.submit", { text: "/stop-run", kind: "followUp" });
+    await until(() => steps.length === 2, "the command to go on after its cancel");
+    expect(steps).toEqual(["cancelled: true", "signal aborted: false"]);
+    expect(fakes.runs).toHaveLength(1);
+    expect(controller.state().extensionCommands).toEqual([
+      { id: "extension-command-1", extensionId: "ext-b", command: "hold" },
+    ]);
+    other.resolve();
+    await until(() => controller.state().idle, "the other command to end");
+    expect(steps.at(-1)).toBe("hold aborted: false");
+    // No run is active.
+    expect(await controller.cancelRunForExtension()).toBe(false);
+  });
+
+  it("stops a Follow-up that starts once the edit of the head ends, on a cancel without a run id", async () => {
+    const { controller, fakes } = setupWithRunner();
+    await controller.act("session.submit", { text: "first", kind: "followUp" });
+    const queued = await controller.act("session.submit", { text: "second", kind: "followUp" });
+    if (!queued.ok || !("itemId" in queued)) throw new Error("not queued");
+    expect(controller.act("queue.edit", { itemId: queued.itemId })).toEqual({ ok: true });
+    fakes.runs[0]?.settle(SUCCEEDED);
+    await until(() => controller.state().run === undefined, "the run to settle");
+    expect(controller.state().idle).toBe(false);
+
+    expect(await controller.act("run.cancel", {})).toEqual({ ok: true });
+    expect(controller.state()).toMatchObject({ idle: true, queue: { waiting: "cancelled" } });
+    expect(controller.act("queue.editEnd", { itemId: queued.itemId })).toEqual({ ok: true });
+    await Bun.sleep(5);
+    expect(fakes.runs).toHaveLength(1);
+    expect(controller.state()).toMatchObject({
+      idle: true,
+      queue: { items: [{ id: queued.itemId, text: "second" }], waiting: "cancelled" },
+    });
+  });
+
+  it("names the Follow-ups a run took, and keeps idle false until the next one starts", async () => {
+    const { controller, fakes, updates } = setupWithRunner();
+    expect(await controller.act("session.submit", { text: "first", kind: "followUp" })).toEqual({
+      ok: true,
+      runId: "run-1",
+    });
+    // A run that `session.submit` opened at once took no Follow-up.
+    expect(controller.state().run).not.toHaveProperty("itemIds");
+    const second = await controller.act("session.submit", { text: "second", kind: "followUp" });
+    const third = await controller.act("session.submit", { text: "third", kind: "followUp" });
+    if (!second.ok || !("itemId" in second) || !third.ok || !("itemId" in third)) {
+      throw new Error("not queued");
+    }
+    const before = statesOf(updates).length;
+    fakes.runs[0]?.settle(SUCCEEDED);
+    await until(() => controller.state().run?.id === "run-2", "the next Follow-up's run");
+
+    expect(controller.state()).toMatchObject({ idle: false, run: { itemIds: [second.itemId] } });
+    expect(
+      statesOf(updates)
+        .slice(before)
+        .every((state) => !state.idle),
+    ).toBe(true);
+
+    fakes.runs[1]?.settle(SUCCEEDED);
+    await until(() => controller.state().run?.id === "run-3", "the last Follow-up's run");
+    expect(controller.state().run?.itemIds).toEqual([third.itemId]);
+    fakes.runs[2]?.settle(SUCCEEDED);
+    await until(() => controller.state().idle, "the queue to empty");
+    expect(controller.state().run).toBeUndefined();
+  });
+
+  it("keeps idle false while Follow-ups wait for the edit of the head to end", async () => {
+    const { controller, fakes } = setupWithRunner();
+    await controller.act("session.submit", { text: "first", kind: "followUp" });
+    const queued = await controller.act("session.submit", { text: "second", kind: "followUp" });
+    if (!queued.ok || !("itemId" in queued)) throw new Error("not queued");
+    expect(controller.act("queue.edit", { itemId: queued.itemId })).toEqual({ ok: true });
+    fakes.runs[0]?.settle(SUCCEEDED);
+    await until(() => controller.state().run === undefined, "the run to settle");
+    // The head Follow-up starts next, once its edit ends.
+    expect(controller.state().idle).toBe(false);
+    expect(controller.act("queue.editEnd", { itemId: queued.itemId })).toEqual({ ok: true });
+    await until(() => controller.state().run?.itemIds?.[0] === queued.itemId, "its run");
+    fakes.runs[1]?.settle(CANCELLED_RESULT);
+    await until(() => controller.state().idle, "the run to settle");
   });
 });

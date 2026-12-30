@@ -491,7 +491,8 @@ describe("interactive extension commands and argument completions", () => {
       text: "/deploy:2 prod",
       kind: "steer",
     });
-    expect(submitted).toEqual({ ok: true, handled: true });
+    // The TUI's mirror of the reply leaves out the command id.
+    expect(submitted).toMatchObject({ ok: true, handled: true });
     await waitFor(() => invoked.includes("beta:prod"), "beta deploy command handler");
 
     // The bare name stays reserved, and names the two it stands for.
@@ -1059,15 +1060,19 @@ function sentParts(body: Record<string, unknown> | undefined) {
 describe("interactive Extension Command actions", () => {
   it("runs waitForIdle, reload and newSession of a command against the live Session", async () => {
     const replies: unknown[] = [];
-    let idle = false;
+    let waited: "returned" | "aborted" | undefined;
     const extension: BuiltinExtensionDescriptor = {
       id: "builtin:drive",
       setup(api) {
         api.registerCommand("after", {
           description: "Waits for the run to end",
           async handler(_args, ctx) {
-            await ctx.waitForIdle();
-            idle = true;
+            try {
+              await ctx.waitForIdle();
+              waited = "returned";
+            } catch {
+              waited = ctx.signal.aborted ? "aborted" : undefined;
+            }
           },
         });
         api.registerCommand("refresh", {
@@ -1094,9 +1099,13 @@ describe("interactive Extension Command actions", () => {
       await waitFor(() => sent.length === 1, "the first request");
       await submit(run.tui, "/after");
       await Bun.sleep(20);
-      expect(idle).toBe(false);
+      expect(waited).toBeUndefined();
+      // The cancel of the run aborts the signal of the command that waits for it (ADR 0025 §6).
       await cancelRun(run.tui);
-      await waitFor(() => idle, "waitForIdle to return");
+      await waitFor(() => waited !== undefined, "waitForIdle to end");
+      expect(waited).toBe("aborted");
+      await submit(run.tui, "/after");
+      await waitFor(() => waited === "returned", "waitForIdle to return");
 
       await submit(run.tui, "/refresh");
       await waitFor(() => replies.length === 1, "the reload");

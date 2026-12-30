@@ -91,6 +91,7 @@ interface RequestHead<M extends RpcMethod> {
 type OptionalParamsAction =
   | "session.compact"
   | "session.export"
+  | "run.cancel"
   | "model.list"
   | "queue.dequeue"
   | "extensions.reload";

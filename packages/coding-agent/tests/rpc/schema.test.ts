@@ -278,6 +278,7 @@ type MethodWithoutRequiredParams = {
 const WITHOUT_REQUIRED_PARAMS: Readonly<Record<MethodWithoutRequiredParams, true>> = {
   "session.compact": true,
   "session.export": true,
+  "run.cancel": true,
   "model.list": true,
   "queue.dequeue": true,
   "extensions.reload": true,
@@ -338,6 +339,7 @@ describe("what the program sends", () => {
 });
 
 const STATE: RpcState = {
+  idle: true,
   session: { id: "s-1", name: "", root: "/repo", gitBranch: null },
   queue: { items: [] },
 };

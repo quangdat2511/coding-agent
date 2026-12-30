@@ -2590,6 +2590,9 @@
     "RpcState": {
       "type": "object",
       "properties": {
+        "idle": {
+          "type": "boolean"
+        },
         "session": {
           "type": "object",
           "properties": {
@@ -2700,9 +2703,21 @@
             },
             "approval": {
               "$ref": "#/definitions/OpenApproval"
+            },
+            "itemIds": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             }
           },
           "required": ["id", "modelTurn", "maxModelTurns", "selection"]
+        },
+        "extensionCommands": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/RunningExtensionCommand"
+          }
         },
         "queue": {
           "type": "object",
@@ -2756,7 +2771,7 @@
           }
         }
       },
-      "required": ["session", "queue"]
+      "required": ["idle", "session", "queue"]
     },
     "RunModelSelection": {
       "type": "object",
@@ -2859,6 +2874,21 @@
         }
       },
       "required": ["after"]
+    },
+    "RunningExtensionCommand": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "extensionId": {
+          "type": "string"
+        },
+        "command": {
+          "type": "string"
+        }
+      },
+      "required": ["id", "extensionId", "command"]
     },
     "QueuedKind": {
       "type": "string",
@@ -3561,6 +3591,9 @@
               "$ref": "#/definitions/ClientAction"
             },
             "exportedPath": {
+              "type": "string"
+            },
+            "commandId": {
               "type": "string"
             }
           },

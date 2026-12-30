@@ -808,15 +808,13 @@ export async function openSession(
         sendUserMessage: (text, opts) => commandPort().sendUserMessage(text, opts),
         sendMessage: (id, message, opts) => commandPort().sendMessage(id, message, opts),
       },
-      cancelRun: async () => {
-        const activeRun = activeController?.state().run;
-        if (activeController === undefined || activeRun === undefined) return false;
-        const reply = await activeController.act("run.cancel", { runId: activeRun.id });
-        return reply.ok;
-      },
+      // Unlike the user's cancel, an Extension's `ctx.cancelRun()` leaves the running Extension
+      // Commands alone, the one that called it included (ADR 0025 §6).
+      cancelRun: async () => (await activeController?.cancelRunForExtension()) ?? false,
       onDiagnostic: (diag) => {
         diagnosticStore.recordRuntimeDiagnostic(fromExtensionDiagnostic(diag, currentSessionId()));
-        if (diag.hook === "command_completion") return;
+        // The Session Controller reports how an Extension Command ended (ADR 0025 §6).
+        if (diag.hook === "command_completion" || diag.hook === "command") return;
         const prefix = `[${diag.extensionId}] `;
         emitExtensionNotice(
           diag.message.startsWith(prefix) ? diag.message : `${prefix}${diag.message}`,
@@ -1362,6 +1360,7 @@ export async function openSession(
             invocation.name,
             invocation.args,
             invocation.invokedName,
+            invocation.signal,
           ),
         onSessionShutdown: runtime.onSessionShutdown,
         onSessionStart: runtime.onSessionStart,
