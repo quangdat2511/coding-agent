@@ -1755,6 +1755,36 @@ On 2026-12-27, [Wayfinder: Stage 6 Group 3, Crash logs, diagnostics and Telemetr
   `packages/coding-agent/src/bug-report.ts`; `biome.json` adds matching overrides for
   `packages/ai/src/telemetry/**` and `packages/coding-agent/src/bug-report.ts`.
 
+On 2026-12-30, [Wayfinder: Stage 6 Group 1, RPC mode, SDK and ACP](https://datn-fit-hcmus.atlassian.net/browse/CDA-543) ([ADR 0025](./0025-rpc-mode.md), [ADR 0026](./0026-one-shot-mode.md), [ADR 0027](./0027-sdk.md), [ADR 0029](./0029-live-reasoning.md)) amended this record:
+
+- **New commands** (§6): `coding-agent rpc`, `coding-agent acp`, `coding-agent -p`, and
+  `coding-agent auth login` and `auth logout`. An internal `openSession` composes the Session for
+  the TUI, RPC mode and one-shot mode. `runHeadless` keeps its own composition, and `"auto-approve"`
+  stays on that path only. See ADR 0025 §§2, 4.1, 7, 9 and ADR 0026 §1.
+- **Stable contracts** (§6): beside the command line, the version of the RPC protocol and the names
+  that `./sdk` exports. See ADR 0027 §6.
+- **Subpath `./sdk`** (§6, §9): `@coding-agent/coding-agent/sdk`, from
+  `packages/coding-agent/src/sdk/`, exports `startSession` and `CodingAgentError` at run time and
+  the protocol types. A test locks the names. `check:runtime-imports` fails when it imports the TUI,
+  the Session Controller or anything but `node:` modules at run time. There is no `./rpc` export.
+  See ADR 0025 §5.10 and ADR 0027 §§1, 6.
+- **Generated schema** (§9): CI fails when the committed JSON Schema of the RPC protocol does not
+  match its types. `ts-json-schema-generator` is a dev dependency for it. See ADR 0025 §5.10.
+- **"Extensions SDK"** (§9): what this record calls the public Extensions SDK is the Extension API.
+  "SDK" now names the library of ADR 0027.
+- **Pi naming** (§8): Pi's `packages/coding-agent/src/index.ts` at `295ba95` exports neither
+  `startSession` nor `CodingAgentError`. `createAgentSession` stays avoided.
+- **Signing in from a terminal** (§2): `coding-agent auth login` and `auth logout` replace "There is
+  no `coding-agent login` command". See ADR 0025 §9.
+- **Live reasoning** (§2): `StreamOptions` gains one switch, and `ModelStreamEvent` gains
+  `reasoning_delta` with the start and the stop of a reasoning block. With the switch on, reasoning
+  no longer occurs only inside the completed message. With it off, requests and events are the same
+  as before. See ADR 0029 §§2, 3.
+- **The name of the reasoning field** (§10, Amendment CDA-363): for Custom Providers on
+  `chat_completions`, a Reasoning Block remembers in an optional property whether its text came in
+  `reasoning_content` or `reasoning`, and goes back under that name. A block without a name goes
+  back as `reasoning_content`. `reasoning_details` still wins. See ADR 0029 §7.
+
 ## Consequences
 
 - `ai` tests against recorded provider fixtures with no other package present. Agent Core tests use

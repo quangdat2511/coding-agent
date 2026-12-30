@@ -218,6 +218,20 @@ Confirmed zero changes to:
   `--profile terminalbench`.
 - Packages `@coding-agent/ai`, `@coding-agent/agent-core` and `@coding-agent/tools`.
 
+### 9. Amendments
+
+On 2026-12-30, [Wayfinder: Stage 6 Group 1, RPC mode, SDK and ACP](https://datn-fit-hcmus.atlassian.net/browse/CDA-543) ([ADR 0025](./0025-rpc-mode.md), [ADR 0026](./0026-one-shot-mode.md), [ADR 0028](./0028-acp-agent.md)) amended this record:
+
+- **Who is asked** (§4, §7.2): the order of §2 holds for every Client. When nothing decides, the
+  repository stays untrusted until someone answers. RPC mode puts the question into the state, and
+  prompts do not wait for it. The ACP agent asks in the thread before the first prompt runs.
+  One-shot mode never asks, and names what it skipped on standard error. See ADR 0025 §4.3,
+  ADR 0026 §5 and ADR 0028 §6.
+- **The question in the state** (§7.1): it moves into the Session Controller's state, with the
+  resources it is about, and `trust.decide` is open to every Client. See ADR 0025 §§5.6, 5.8.
+- **Flags of the ACP agent** (§2): `coding-agent acp` refuses `--trust-project`, because one process
+  opens many repositories. `--no-trust-project` stays. See ADR 0028 §1.
+
 ## Considered options
 
 - **Gate everything in the repository, like Pi**: it would reverse Group 2's ADR 0014 and ADR 0015

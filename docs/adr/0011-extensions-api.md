@@ -1419,6 +1419,21 @@ On 2026-12-27, [Wayfinder: Stage 6 Group 3, Crash logs, diagnostics and Telemetr
   shutdown on a second signal or the hard **8 s** shutdown deadline (ADR 0022 §1.3) takes
   precedence over remaining sequential 5 s-per-Extension `session_shutdown` budgets.
 
+On 2026-12-30, [Wayfinder: Stage 6 Group 1, RPC mode, SDK and ACP](https://datn-fit-hcmus.atlassian.net/browse/CDA-543) ([ADR 0025](./0025-rpc-mode.md), [ADR 0026](./0026-one-shot-mode.md), [ADR 0027](./0027-sdk.md), [ADR 0029](./0029-live-reasoning.md)) amended this record:
+
+- **`ctx.hasUI`** (§4.4, §5.5): true when the Client can answer Extension Dialogs. That is always so
+  in the TUI and under the ACP agent, never in one-shot mode, and in RPC mode as the program
+  declared. When it is false, dialogs resolve at once with their no-answer values. See
+  ADR 0025 §4.2.
+- **What `ctx.hasUI` does not decide** (§4.1, §5.5): Extension Commands and `input` hooks work in
+  every mode except `coding-agent run`. RPC mode passes on notices, Statuses and Widgets. One-shot
+  mode writes notices to standard error. See ADR 0025 §§4.2, 4.4 and ADR 0026 §§4.1, 5.
+- **Live reasoning** (§4.1): `run_event` observers also receive `assistant_content_delta` with
+  `kind: "reasoning"`. Model calls that an Extension makes itself get none. See ADR 0029 §§2, 3.
+- **Name** (§8): what §8 calls the public TypeScript SDK contract is the Extension API. "SDK" now
+  names the library with which a program starts Coding Agent.
+  `@coding-agent/coding-agent/extensions` keeps its two runtime exports. See ADR 0027 §1.
+
 ## Considered options
 
 - **Creating a sixth workspace package (`@coding-agent/extensions`)**: rejected because Extensions

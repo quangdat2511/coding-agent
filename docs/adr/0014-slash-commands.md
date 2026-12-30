@@ -786,6 +786,22 @@ On 2026-12-27, [Wayfinder: Stage 6 Group 3, Crash logs, diagnostics and Telemetr
   `ResourceDiagnostic` / `DiagnosticStore` without changing internal diagnostic codes (ADR 0022 §5,
   §8.2).
 
+On 2026-12-30, [Wayfinder: Stage 6 Group 1, RPC mode, SDK and ACP](https://datn-fit-hcmus.atlassian.net/browse/CDA-543) ([ADR 0025](./0025-rpc-mode.md), [ADR 0026](./0026-one-shot-mode.md), [ADR 0028](./0028-acp-agent.md)) amended this record:
+
+- **Commands outside the TUI** (§1.2, §2.1): Slash Commands work in every mode except
+  `coding-agent run`. RPC mode passes every Client Action to the program. One-shot mode refuses a
+  command that needs our screen. The ACP agent lists only some of them. `/login` and `/logout` are
+  refused outside the TUI, with a sentence that names `coding-agent auth login`. See ADR 0025 §4.4
+  and §9, ADR 0026 §5 and ADR 0028 §4.
+- **`/new` and `/resume` in RPC mode** (§1.2, §2.3): one process keeps one Session, so `/new`
+  replies with the new `ClientAction` `{ type: "new_session" }` and `/resume` with `open_picker`.
+  Both are refused when the TUI refuses them. See ADR 0025 §5.6.
+- **`newSession` of an Extension Command** (§3.4): where the Client cannot switch Session, it
+  returns `ok: false` with a code of its own. See ADR 0025 §5.6.
+- **A running Extension Command** (§3.6): `session.submit` still replies at once, but the command
+  counts as running until its handler ends, and its failure is reported. A cancel aborts its
+  `ctx.signal`, beside `Extension Reload` and `session_shutdown`. See ADR 0025 §6.
+
 ## Evidence behind this record
 
 - **Observed in Pi source** (`earendil-works/pi` `main` commit

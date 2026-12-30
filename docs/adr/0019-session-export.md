@@ -159,6 +159,14 @@ Confirmed zero changes to:
 - [ADR 0013](./0013-context-compaction.md): the compaction rows are reused, not changed.
 - Packages `@coding-agent/ai`, `@coding-agent/agent-core` and `@coding-agent/tools`.
 
+### 8. Amendments
+
+On 2026-12-30, [Wayfinder: Stage 6 Group 1, RPC mode, SDK and ACP](https://datn-fit-hcmus.atlassian.net/browse/CDA-543) ([ADR 0029](./0029-live-reasoning.md)) amended this record:
+
+- **Reasoning on the page** (§3.1, §3.2): the page shows the readable reasoning that the Session
+  file holds, expanded at first. One button collapses or expands all of it, and a collapsed message
+  keeps a "▸ thinking" line. The button is CSS only, so §6 does not change. See ADR 0029 §6.
+
 ## Considered options
 
 - **Pi's browser viewer** (embedded JSON, a script, vendored `marked` and `highlight.js`): a

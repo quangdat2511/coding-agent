@@ -2208,6 +2208,47 @@ On 2026-12-27, [Wayfinder: Stage 6 Group 3, Crash logs, diagnostics and Telemetr
   Extensions, starting child processes, using the network, or taking a Session lock, exiting `0`,
   `1`, or `2`. See ADR 0022 §8.3.
 
+On 2026-12-30, [Wayfinder: Stage 6 Group 1, RPC mode, SDK and ACP](https://datn-fit-hcmus.atlassian.net/browse/CDA-543) ([ADR 0025](./0025-rpc-mode.md), [ADR 0026](./0026-one-shot-mode.md), [ADR 0028](./0028-acp-agent.md), [ADR 0029](./0029-live-reasoning.md)) amended this record:
+
+- **Clients** (§7.1): the TUI is no longer the only one. One-shot mode and every program that speaks
+  RPC drive a Session Controller too, and each controller has exactly one Client. See ADR 0025 §3.
+- **State** (§7.2): `ControllerState` gains `idle`, `run.itemIds`, the open Approval (its ids,
+  summary, tool name and arguments, and the text before and after an `edit` or `write`, which is
+  never saved) and the Project Trust question with its resources. See ADR 0025 §§5.8, 6.
+- **Notices** (§7.2): a Session notice that names a TUI command or flag has a code, so that a Client
+  can drop or reword it. See ADR 0025 §6.
+- **Refusals** (§7.3): besides its code, each refusal has a sentence for a person, without TUI keys
+  or commands. A Client may still use its own words. See ADR 0025 §6.
+- **Actions** (§7.3): `run.resolveApproval` takes an optional `decidedBy`, `"user"` (the default) or
+  `"policy"`. An Extension Command counts as running until it ends, its failure is reported, and a
+  cancel reaches it. ADR 0025 §5.6 lists the Actions that RPC mode exposes.
+- **Types** (§8.1): the types for a remote client live in `packages/coding-agent/src/rpc/`, not in a
+  package of their own. `tui` keeps its mirror types. See ADR 0025 §5.10.
+- **Lock record** (§5.2, §5.8): an optional id of the parent process that started this Coding Agent.
+  Processes with the same parent id do not show each other the notice of §5.8. The record keeps
+  `schemaVersion: 1`. See ADR 0025 §1.
+- **Signals and endings** (§5.5): the new commands cancel, settle, write and release as the
+  interactive path does. They also end this way when standard input ends or the reader of standard
+  output closes. One-shot mode respects a `SIGHUP` that `nohup` ignores. See ADR 0025 §7.2 and
+  ADR 0026 §6.
+- **Worktree cleanup** (§6.8): it also runs after a normal end of RPC mode or one-shot mode that was
+  started with `--worktree`, and its line goes to standard error. A signal still keeps the Worktree.
+  See ADR 0025 §7.2.
+- **Reasoning record** (§4.9): it is written now, for each Assistant Message whose readable
+  reasoning streamed. It replaces "Reasoning Blocks stay out of the Session view" for readable text.
+  See ADR 0029 §5.
+- **Flags** (§9.1): RPC mode and one-shot mode take the flags of the TUI except `--resume`, and
+  one-shot mode adds `--allow` and `--json`. ADR 0028 §1 lists those of the ACP agent. Where §9.1 or
+  a later amendment says that a flag is interactive only, it means every command but
+  `coding-agent run`.
+- **No model** (§9.5): RPC mode opens without one, and refuses a prompt with `no_model`. One-shot
+  mode exits 2. A start of the TUI off a terminal still exits 2, and points to `-p`. See ADR 0025 §9
+  and ADR 0026 §§1, 6.
+- **Resume line** (§9.7): one-shot mode prints it on standard error. See ADR 0026 §4.1.
+- **Out of scope** (§11): RPC mode serves one local program over a pipe, so its updates have no
+  numbers and there is no reconnect. Clients over a network, background Sessions and `--no-session`
+  stay out of scope. See ADR 0025 §§1, 5.7.
+
 ## Considered options
 
 - **A `steer` command that pushes Steers into the Agent Run**, as the proposal named it. A pushed

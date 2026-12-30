@@ -352,6 +352,11 @@ On 2026-12-21, [Wayfinder: Stage 5 Group 3, PowerShell tool](https://datn-fit-hc
   tools (`powershell` off), the system prompt stays byte-for-byte identical. The Verification Runner
   (§3) remains on Bash.
 
+On 2026-12-30, [Wayfinder: Stage 6 Group 1, RPC mode, SDK and ACP](https://datn-fit-hcmus.atlassian.net/browse/CDA-543) ([ADR 0025](./0025-rpc-mode.md)) amended this record:
+
+- **A denial is not a failure** (§4): the Tool Result of a denied Approval neither raises nor resets
+  the counter behind `maxConsecutiveRecoverableFailures`. See ADR 0025 §4.1.
+
 ## Consequences
 
 - **Architectural Simplicity**: Keeps `Agent Core` deep and minimal, relying on model prompt capabilities for planning and file conventions for scratchpad notes.

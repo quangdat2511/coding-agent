@@ -977,6 +977,20 @@ On 2026-12-27, [Wayfinder: Stage 6 Group 3, Crash logs, diagnostics and Telemetr
   `scripts/smoke-compiled-binary.ts` adds zero-network probes for `bug-report` and `--profile
   terminalbench` telemetry isolation.
 
+On 2026-12-30, [Wayfinder: Stage 6 Group 1, RPC mode, SDK and ACP](https://datn-fit-hcmus.atlassian.net/browse/CDA-543) ([ADR 0025](./0025-rpc-mode.md), [ADR 0029](./0029-live-reasoning.md)) amended this record:
+
+- **`coding-agent run` does not change** (§3, §4, §5): it keeps its own composition,
+  `"auto-approve"`, its flags, its exit codes and its files. The new commands are separate from it.
+  A test compares its requests and its `events.jsonl` with a recording made before this work. See
+  ADR 0025 §§2, 10.
+- **New Tool Result field** (§4): the `events.jsonl` writer also omits `metadata.exitCode`, so the
+  file stays as it is. The size of the output in `tool_execution_progress` never reaches the file,
+  because that event is already omitted. See ADR 0025 §6.
+- **Denials** (§5): a denial no longer advances the consecutive-failure counter. That changes no
+  evaluation, because `"auto-approve"` never denies. See ADR 0025 §4.1.
+- **Reasoning in the trajectory** (§6): live reasoning is off for `coding-agent run`, so what §6
+  says about it stays true. See ADR 0029 §2.
+
 ## Dependencies
 
 This protocol relies on two behaviors that belong to other decisions. It states what it needs from
