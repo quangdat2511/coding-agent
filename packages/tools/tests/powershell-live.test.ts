@@ -182,8 +182,9 @@ describe.skipIf(notWindows)("Windows PowerShell 5.1 exit handling", () => {
     expect(explicit.content).toEndWith("[exit code: 3; partial changes may remain]");
   }, 15_000);
 
-  it("executes a command ending in a continuation backtick", async () => {
+  it("preserves the parser error for a trailing continuation backtick", async () => {
     const result = await run(legacy, "[Console]::Write('done') `");
-    expect(result.content).toBe("done\n[exit code: 0]");
+    expect(result.content).toContain("IncompleteString");
+    expect(result.content).toEndWith("[exit code: 1; partial changes may remain]");
   }, 15_000);
 });
