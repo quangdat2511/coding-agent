@@ -99,13 +99,13 @@ export function accumulateSessionUsage(
 }
 
 // Session Usage and its subscription label must cover exactly the same requests.
-export function sessionRequestOf(entry: SessionLogEntry):
-  | {
-      readonly usage?: UsageTotals;
-      readonly subscriptionBacked?: boolean;
-      readonly accountingComplete?: boolean;
-    }
-  | undefined {
+interface SessionRequest {
+  readonly usage?: UsageTotals;
+  readonly subscriptionBacked?: boolean;
+  readonly accountingComplete?: boolean;
+}
+
+export function sessionRequestOf(entry: SessionLogEntry): SessionRequest | undefined {
   switch (entry.type) {
     case "model_turn_completed":
     case "compaction_completed":
@@ -124,13 +124,20 @@ export function sessionRequestOf(entry: SessionLogEntry):
   }
 }
 
+export function usageWith(
+  previous: SessionUsage | undefined,
+  request: SessionRequest | undefined,
+): SessionUsage | undefined {
+  return request?.usage === undefined
+    ? previous
+    : accumulateSessionUsage(previous, request.usage, request.accountingComplete);
+}
+
 export function sessionUsageOf(log: readonly SessionLogEntry[]): SessionUsage | undefined {
-  return log.reduce<SessionUsage | undefined>((previous, entry) => {
-    const request = sessionRequestOf(entry);
-    return request?.usage === undefined
-      ? previous
-      : accumulateSessionUsage(previous, request.usage, request.accountingComplete);
-  }, undefined);
+  return log.reduce<SessionUsage | undefined>(
+    (previous, entry) => usageWith(previous, sessionRequestOf(entry)),
+    undefined,
+  );
 }
 
 /**

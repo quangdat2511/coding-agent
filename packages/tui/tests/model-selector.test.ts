@@ -417,3 +417,17 @@ it("marks virtual choices without inventing a credential or price", async () => 
   expect(screen).toContain("router/team/auto:v1 · virtual");
   expect(screen).not.toMatch(/cost unknown|no key needed|needs a credential/u);
 });
+
+it("keeps both sides of a long route visible at 72 columns", async () => {
+  const terminal = createTestTerminal(72, 24);
+  const model = { provider: "r".repeat(54), id: "auto" };
+  const session = { ...SESSION, model, virtual: true as const };
+  const selection = { model: SESSION.model };
+  const run = { id: "run", modelTurn: 1, maxModelTurns: 4, selection, virtualSelection: { model } };
+  const tui = mountOn(terminal, { sessionView: [], session, run });
+  await tui.flush();
+  expect(terminal.screen().at(-3)).toMatch(/Now: +r+… → google\/gemini-test +default/u);
+  tui.update({ sessionView: [], session: { ...session, lastRun: selection } });
+  await tui.flush();
+  expect(terminal.screen().at(-3)).toMatch(/Last run: +r+… → google\/gemini-test +default/u);
+});

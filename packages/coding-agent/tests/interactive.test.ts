@@ -7899,6 +7899,36 @@ describe("Project Trust", () => {
 });
 
 describe("Virtual Models in interactive Sessions", () => {
+  it("keeps all requested levels when Reload removes a selected Virtual Model", async () => {
+    const path = join(repoRoot, "router.ts");
+    await writeFile(
+      path,
+      `export default api=>{api.registerVirtualModels({provider:"router",models:[{id:"auto",route(){throw Error("unexpected route")}}]})}`,
+    );
+    const run = start({
+      prepare: undefined,
+      extensions: [path],
+      provider: "router",
+      model: "auto",
+      env: offlineEnv(),
+    });
+    try {
+      await waitFor(() => run.tui.mounted(), "the TUI");
+      await writeFile(path, "export default () => {}");
+      const reload = run.tui.handlers().onAction as unknown as SessionController["act"];
+      expect(await reload("extensions.reload", {})).toMatchObject({ ok: true });
+      const listed = await run.tui.act("model.list", {});
+      expect(listed.ok && listed.models.some((model) => model.kind === "virtual")).toBe(false);
+      expect(run.tui.latest().session).toMatchObject({
+        virtual: true,
+        model: { provider: "router", id: "auto" },
+        thinkingLevels: ["off", "low", "medium", "high", "max"],
+      });
+    } finally {
+      await finish(run);
+    }
+  });
+
   const chatFixture =
     'data: {"id":"turn","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: {"id":"turn","object":"chat.completion.chunk","created":1,"model":"m","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}\n\ndata: [DONE]\n\n';
 

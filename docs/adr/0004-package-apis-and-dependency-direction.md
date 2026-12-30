@@ -1510,7 +1510,8 @@ On 2026-12-08, [CDA-290](https://datn-fit-hcmus.atlassian.net/browse/CDA-290),
     ): Promise<CompactionOutcome>;
   }
 
-  export type CompactionOutcome =
+  // Amendment (CDA-389). Preserve the physical summary request's subscription attribution.
+  export type CompactionOutcome = { readonly subscriptionBacked?: boolean } & (
     | {
         outcome: "compacted";
         summary: UserMessage; // the Compaction Summary, worded by Coding Agent
@@ -1519,7 +1520,7 @@ On 2026-12-08, [CDA-290](https://datn-fit-hcmus.atlassian.net/browse/CDA-290),
         details?: Readonly<Record<string, JsonValue>>;
       }
     | { outcome: "failed"; message: string; usage?: UsageTotals }
-    | { outcome: "cancelled"; usage?: UsageTotals };
+    | { outcome: "cancelled"; usage?: UsageTotals });
   ```
 
   - `shouldCompact` reads the Transcript, because `AssistantMessage` carries `usage`, and the

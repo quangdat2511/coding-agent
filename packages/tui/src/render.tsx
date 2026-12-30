@@ -561,9 +561,8 @@ export function mountTui(
       router?: TuiModel["session"]["model"],
     ): ModelStatusRow => ({
       label,
-      reference: router
-        ? `${modelRef(router)} → ${modelRef(selection.model)}`
-        : modelRef(selection.model),
+      router: router && modelRef(router),
+      reference: modelRef(selection.model),
       level: selection.thinkingLevel ?? "default",
     });
     const levelKey =

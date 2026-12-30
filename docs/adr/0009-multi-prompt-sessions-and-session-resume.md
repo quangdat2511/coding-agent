@@ -305,7 +305,7 @@ three compaction lines that the last bullet below names:
 | `system_prompt` | `occurredAt`, `text`, `codingAgent` (`version`, `commit`), `tools` (the sorted registered tool names) | at creation, and when rebuilt (§4.7) |
 | `name` | `occurredAt`, `name`, `usage` (the naming request's) | when the model names the Session (§4.10) |
 | `interrupted` | `occurredAt`, `runId`, `toolResults` (one `{ providerToolCallId, message }` per call it closes), `outcomeNote` | once for each run a crash cut off (§4.8) |
-| `compaction` | `occurredAt`, then the data of `compaction_completed`: `compactionId`, `outcome`, `summary` and `cutPoint` on `completed`, `failure` on `failed`, `usage?` and `details?` | at the end of each Manual Compaction, whatever its outcome (§12) |
+| `compaction` | `occurredAt`, then the data of `compaction_completed`: `compactionId`, `outcome`, `summary` and `cutPoint` on `completed`, `failure` on `failed`, `usage?`, `details?` and `subscriptionBacked?` (**Amendment (CDA-389)**) | at the end of each Manual Compaction, whatever its outcome (§12) |
 | `reasoning` | `occurredAt`, `assistantMessageId`, `text` | just before the `assistant_message_completed` of a message whose reasoning streamed (§4.9) |
 | `extension_entry` | `occurredAt`, `extension`, `customType`, `data` | when an Extension appends state via `api.appendEntry` ([ADR 0011](./0011-extensions-api.md) §6); never shown to the model or in the Session view |
 | `session_model_selected` | `occurredAt`, `model` (`provider`, `id`), `kind` (`physical` or `virtual`) | **Amendment (CDA-372).** at the first Coding Task accepted for starting, and when the selection it records changes (§4.11); version 3 |
@@ -1874,7 +1874,8 @@ On 2026-12-07, [CDA-284](https://datn-fit-hcmus.atlassian.net/browse/CDA-284) ([
 amended this record:
 
 - **Session file `usage` record** (§4.2): added
-  `{ schemaVersion: 1, record: "usage", occurredAt, kind: "cache_warm", provider, model, usage, note? }`
+  `{ schemaVersion: 1, record: "usage", occurredAt, kind: "cache_warm", provider, model, usage, subscriptionBacked?, note? }`
+  (**Amendment (CDA-389)**, see §8.2)
   without bumping `SCHEMA_VERSION` (`1`). `usage` strips `Usage.raw` and passes through
   `redactValue`. Only completed, non-aborted refreshes are written; failed/aborted refreshes are
   dropped. Excluded from `transcriptOf(log)`, `lastModelOf(saved)`, and `Run Limits`.

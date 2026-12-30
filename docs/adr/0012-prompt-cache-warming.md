@@ -260,8 +260,10 @@ A `promptCache` override merges field by field onto the variant default, so over
 ### 6. `cache_warm` Usage Persistence and `Session Usage` Accounting
 
 - **Session file `record: "usage"`**:
-  - Add `{ schemaVersion: 1, record: "usage", occurredAt, kind: "cache_warm", provider, model, usage, note? }`
+  - Add `{ schemaVersion: 1, record: "usage", occurredAt, kind: "cache_warm", provider, model, usage, subscriptionBacked?, note? }`
     without bumping `SCHEMA_VERSION` (`1`).
+  - **Amendment (CDA-389).** Record `subscriptionBacked` from the captured replay binding.
+    Missing evidence stays unknown on Resume (ADR 0009 §8.2).
   - Strip `Usage.raw` and run through `redactValue`; write failures fall back to `stopSaving()`.
   - Only refreshes completing without error or abort (`finishReason.reason !== "error"` and
     non-aborted) are persisted.

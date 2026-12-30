@@ -124,14 +124,13 @@ import {
   type SlashCommandRegistry,
 } from "./slash-commands.ts";
 import { redactSessionLogEntry } from "./stored-events.ts";
-import { carryThinkingLevel, unsupportedThinkingLevel } from "./thinking-level.ts";
-import type { ProjectTrust, ProjectTrustChoice } from "./trust/project-trust.ts";
 import {
-  accumulateSessionUsage,
-  type SessionUsage,
-  sessionRequestOf,
-  stripRawUsage,
-} from "./turn-cost.ts";
+  carryThinkingLevel,
+  orderedThinkingLevels,
+  unsupportedThinkingLevel,
+} from "./thinking-level.ts";
+import type { ProjectTrust, ProjectTrustChoice } from "./trust/project-trust.ts";
+import { type SessionUsage, sessionRequestOf, stripRawUsage, usageWith } from "./turn-cost.ts";
 import { ROUTING_CANCELLED, type VirtualModelRouter } from "./virtual-model-routing.ts";
 
 // The Session Controller (ADR 0009 §7): it owns the current Session and its active Agent Run, and
@@ -1282,13 +1281,9 @@ export function createSessionController(options: SessionControllerOptions): Sess
 
   function recordUsage(entry: SessionLogEntry): void {
     const request = sessionRequestOf(entry);
-    if (request?.usage === undefined) return;
-    session.usage = accumulateSessionUsage(
-      session.usage,
-      request.usage,
-      request.accountingComplete,
-    );
-    if (request.usage.cost !== undefined) session.subscriptionCosts.add(request.subscriptionBacked);
+    session.usage = usageWith(session.usage, request);
+    if (request?.usage?.cost !== undefined)
+      session.subscriptionCosts.add(request.subscriptionBacked);
   }
 
   function restoreUsage(): void {
@@ -1324,8 +1319,12 @@ export function createSessionController(options: SessionControllerOptions): Sess
     const loginDialog = options.logins?.dialog();
     const shortcuts = heldShortcuts ?? ui?.shortcuts ?? [];
     const { model } = session;
-    const thinkingLevels =
-      model === undefined ? undefined : options.models?.thinkingLevels?.(model);
+    // Reload may remove a router without changing the Session's selected kind.
+    const thinkingLevels = session.virtual
+      ? orderedThinkingLevels
+      : model === undefined
+        ? undefined
+        : options.models?.thinkingLevels?.(model);
     return {
       session: {
         id: session.id,
