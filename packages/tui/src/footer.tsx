@@ -2,7 +2,7 @@ import { Text } from "ink";
 import stringWidth from "string-width";
 import { TONE_COLOR, useColor } from "./colors.ts";
 import { formatCost, formatTokens } from "./format.ts";
-import { truncate } from "./text.ts";
+import { oneLine, truncate } from "./text.ts";
 import type { TuiSession } from "./types.ts";
 
 const CONTEXT_SEPARATOR = " · ";
@@ -63,7 +63,22 @@ function footerLine(session: TuiSession, columns: number) {
 }
 
 export function Footer({ session, columns }: { session: TuiSession; columns: number }) {
-  const line = footerLine(session, columns);
+  const { model } = session;
+  const full = footerLine(session, columns);
+  let line = full;
+  let right = "";
+  if (session.authFailing && model !== undefined) {
+    const id = oneLine(model.id);
+    const reference = `! ${oneLine(model.provider)}/${id}`;
+    const room = columns - leftWidth(full.usage, full.context) - 2;
+    const warning = stringWidth(reference) <= room ? reference : truncate(`! ${id}`, columns);
+    const remaining = columns - stringWidth(warning);
+    if (remaining < 2 + leftWidth(full.usage, full.context)) {
+      line = footerLine(session, remaining - 2);
+    }
+    right = " ".repeat(remaining - leftWidth(line.usage, line.context)) + warning;
+  }
+  const errorColor = useColor(TONE_COLOR.error);
   const color = useColor(line.tone === undefined ? undefined : TONE_COLOR[line.tone]);
   return (
     <Text wrap="truncate-end">
@@ -74,6 +89,7 @@ export function Footer({ session, columns }: { session: TuiSession; columns: num
       <Text color={color} dimColor={line.tone === undefined}>
         {line.context}
       </Text>
+      <Text color={errorColor}>{right}</Text>
     </Text>
   );
 }

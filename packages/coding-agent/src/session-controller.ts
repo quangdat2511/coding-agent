@@ -67,6 +67,7 @@ import {
   type PromptTemplate,
   parseTemplateArgs,
 } from "./prompt-templates.ts";
+import { findModel, type ProviderDirectoryReader } from "./provider-directory.ts";
 import type { LoginCommand, LoginDialog, ProviderLogins } from "./provider-logins.ts";
 import {
   type DiagnosticStore,
@@ -151,6 +152,7 @@ export interface ControllerState {
     readonly model?: RunModelSelection["model"];
     readonly virtual?: true;
     readonly lastRun?: RunModelSelection;
+    readonly authFailing?: boolean;
     readonly modelSelectionRevision?: number;
     readonly thinkingLevel?: ThinkingLevel | null;
     readonly thinkingLevels?: readonly ThinkingLevel[];
@@ -723,6 +725,9 @@ export type SessionControllerOptions = SessionSelection & {
   // notices of the problems it found. A file that cannot be read keeps its last loaded values, so
   // the reload goes on. Left out, the reload reads no Settings File.
   readonly reloadSettings?: () => Promise<readonly string[]>;
+  readonly providerDirectory?: ProviderDirectoryReader;
+  // Rebinds the Credentials File and returns any notice about individual entries.
+  readonly reloadCredentials?: () => Promise<string | undefined>;
   // Runs `/login` and `/logout`. Left out, both are refused with `failed`.
   readonly logins?: ProviderLogins;
   readonly models?: {
@@ -1103,6 +1108,9 @@ export function createSessionController(options: SessionControllerOptions): Sess
     contextWindow: options.contextWindow,
     context: undefined as SessionContextTokens | undefined,
   };
+  let authFailing = false;
+  let unavailable = false;
+  let observedModel: ModelId | undefined;
   const queue = createPromptQueue(options.newItemId);
   const takenSteers = new Map<string, StoredExtensionMessage>();
   const remember = (item: QueuedItem): QueuedItem => {
@@ -1336,6 +1344,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
         ...(lastRun === undefined || active !== undefined
           ? {}
           : { lastRun: shownSelection(lastRun) }),
+        ...(authFailing ? { authFailing: true } : {}),
         modelSelectionRevision,
         thinkingLevel: session.thinkingLevel ?? null,
         ...(thinkingLevels === undefined ? {} : { thinkingLevels }),
@@ -1563,6 +1572,59 @@ export function createSessionController(options: SessionControllerOptions): Sess
       notify(notice.message, "warning");
     }
   }
+
+  // Ignore temporary removals while Extensions unregister and register again on /reload.
+  function projectDirectory(snapshot = options.providerDirectory?.snapshot()): void {
+    if (snapshot === undefined) return;
+    const { model } = session;
+    const provider = snapshot.providers.find((entry) => entry.id === model?.provider);
+    const failing =
+      provider !== undefined &&
+      (!provider.configuration.usable || provider.credentialStatus.state === "failing");
+    const missing =
+      model !== undefined &&
+      !failing &&
+      (provider?.credentialStatus.state === "missing" ||
+        findModel(snapshot, model.provider, model.id)?.kind !==
+          (session.virtual ? "virtual" : "physical"));
+    const sameProvider = observedModel?.provider === model?.provider;
+    const warnFailure = failing && (!authFailing || !sameProvider);
+    const warnMissing = missing && !unavailable && sameProvider && observedModel?.id === model?.id;
+    observedModel = model;
+    authFailing = failing;
+    unavailable = missing;
+    if (model === undefined) return;
+    if (warnFailure) {
+      const status = provider?.credentialStatus;
+      const command =
+        status?.state === "failing" && status.failure.kind === "login_invalid"
+          ? "/logout"
+          : "/login";
+      const reason = provider?.configuration.usable
+        ? `Authentication failed for ${model.provider}.`
+        : `Fix the configuration for ${model.provider} in models.json first.`;
+      notify(`${reason} Run ${command} ${model.provider}.`, "error");
+    } else if (warnMissing) {
+      notify(
+        `Model ${model.provider}/${model.id} is no longer available. Choose another with /model.`,
+        "warning",
+      );
+    }
+  }
+
+  function notifyLoginProblems(): void {
+    // A single file error can mark every fallback credential as login_ignored.
+    for (const problem of options.providerDirectory?.snapshot().problems ?? []) {
+      if (problem.source === "login_file") notify(problem.message, "warning");
+    }
+  }
+
+  notifyLoginProblems();
+  const unsubscribeDirectory = options.providerDirectory?.subscribe((snapshot) => {
+    if (stopping || reloading) return;
+    projectDirectory(snapshot);
+    publishState();
+  });
 
   // A change of what Extensions show, or of the dialogs they wait on, is a new state.
   options.extensionUi?.subscribe(publishState);
@@ -2502,6 +2564,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
       return { ok: false, reason: { code: "follow_ups_waiting", count } };
     }
     stopping = true;
+    unsubscribeDirectory?.();
     routing?.abort();
     // A normal Quit ends the Session without `stop()`; warming must not outlive the lock.
     cacheWarmer.dispose();
@@ -2727,6 +2790,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     modelSelectionRevision += 1;
     if (onDisk) trySave((file) => saveSelection(file, now()));
     measureContext();
+    projectDirectory();
     publishState();
     notifySelectionChange(adjustment);
     return ok;
@@ -2843,6 +2907,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
       }) ?? [];
     for (const text of unloadedNotices) log.push(redactSessionLogEntry(noticeEntry(text), redact));
     nameSession = opened.nameSession;
+    observedModel = undefined;
+    projectDirectory();
     publish({ type: "opened", log: [...log], state: state() });
     next.commit();
   }
@@ -2989,6 +3055,12 @@ export function createSessionController(options: SessionControllerOptions): Sess
         for (const text of settingsNotices) notify(text, "warning");
       }
       if (stopping) return refused("stopping");
+      if (options.reloadCredentials !== undefined) {
+        const credentialsNotice = await options.reloadCredentials();
+        if (stopping) return refused("stopping");
+        notifyLoginProblems();
+        if (credentialsNotice !== undefined) notify(credentialsNotice, "warning");
+      }
       const revisionAtReload = toolRegistryRevision;
       const result = await reload(session.id);
       if (stopping) return refused("stopping");
@@ -3129,7 +3201,10 @@ export function createSessionController(options: SessionControllerOptions): Sess
       // A failed reload can still replace providers. Publish the new revision with the resulting
       // choices once the reload has settled so a client can reopen the mode and retry.
       modelSelectionRevision += 1;
-      if (!stopping) publishState();
+      if (!stopping) {
+        projectDirectory();
+        publishState();
+      }
     }
   }
 
@@ -3677,6 +3752,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     },
     stop(reason) {
       stopping = true;
+      unsubscribeDirectory?.();
       // A `trust.decide` that waits for a switch or a reload is refused with `stopping` at once.
       underWayEnded();
       cacheWarmer.dispose();

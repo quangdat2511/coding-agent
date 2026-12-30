@@ -567,6 +567,37 @@ it("shows one Credentials File notice and keeps the Environment Credential usabl
   await finish(run);
 });
 
+it("rechecks credentials on /reload, repeats file problems and only announces auth transitions once", async () => {
+  const path = join(agentHome, "credentials.json");
+  const run = start();
+  await waitFor(() => run.tui.mounted(), "the TUI");
+  const selected = run.tui.latest().session.model;
+  const reload = async () => {
+    expect(await submit(run.tui, "/reload")).toMatchObject({ ok: true });
+    expect(run.tui.latest().session.model).toEqual(selected);
+  };
+  const matching = (part: string) =>
+    notices(run.tui.latest()).filter((text) => text.includes(part));
+  await writeFile(path, "{broken", { mode: 0o600 });
+  await reload();
+  await reload();
+  expect(matching("Ignored credentials.json")).toHaveLength(2);
+  expect(run.tui.latest().session).not.toHaveProperty("authFailing");
+  await writeFile(
+    path,
+    JSON.stringify({ version: 1, logins: { google: { kind: "api_key", key: "" } } }),
+  );
+  await reload();
+  expect(run.tui.latest().session.authFailing).toBe(true);
+  await reload();
+  expect(matching("/logout google")).toHaveLength(1);
+  await rm(path);
+  await reload();
+  expect(run.tui.latest().session).not.toHaveProperty("authFailing");
+  expect(matching("Ignored credentials.json")).toHaveLength(2);
+  await finish(run);
+});
+
 describe("the Settings File", () => {
   const settingsPath = () => join(agentHome, "settings.json");
 
@@ -3973,9 +4004,13 @@ describe("switching Sessions with Ctrl+N and Ctrl+R", () => {
             startup.owner.reader.snapshot().providers.find(({ id }) => id === "google")
               ?.credentialStatus.state,
           ).toBe("failing");
+          expect(run.tui.latest().session.authFailing).toBe(true);
           const calls = sent.length;
           expect(await run.tui.act("model.select", shown(flash))).toEqual({ ok: true });
           expect(sent).toHaveLength(calls);
+          expect(
+            notices(run.tui.latest()).filter((text) => text.includes("/login google")),
+          ).toHaveLength(1);
           expect(await selections(SESSION_ID)).toContainEqual(
             expect.objectContaining({ model: shown(flash) }),
           );

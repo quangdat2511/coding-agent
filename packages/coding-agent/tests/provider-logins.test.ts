@@ -331,6 +331,7 @@ describe("/login", () => {
       run.logins.resolve((await run.dialog()).loginId, "code");
       await run.logins.idle();
       expect(xai()?.credentialStatus).toEqual({ state: "ready", source: "environment" });
+      expect(run.startup.owner.reader.snapshot().problems).toEqual([]);
     });
   });
 });
