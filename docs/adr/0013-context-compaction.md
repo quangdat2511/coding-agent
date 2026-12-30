@@ -146,9 +146,9 @@ formula above, a 1,000,000-token window gives 983,616, so compaction almost neve
 - Percent part = floor(Context Window × `thresholdPercent` / 100).
 - Compaction Threshold = min(percent part, Context Window − Output Reserve). The Output Reserve is
   the same as above.
-- The threshold is never below min(percent part, floor(Context Window / 2)). The floor still stops
-  a small window from compacting before every Model Turn, and it never lifts the threshold above
-  the percentage.
+- The threshold is never below floor(Context Window / 2). The floor still stops a small window
+  from compacting before every Model Turn. It never lifts the threshold above the percent part,
+  because `thresholdPercent` is at least 50.
 - `thresholdPercent: 100` gives the threshold of the formula above.
 - Examples using the output cap actually sent:
 

@@ -818,7 +818,7 @@ The `compaction` key holds the five settings of
   `thresholdPercent` is a whole number from 50 to 100. No rule compares two of them.
 - `thresholdPercent` sets the Compaction Threshold. The threshold is `thresholdPercent` percent of
   the Context Window, rounded down, but at most the Context Window minus the Output Reserve. It is
-  never below the smaller of that percentage and half the Context Window. For a 1,000,000-token
+  never below half the Context Window. For a 1,000,000-token
   window, the default of 75 gives 750,000. A value of 100 gives the Context Window minus the Output
   Reserve, the threshold before this setting existed.
 - `contextWindow` is the Context Window of a model that declares none. No bundled model declares a

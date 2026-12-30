@@ -19,9 +19,9 @@ export interface ThresholdSettings {
  * Context Window, but at most the Context Window minus the Output Reserve. The Output Reserve is
  * the larger of the `outputReserve` setting and the output cap. Some models refuse a request whose
  * input plus `max_tokens` exceeds the window, so the cap also counts. The threshold is never below
- * the smaller of the percent part and half the Context Window, so a small window does not compact
- * before every Model Turn, and the floor never lifts the threshold above the percentage. It is
- * undefined when no Context Window is known.
+ * half the Context Window, so a small window does not compact before every Model Turn. The floor
+ * never lifts the threshold above the percent part, because `thresholdPercent` is at least 50. It
+ * is undefined when no Context Window is known.
  */
 export function compactionThreshold({
   contextWindow,
@@ -33,7 +33,8 @@ export function compactionThreshold({
   const outputReserve = Math.max(outputReserveSetting, outputCap ?? 0);
   // Context Tokens are whole numbers, so rounding down changes no comparison.
   const percentPart = Math.floor((contextWindow * thresholdPercent) / 100);
-  const floor = Math.min(percentPart, Math.floor(contextWindow / 2));
+  // `thresholdPercent` is at least 50, so the percent part is never below this floor.
+  const floor = Math.floor(contextWindow / 2);
   return Math.max(Math.min(percentPart, contextWindow - outputReserve), floor);
 }
 
