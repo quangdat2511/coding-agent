@@ -232,6 +232,18 @@ On 2026-12-30, [Wayfinder: Stage 6 Group 1, RPC mode, SDK and ACP](https://datn-
 - **Flags of the ACP agent** (§2): `coding-agent acp` refuses `--trust-project`, because one process
   opens many repositories. `--no-trust-project` stays. See ADR 0028 §1.
 
+On 2026-12-30, [Wayfinder: Stage 6 Group 2, Package manager](https://datn-fit-hcmus.atlassian.net/browse/CDA-566) ([ADR 0030](./0030-package-manager.md)) amended this record:
+
+- **Dedicated `Gated Resource`: `"packages"` (`Repository Packages`)** (§1, §2, §5, §7.2): loading
+  repository `Package`s, applying repository `autoload: false` delta filters, and running mutating
+  `--repository` package CLI commands require `projectTrust.isTrusted("packages")`, satisfied only
+  by full `Project Trust` (never `--trust-repo-settings` or `--trust-repo-extensions` alone, with
+  no `--trust-repo-packages` flag). `detect(repoRoot)` inspects both
+  `<repoRoot>/.coding-agent/settings.json` (containment-checked, read-only) and
+  `<repoRoot>/.coding-agent/packages/` and reports redacted canonical identities capped at 3 plus
+  `"+N more"`. Cancelling or failing post-trust auto-install never reverts the saved `Project
+  Trust` decision. See ADR 0030 §§3.2, 3.3, 5.2.
+
 ## Considered options
 
 - **Gate everything in the repository, like Pi**: it would reverse Group 2's ADR 0014 and ADR 0015

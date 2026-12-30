@@ -403,6 +403,34 @@ A named command an Extension registers with a default key; the key table binds t
 built-in binding wins on a conflict.
 _Avoid_: Hotkey, keybinding
 
+### Packages
+
+<!-- Amendment (CDA-614) -->
+
+**Package**:
+An installable distribution unit (from `npm`, `git`, or a local path) that bundles one or more
+User Extensions, Skills, and/or Prompt Templates for Coding Agent to discover and load.
+_Avoid_: Plugin, bundle, addon, extension pack, module
+
+**Package Source**:
+The string identifying where a Package comes from (`npm:<spec>`, `git:<spec>`, an explicit git
+protocol URL, or a local path), determining how it is fetched, its canonical identity, and whether
+its version or ref is pinned or unpinned.
+_Avoid_: Package spec, source string, dependency, package URL
+
+**Package Manifest**:
+The `"codingAgent"` object inside `package.json` at a Package's root that explicitly declares its
+resources (`extensions`, `skills`, `prompts`) and optional metadata; when no resource key is
+declared, Coding Agent falls back to convention directories.
+_Avoid_: `package.json`, `pi` manifest, plugin manifest, package config
+
+**Package Scope**:
+The ownership scope where a Package is configured and installed: `global` (in the Global Settings
+File and stored under `<CODING_AGENT_HOME>`), `repository` (in the Repository Settings File and
+stored under `<repoRoot>/.coding-agent/`, gated by Project Trust), or `temporary` (loaded for one
+process via CLI flag without writing to a Settings File).
+_Avoid_: User scope, project scope, local scope, tier
+
 ### MCP
 
 <!-- Amendment (CDA-506) -->

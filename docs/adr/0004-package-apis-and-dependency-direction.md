@@ -1847,6 +1847,18 @@ On 2026-12-30, [Wayfinder: Stage 6 Group 1, RPC mode, SDK and ACP](https://datn-
   `reasoning_content` or `reasoning`, and goes back under that name. A block without a name goes
   back as `reasoning_content`. `reasoning_details` still wins. See ADR 0029 §7.
 
+On 2026-12-30, [Wayfinder: Stage 6 Group 2, Package manager](https://datn-fit-hcmus.atlassian.net/browse/CDA-566) ([ADR 0030](./0030-package-manager.md)) amended this record:
+
+- **Five-package graph preserved** (§1, §6): all Package Manager code lives inside
+  `@coding-agent/coding-agent` with no sixth workspace package.
+- **`ChildProcessLauncher` `overrideEnv` seam** (§4): `@coding-agent/tools` adds a narrow
+  `overrideEnv` option on `ChildProcessLauncher` so managed `bun` and `git` subprocesses can force
+  `BUN_BE_BUN=1` and `GIT_TERMINAL_PROMPT=0` even when already set in the parent environment.
+- **Package CLI surface** (§6): adds `coding-agent packages <install|remove|update|list>` and
+  repeatable `--package <source>` on interactive, One-shot, and RPC entry points; headless
+  `coding-agent run` rejects `--package` (exit `2`) and performs zero package I/O. See
+  ADR 0030 §§2.2, 2.4, 3.4.
+
 ## Consequences
 
 - `ai` tests against recorded provider fixtures with no other package present. Agent Core tests use

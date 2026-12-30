@@ -670,6 +670,22 @@ On 2026-12-30, [Wayfinder: Stage 6 Group 1, RPC mode, SDK and ACP](https://datn-
 - **`entryMode`** (§4.2): gains `"rpc"`, `"acp"` and `"one-shot"`. `"headless"` keeps meaning
   `coding-agent run`. See ADR 0025 §7.4.
 
+On 2026-12-30, [Wayfinder: Stage 6 Group 2, Package manager](https://datn-fit-hcmus.atlassian.net/browse/CDA-566) ([ADR 0030](./0030-package-manager.md)) amended this record:
+
+- **`subsystem: "package"` and tiered redaction** (§4.1, §5, §8.5): `DiagnosticSubsystem` adds
+  `"package"` while keeping the 7 `ResourceCollisionType`s. Stage 3 redaction extends to URL
+  userinfo, `Basic `, `_authToken=`, and npm/Git token prefixes without reading `~/.npmrc` or
+  `~/.bunfig.toml`. Local artifacts keep scrubbed `Canonical Identity` and at most one redacted
+  `bun`/`git` `stderr` line (`<= 256` chars); `Bug Report` redacts custom/private git hosts to
+  `git:<redacted-host>/<hash8>` and omits `stderr` completely.
+- **`Debug Log`, `Bug Report`, and `Crash Log` package coverage** (§4.2, §8.3, §8.4, §8.5): `Debug
+  Log` adds an additive `packages` section (`schemaVersion: 1`, zero extra disk/process I/O);
+  Effective Settings reports `packages` count only; TUI `/bug-report` includes aggregate counts,
+  `lastResolve`, and capped-50 redacted inventory while standalone `coding-agent bug-report` emits
+  read-only Settings-only aggregate counts preserving §9 static guards; `Crash Log` allows
+  `subcommand: "packages"`, `packageAction`, `flags.offline`, `flags.temporaryPackageCount`, and
+  `CODING_AGENT_OFFLINE`. See ADR 0030 §7.
+
 ## Considered Options
 
 - **Unredacted `/debug` dumping rendered TUI rows and messages (Pi's approach)**: leaks prompts,

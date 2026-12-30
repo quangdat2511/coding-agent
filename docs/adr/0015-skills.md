@@ -933,6 +933,15 @@ On 2026-12-27, [Wayfinder: Stage 6 Group 3, Crash logs, diagnostics and Telemetr
   `ResourceCollision` / `DiagnosticStore` without changing internal strongly-typed Skill diagnostic
   codes or precedence rules.
 
+On 2026-12-30, [Wayfinder: Stage 6 Group 2, Package manager](https://datn-fit-hcmus.atlassian.net/browse/CDA-566) ([ADR 0030](./0030-package-manager.md)) amended this record:
+
+- **Package-sourced Skills** (§1, §2, §6): `SkillSource` adds `"package"` (with optional
+  `packageScope`/`packageId`), passed into `discoverSkills(...)` as `packageSkills` from
+  `PackageManager.resolve()` in `scanMode: "native"` with strict `Skill Root` containment inside
+  `canonicalPackageRoot` (and `canonicalRepoRoot` for `repository` scope). First-wins Skill
+  precedence places `temporary` packages after CLI `--skill` and `repository`/`global` packages
+  after `repo-local` and before Extension `resources_discover`. See ADR 0030 §§4.1, 4.2.
+
 ## Evidence behind this record
 
 - **Observed in primary sources** (captured in `docs/research/skills-pi-reference.md` on throwaway
