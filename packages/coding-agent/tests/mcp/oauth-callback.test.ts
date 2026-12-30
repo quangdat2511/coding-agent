@@ -282,6 +282,60 @@ describe("runMcpOAuthLogin flows", () => {
     expect(result.status).toBe("authenticated");
   });
 
+  test("waits for the loopback callback alone when no text field can be shown", async () => {
+    const home = await makeTempHome();
+    let callbackFetch: Promise<Response> | undefined;
+
+    const result = await runMcpOAuthLogin({
+      home,
+      serverName: "github",
+      serverUrl: "https://mcp.example.com/v1",
+      oauth: { clientId: "pre-reg-client" },
+      discovery: mockDiscovery,
+      fetchImpl: createMockTokenFetch("browser-only-token"),
+      env: {},
+      platform: "linux",
+      onAuthorizationUrl: (authUrl) => {
+        const parsed = new URL(authUrl);
+        const redirectUri = parsed.searchParams.get("redirect_uri") ?? "";
+        const state = parsed.searchParams.get("state") ?? "";
+        // The browser returns a moment later, after nothing else could end the sign-in.
+        callbackFetch = Bun.sleep(100).then(() =>
+          fetch(`${redirectUri}?code=browser-code&state=${encodeURIComponent(state)}`),
+        );
+      },
+    });
+
+    expect((await callbackFetch)?.status).toBe(200);
+    expect(result.status).toBe("authenticated");
+  });
+
+  test("fails at once with oauth.callbackUrl and no callbackPort when no text field can be shown", async () => {
+    const home = await makeTempHome();
+    let shownUrl = false;
+
+    const result = await runMcpOAuthLogin({
+      home,
+      serverName: "remote",
+      serverUrl: "https://mcp.example.com/v1",
+      oauth: { clientId: "pre-reg-client", callbackUrl: "https://oauth.my-proxy.example/callback" },
+      discovery: mockDiscovery,
+      fetchImpl: createMockTokenFetch(),
+      env: {},
+      platform: "linux",
+      onAuthorizationUrl: () => {
+        shownUrl = true;
+      },
+    });
+
+    expect(result).toEqual({
+      status: "error",
+      message:
+        "oauth.callbackUrl without oauth.callbackPort needs the redirect URL pasted, and no text field can be shown here",
+    });
+    expect(shownUrl).toBe(false);
+  });
+
   test("enforces login timeout and closes loopback server cleanly", async () => {
     const home = await makeTempHome();
     let capturedRedirectUri = "";
