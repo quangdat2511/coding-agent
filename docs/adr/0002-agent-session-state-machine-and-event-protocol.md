@@ -821,8 +821,9 @@ Agent holds every pruning rule.
 - **Compaction in an Agent Run** (§1, §3, the CDA-290 amendment): the port can return a `pruned`
   outcome. It names Tool Results that the model already answered and gives each one shorter
   content. Agent Core checks the outcome with `applyPruning` and replaces only that content. It
-  also removes the Reasoning Blocks of every Assistant Message after the earliest Pruned Tool
-  Result, because their prefix changed.
+  also empties the Claude Reasoning Blocks of every Assistant Message after the earliest Pruned
+  Tool Result with `withoutBoundReasoning`, because their prefix changed. Reasoning Blocks of other
+  models stay.
 - **Acceptance** (§3): Agent Core accepts a `pruned` outcome only with the six rules of ADR 0013
   §18.6. Any other `pruned` result counts as a failed compaction, as for `compacted`.
 - **Run Events** (§6): `compaction_completed` gains one variant. The union keeps 22 types, and
@@ -834,7 +835,7 @@ Agent holds every pruning rule.
     | {
         compactionId: string;
         outcome: "pruned";
-        prunedToolResults: { index: number; toolCallId: string; content: string }[];
+        prunedToolResults: { index: number; providerToolCallId: string; content: string }[];
         details?: Readonly<Record<string, JsonValue>>;
       };
   ```
@@ -844,10 +845,11 @@ Agent holds every pruning rule.
   not change. A cancel or a breach of `maxDurationMs` during a prune records `cancelled`, as today.
 - **Invariants** (§3, §8, the CDA-290 amendment): I1 becomes "a run changes its Transcript in
   three ways only: it appends, a summary compaction replaces the messages before the Cut Point with
-  one Compaction Summary, and a prune replaces the content of answered Tool Results and removes the
-  Reasoning Blocks after the earliest of them". The carried Transcript stays an unchanged prefix
-  until the run's first compaction of either form. I3 applies to every pruned Transcript. A prune
-  never changes the number of messages, the `toolCallId` or the `isError` of a block.
+  one Compaction Summary, and a prune replaces the content of answered Tool Results and empties the
+  Claude Reasoning Blocks after the earliest of them". The carried Transcript stays an unchanged
+  prefix until the run's first compaction of either form. I3 applies to every pruned Transcript. A
+  prune never changes the number of messages, the number of blocks in a message, the `toolCallId`
+  or the `isError` of a block.
 - **Derivation** (§7, the CDA-290 amendment): on a `compaction_completed` with outcome `pruned`, the
   fold `transcriptFromRunEvents` applies `applyPruning`. The fold of an Agent Run that holds a prune
   still gives exactly its `snapshot().transcript`.

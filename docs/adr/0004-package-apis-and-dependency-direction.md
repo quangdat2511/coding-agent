@@ -1794,7 +1794,7 @@ On 2026-12-29, [CDA-560](https://datn-fit-hcmus.atlassian.net/browse/CDA-560), r
 
   export interface PrunedToolResult {
     index: number; // the message in request.transcript that holds the tool_result block
-    toolCallId: string; // the block's toolCallId
+    providerToolCallId: string; // the block's toolCallId, which the provider assigned
     content: string; // the new content, which the port makes shorter than the old
   }
   ```
@@ -1804,8 +1804,8 @@ On 2026-12-29, [CDA-560](https://datn-fit-hcmus.atlassian.net/browse/CDA-560), r
 - **`applyPruning`** (§3): Agent Core exports a second pure function,
   `applyPruning(transcript, keepFrom, outcome)`, which returns `AppliedCompaction`. It applies the
   six rules of ADR 0013 §18.6 and the `details` rule. It replaces the content of each named block
-  and removes the Reasoning Blocks of every Assistant Message after the smallest `index`. The same
-  three callers as `applyCompaction` use it. One `applyCompaction` with a union argument was
+  and applies `withoutBoundReasoning` to every Assistant Message after the smallest `index`. The
+  same three callers as `applyCompaction` use it. One `applyCompaction` with a union argument was
   rejected, because the two outcomes share no rule.
 - **`transcriptFromRunEvents`** (§3): the fold applies a `compaction_completed` with outcome
   `pruned` through `applyPruning`.
