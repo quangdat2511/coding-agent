@@ -2,7 +2,7 @@ import type { Message, UserMessage } from "@coding-agent/ai";
 import { estimateMessage, estimateMessages } from "./context-tokens.ts";
 import { findCutPoint, keptMessagesBudgetFor } from "./cut-point.ts";
 import { collectFileLists, type FileLists } from "./file-lists.ts";
-import { serializeConversation, textOf } from "./serialize.ts";
+import { cutMiddle, serializeConversation, textOf } from "./serialize.ts";
 
 // A `<` that opens or closes one of the tags that Coding Agent wraps around text it did not write
 // (ADR 0013 §10). It becomes `&lt;`, as WRAPPER_TAG in system-prompt.ts escapes the Project
@@ -241,8 +241,9 @@ export interface CompactionPlan extends FileLists {
   readonly conversation: string;
   // For `<previous_summary>`, when message 0 is a Compaction Summary.
   readonly previousNotes: string | undefined;
-  // For the summary request's `<current_task>`: the current Coding Task's prompt, whole, also when
-  // it is among the Kept Messages.
+  // For the summary request's `<current_task>`: the current Coding Task's prompt, whole when it is
+  // replaced. When it is among the Kept Messages, its first 1,500 and last 500 characters, so that
+  // the request still fits the Context Window. The Kept Messages keep it whole.
   readonly requestTask: string | undefined;
   // For the Compaction Summary's `<current_task>`: the same prompt, only when it lies before the
   // Cut Point.
@@ -314,6 +315,15 @@ export function planCompaction({
   const { kept, leftOut } = fitPersonMessages(gathered, userMessagesBudgetFor(contextWindow));
   const at = kept.findIndex(({ current }) => current);
   const currentTaskAt = at === -1 ? undefined : at;
+  // A prompt among the Kept Messages is not in `<conversation>`, so a whole copy here would add
+  // its whole size to a request that already holds the replaced messages.
+  const amongKept = currentTask?.index !== undefined && currentTask.index >= cutPoint;
+  const requestTask =
+    currentTask === undefined
+      ? undefined
+      : amongKept
+        ? cutMiddle(currentTask.prompt)
+        : currentTask.prompt;
   return {
     ok: true,
     plan: {
@@ -321,7 +331,7 @@ export function planCompaction({
       keptMessages: transcript.slice(cutPoint),
       conversation: serializeConversation(serialized),
       previousNotes: previous?.notes,
-      requestTask: currentTask?.prompt,
+      requestTask,
       copiedTask: currentTaskAt === undefined ? undefined : currentTask?.prompt,
       userMessages: kept.map(({ text }) => text),
       currentTaskAt,
@@ -404,26 +414,40 @@ export interface FinishedCompaction {
 const utf8 = new TextEncoder();
 const bytesOf = (value: unknown): number => utf8.encode(JSON.stringify(value)).byteLength;
 
+// The `details` without the current Coding Task's prompt, when the prompt alone, with the notes
+// and the paths, is above the limit. It is not counted as left out: a later compaction of the same
+// Agent Run takes it from the run again (gatherPersonMessages).
+function withoutPromptAboveLimit(details: CompactionDetails): CompactionDetails {
+  const messages = details.userMessages ?? [];
+  const at = details.currentTaskAt;
+  if (at === undefined) return details;
+  const alone = { ...details, userMessages: messages.slice(at, at + 1), currentTaskAt: 0 };
+  if (bytesOf(alone) <= MAX_COMPACTION_DETAILS_BYTES) return details;
+  const { currentTaskAt: _, ...others } = details;
+  return { ...others, userMessages: messages.filter((_, index) => index !== at) };
+}
+
 /**
- * The `details` within MAX_COMPACTION_DETAILS_BYTES, so that Agent Core keeps them: the oldest
- * Person Messages leave `details` first, and the current Coding Task's prompt last. They stay in
- * this Compaction Summary, and the next compaction counts them as left out. Notes or paths above
- * the limit on their own still make Agent Core drop the whole `details`.
+ * The `details` within MAX_COMPACTION_DETAILS_BYTES, so that Agent Core keeps them. A current
+ * Coding Task's prompt that cannot fit on its own leaves first, uncounted. Then the oldest other
+ * Person Messages leave, counted, and the prompt stays. They stay in this Compaction Summary, and
+ * the next compaction counts them as left out. Notes or paths above the limit on their own still
+ * make Agent Core drop the whole `details`.
  */
 export function detailsWithinLimit(details: CompactionDetails): CompactionDetails {
-  let fitted = details;
+  if (bytesOf(details) <= MAX_COMPACTION_DETAILS_BYTES) return details;
+  let fitted = withoutPromptAboveLimit(details);
   while (bytesOf(fitted) > MAX_COMPACTION_DETAILS_BYTES) {
     const messages = fitted.userMessages ?? [];
-    if (messages.length === 0) return fitted;
     const at = fitted.currentTaskAt;
-    // The oldest message that is not the prompt, or the prompt when it is the only one left.
-    const drop = at === 0 && messages.length > 1 ? 1 : 0;
-    const rest = messages.filter((_, index) => index !== drop);
+    // The oldest message that is not the prompt. The prompt fits on its own, so it never leaves.
+    const drop = at === 0 ? 1 : 0;
+    if (drop >= messages.length) return fitted;
+    const nextAt = at === undefined ? undefined : at - (drop < at ? 1 : 0);
     const { currentTaskAt: _, ...others } = fitted;
-    const nextAt = at === undefined || at === drop ? undefined : at - (drop < at ? 1 : 0);
     fitted = {
       ...others,
-      userMessages: rest,
+      userMessages: messages.filter((_, index) => index !== drop),
       ...(nextAt === undefined ? {} : { currentTaskAt: nextAt }),
       userMessagesLeftOut: (fitted.userMessagesLeftOut ?? 0) + 1,
     };

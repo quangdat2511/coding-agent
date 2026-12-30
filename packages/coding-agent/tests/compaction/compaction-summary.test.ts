@@ -16,7 +16,7 @@ import {
   wordCompactionSummary,
 } from "../../src/compaction/compaction-summary.ts";
 import { estimateMessages } from "../../src/compaction/context-tokens.ts";
-import { serializeConversation } from "../../src/compaction/serialize.ts";
+import { cutMiddle, serializeConversation } from "../../src/compaction/serialize.ts";
 import { assistant, calls, results, sized, user } from "../support/compaction-messages.ts";
 
 const root = resolve("/repo");
@@ -242,6 +242,22 @@ describe("planCompaction", () => {
     expect(plan.requestTask).toBe(sized(200));
   });
 
+  it("sends only the ends of a long kept prompt, which the Kept Messages hold whole", () => {
+    const long = sized(20_000);
+    const transcript: Message[] = [
+      user("old task"),
+      assistant(sized(10)),
+      user(long), // the current Coding Task, kept
+      assistant("done"),
+    ];
+    const plan = planned({ transcript, currentTask: { prompt: long, index: 2 } });
+    expect(plan.cutPoint).toBe(2);
+    expect(plan.keptMessages[0]).toEqual(user(long));
+    expect(plan.copiedTask).toBeUndefined();
+    expect(plan.requestTask).toBe(cutMiddle(long));
+    expect(plan.requestTask?.length).toBeLessThan(2_100);
+  });
+
   it("copies a current prompt of 20,000 estimated tokens whole, outside the budget", () => {
     const long = sized(20_000);
     const transcript: Message[] = [user(long), assistant(sized(10)), user(sized(200))];
@@ -429,6 +445,63 @@ describe("the Person Messages of a compaction", () => {
     expect(summary.content).toContain("<current_task>\nCurrent task\n</current_task>");
   });
 
+  it("keeps the other messages over two compactions of a run whose prompt is above 40 KiB", () => {
+    const long = sized(20_000);
+    const first: Message[] = [
+      user("Old prompt"),
+      assistant("old done"),
+      user(long),
+      assistant("working"),
+      user("A Steer"),
+      assistant(sized(10)),
+      user(sized(200)),
+      assistant("ok"),
+    ];
+    const plan = planned({
+      transcript: first,
+      currentTask: { prompt: long, index: 2 },
+      personMessages: [0, 4],
+    });
+    expect(plan.cutPoint).toBe(6);
+    const once = finishCompaction({
+      plan,
+      notes: "Notes",
+      contextTokensBefore: 1,
+      systemPromptAndToolsTokens: 0,
+    });
+    expect(once.details.userMessages).toEqual(["Old prompt", "A Steer"]);
+    expect(once.details.currentTaskAt).toBeUndefined();
+    expect(once.details.userMessagesLeftOut).toBe(0);
+
+    const second: Message[] = [
+      once.summary,
+      user("Second Steer"),
+      assistant(sized(10)),
+      user(sized(200)),
+      assistant("done"),
+    ];
+    const again = planned({
+      transcript: second,
+      previousCompaction: { details: once.details },
+      currentTask: { prompt: long, index: undefined },
+      personMessages: [1],
+    });
+    const twice = finishCompaction({
+      plan: again,
+      notes: "Notes",
+      contextTokensBefore: 1,
+      systemPromptAndToolsTokens: 0,
+    });
+    const text = twice.summary.content as string;
+    expect(text).toContain(
+      "<user_messages>\n<message>\nOld prompt\n</message>\n<message>\nA Steer\n</message>\n<message>\nSecond Steer\n</message>\n</user_messages>",
+    );
+    expect(text).toContain(`<current_task>\n${long}\n</current_task>`);
+    expect(text).not.toContain("left out");
+    expect(text.split(long)).toHaveLength(2);
+    expect(twice.details.userMessagesLeftOut).toBe(0);
+  });
+
   it("resumes from a details written before userMessages existed", () => {
     const details = {
       notes: "Old notes",
@@ -479,7 +552,7 @@ describe("detailsWithinLimit", () => {
     expect(JSON.stringify(fitted).length).toBeLessThanOrEqual(MAX_COMPACTION_DETAILS_BYTES);
   });
 
-  it("keeps the current prompt until it is the only message left", () => {
+  it("keeps a current prompt that fits on its own, and leaves the other messages first", () => {
     const fitted = detailsWithinLimit({
       ...base,
       userMessages: ["p".repeat(30_000), "s".repeat(20_000)],
@@ -488,16 +561,19 @@ describe("detailsWithinLimit", () => {
     });
     expect(fitted.userMessages).toEqual(["p".repeat(30_000)]);
     expect(fitted.currentTaskAt).toBe(0);
+    expect(fitted.userMessagesLeftOut).toBe(1);
+  });
 
-    const alone = detailsWithinLimit({
+  it("leaves out first, and does not count, a current prompt above the limit on its own", () => {
+    const fitted = detailsWithinLimit({
       ...base,
-      userMessages: ["p".repeat(50_000)],
-      currentTaskAt: 0,
-      userMessagesLeftOut: 0,
+      userMessages: ["Old prompt", "p".repeat(50_000), "Steer"],
+      currentTaskAt: 1,
+      userMessagesLeftOut: 2,
     });
-    expect(alone.userMessages).toEqual([]);
-    expect(alone.currentTaskAt).toBeUndefined();
-    expect(alone.userMessagesLeftOut).toBe(1);
+    expect(fitted.userMessages).toEqual(["Old prompt", "Steer"]);
+    expect(fitted.currentTaskAt).toBeUndefined();
+    expect(fitted.userMessagesLeftOut).toBe(2);
   });
 
   it("returns details within the limit unchanged", () => {

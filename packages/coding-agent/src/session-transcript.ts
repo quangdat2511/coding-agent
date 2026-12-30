@@ -58,8 +58,31 @@ function marksOf(events: readonly RunEvent[]): boolean[] {
       case "run_settled":
         if (event.data.outcomeNote !== undefined) marks.push(false);
         break;
-      default:
+      // A completed compaction never falls inside the slice, and the other ones append nothing.
+      case "compaction_completed":
+      case "tool_call_queued":
+      case "cancellation_requested":
+      case "runtime_limit_reached":
+      case "model_turn_started":
+      case "assistant_message_started":
+      case "assistant_content_delta":
+      case "model_turn_completed":
+      case "candidate_completion_detected":
+      case "approval_requested":
+      case "approval_resolved":
+      case "tool_execution_started":
+      case "tool_execution_progress":
+      case "verification_started":
+      case "verification_progress":
+      case "compaction_started":
         break;
+      default: {
+        // A new Run Event fails typecheck here until it is listed. At run time, foldSlice still
+        // falls back to the safe side when the marks do not match.
+        const unhandled: never = event;
+        void unhandled;
+        break;
+      }
     }
   }
   return marks;

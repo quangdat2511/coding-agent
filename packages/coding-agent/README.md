@@ -1485,7 +1485,8 @@ its log holds no `steer_taken`. The `run_settled` of a run that started and did 
 its Outcome Note as `outcomeNote`, and any `run_settled` carries `wordingFailure` when Coding Agent
 could not word a Closing Tool Result or the note. `compaction_started` and `compaction_completed`
 are written like the other events, and `compaction_completed` keeps its `details` whole: the notes,
-the file lists, and the Context Tokens before and after. Only a Tool Result's `details` is left out.
+the file lists, the Context Tokens before and after, and the Person Messages that the Compaction
+Summary copied (`userMessages`, `currentTaskAt` and `userMessagesLeftOut`). Only a Tool Result's `details` is left out.
 Logs written before these fields and events existed have the same `schemaVersion`, so a reader
 treats each of them as optional.
 

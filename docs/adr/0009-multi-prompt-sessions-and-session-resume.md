@@ -142,9 +142,10 @@ You write the notes that replace the earlier part of a conversation between a pe
 
 Its one user message holds the blocks below, in this order. A block that does not apply is left out.
 `<current_task>` goes in whenever a Coding Task is current. **Amendment (CDA-559).** The prompt
-goes in whole, whatever its size. This also holds for a prompt among the Kept Messages. A prompt
-that is a replaced message is then named in `<conversation>` and not sent there again (ADR 0013
-§9). The escaping of the Compaction Summary applies to every block.
+goes in whole, whatever its size, when it is a replaced message, and it is then named in
+`<conversation>` and not sent there again. A prompt among the Kept Messages goes in cut to its
+first 1,500 and last 500 characters, so that the request fits the Context Window. The Kept
+Messages hold it whole (ADR 0013 §9). The escaping of the Compaction Summary applies to every block.
 
 ```text
 <conversation>

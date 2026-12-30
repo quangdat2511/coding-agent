@@ -462,7 +462,11 @@ headless run, the summary uses the run's model.
   **Amendment (CDA-559).** When the current Coding Task's prompt is a replaced message, its entry
   is `[User]: (The prompt of the current Coding Task, given whole in <current_task>.)`. The request
   sends the prompt whole in `<current_task>` (§10), so a long prompt is not sent twice. A prompt of
-  blank text, which gets no `<current_task>`, keeps its own entry.
+  blank text, which gets no `<current_task>`, keeps its own entry. A prompt among the Kept
+  Messages is not in `<conversation>`, so `<current_task>` gets only its first 1,500 and last 500
+  characters, cut as a Tool Result is below. Its whole size would add to a request that already
+  holds the replaced messages, and could take it over the Context Window. The Kept Messages still
+  hold the prompt whole.
 - Each Tool Result and the arguments of each Tool Call keep at most 2,000 characters: their first
   1,500 and their last 500 characters, with `[... N characters cut ...]` between them, because
   bash and test output puts its verdict at the end. Pi keeps only the first 2,000 characters and
@@ -503,7 +507,8 @@ The current Coding Task:
 - **Amendment (CDA-559).** Coding Agent always copies the prompt whole, whatever its size. The
   limit of 8,000 estimated tokens is removed, because a compaction must never change the person's
   question. The prompt is outside the budget of `<user_messages>` below. The summary request also
-  sends it whole in its `<current_task>`.
+  sends it whole in its `<current_task>` when it is replaced, and its two ends when it is among
+  the Kept Messages (§9).
 - **Amendment (CDA-559).** Steers are copied word for word into `<user_messages>`, as below. The
   instructions no longer need to carry them.
 - A Manual Compaction between Coding Tasks has no current Coding Task, so it copies no
@@ -616,8 +621,10 @@ resume: the previous Person Messages then start empty, and the previous notes co
 - A typical `details` is about 20 KB: about 10 KB of notes at 1,500 words, and about 10 KB of paths.
 - **Amendment (CDA-559).** The Person Messages can be far above 40 KiB. So that Agent Core keeps
   the notes and the file lists, Coding Agent leaves the oldest Person Messages out of `details`
-  until it fits, and the current prompt last. The Compaction Summary still holds them all, and
-  the next compaction counts the ones that `details` left out. Within 40 KiB, about 20 KB remain
+  until it fits, and keeps the current prompt. A current prompt that does not fit on its own leaves
+  first and is not counted, since a later compaction of the same Agent Run takes it from the run
+  again. The Compaction Summary still holds them all, and the next compaction counts the other
+  ones that `details` left out. Within 40 KiB, about 20 KB remain
   for Person Messages, about 5,000 estimated tokens, so a repeated compaction keeps fewer than
   the budget allows. Raising the limit for compaction `details` would change ADR 0002 and Agent
   Core, so this ticket does not do it.
@@ -847,7 +854,8 @@ should keep the earlier questions too:
   run takes, never from message text. §10 lists the gaps and the safe side for each.
 - **The whole current prompt** (§10): the limit of 8,000 estimated tokens is removed. The prompt
   is outside the budget. In the summary request, `<conversation>` names a replaced prompt in its
-  place (§9), so the prompt is sent once.
+  place (§9), so the prompt is sent once. A prompt among the Kept Messages goes to the request cut
+  to its two ends (§9).
 - **A budget for the other Person Messages** (§10): a quarter of the Context Window, or 50,000
   estimated tokens without one. The oldest whole messages are left out first and counted.
 - **`details`** (§10): it gains `userMessages`, `currentTaskAt` and `userMessagesLeftOut`. A
