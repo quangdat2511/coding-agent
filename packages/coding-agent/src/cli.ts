@@ -6,7 +6,6 @@ import { isatty } from "node:tty";
 import { errnoOf } from "@coding-agent/tools";
 import { checkAncestorCredentials } from "./ancestor-credentials.ts";
 import { runAuthCheck } from "./auth-command.ts";
-import { runStandaloneBugReport } from "./bug-report.ts";
 import { BUILD_INFO, formatVersion } from "./build-info.ts";
 import { listenForCancellation } from "./cancellation.ts";
 import { createConfiguredChildLauncher } from "./child-launcher.ts";
@@ -162,6 +161,8 @@ async function main(
     return await runExport({ args: parsed.args, ...commandContext });
   }
   if (parsed.command === "bug-report") {
+    // Loaded lazily so headless `coding-agent run` never imports src/trust/ via bug-report.ts.
+    const { runStandaloneBugReport } = await import("./bug-report.ts");
     return await runStandaloneBugReport({
       args: parsed.args,
       cwd,

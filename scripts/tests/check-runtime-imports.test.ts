@@ -46,6 +46,7 @@ describe("RUNTIME_IMPORT_ENTRIES", () => {
       ["coding-agent export path", "packages/coding-agent/src/export-command.ts"],
       ["coding-agent openSession", "packages/coding-agent/src/open-session.ts"],
       ["coding-agent rpc path", "packages/coding-agent/src/rpc/command.ts"],
+      ["coding-agent bug-report path", "packages/coding-agent/src/bug-report.ts"],
     ]);
   });
 
