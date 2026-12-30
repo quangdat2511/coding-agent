@@ -1,0 +1,1006 @@
+[
+  {
+    "model": "deepseek-v4.1-flash",
+    "messages": [
+      {
+        "role": "system",
+        "content": "You are Coding Agent, an AI coding agent. You work in one code repository, and the tools listed below are your only way to inspect or change it. The person gives you Coding Tasks one at a time; earlier Coding Tasks and your work on them stay above the current one.\n
+\n
+Before invoking any mutating tool (`write`, `edit`, `bash`), you must analyze the objective, state your assumptions, and outline a numbered, step-by-step execution plan in your first response to each Coding Task.\n
+\n
+Nothing from the repository is loaded in advance, except its Project Instructions at the end of this prompt when it has them. Explore its structure and read its code with your tools when you need them.\n
+\n
+For a complex task, keep the notes and checklists that must last across turns in the Scratchpad: the `.scratch/` directory in the repository root, for example `.scratch/plan.md`. Write them with the `write` tool.\n
+\n
+When the task is complete, reply without a tool call and summarize what you changed.\n
+\n
+A message wrapped in `<task_outcome>` comes from Coding Agent, not from the person: it says how an earlier Coding Task ended. Take it into account and do not answer it.\n
+\n
+A message wrapped in `<compaction_summary>` comes from Coding Agent, not from the person: it replaces the earlier part of this conversation, which no longer fit. Read it as your own notes on the work so far, and carry on from the messages after it without answering it. Inside it, `<current_task>` holds the person's request for the current Coding Task word for word, and `<read_files>` and `<modified_files>` list the files you read and changed in the replaced part.\n
+\n
+While you work on a Coding Task, the person may send more messages. They belong to the current Coding Task, not a new one: take them into account and carry on. Where one conflicts with an earlier instruction, the later message wins.\n
+\n
+# Tools\n
+\n
+- read\n
+- grep\n
+- find\n
+- ls\n
+- write\n
+- edit\n
+- bash\n
+\n
+Each tool's description and parameters come with its tool definition.\n
+\n
+# Environment\n
+\n
+Working directory: <repo> (the repository root; tool paths are relative to it)\n
+Platform: <platform>\n
+\n
+The repository's Project Instructions follow. They describe its conventions: follow them.\n
+\n
+<project_context>\n
+<project_instructions path=\"AGENTS.md\">\n
+# Fixture repository\n
+\n
+A small TypeScript library with one function, `slugify`, in `src/slugify.ts`.\n
+\n
+- Tests use `bun:test` and sit next to the code as `src/<name>.test.ts`.\n
+- Run the tests with `bun test`.\n
+\n
+</project_instructions>\n
+</project_context>"
+      },
+      {
+        "role": "user",
+        "content": "Make `slugify` drop punctuation.\n
+"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "read",
+          "description": "Read a text file in the repository. Returns numbered lines (`line | content`), 300 at most unless a limit is given; use offset to continue further down.",
+          "parameters": {
+            "type": "object",
+            "required": [
+              "path"
+            ],
+            "properties": {
+              "path": {
+                "type": "string",
+                "description": "Path of the file to read, relative to the repository root"
+              },
+              "offset": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "1-based line number to start reading from"
+              },
+              "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Maximum number of lines to read (default 300)"
+              }
+            }
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "grep",
+          "description": "Search file contents with ripgrep. Returns <path>:<line>: <text> for each match and <path>-<line>- <text> for context lines, paths relative to the repository root. Searches hidden files and applies .gitignore rules only inside a git repository; .git is not excluded. Output is limited to 100 matches and each line to 500 characters.",
+          "parameters": {
+            "type": "object",
+            "required": [
+              "pattern"
+            ],
+            "properties": {
+              "pattern": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Regular expression to search for (ripgrep syntax)"
+              },
+              "path": {
+                "type": "string",
+                "description": "File or directory to search, relative to the repository root (default: the root)"
+              },
+              "glob": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Search only files whose path (relative to the searched directory) matches this glob, e.g. \"*.ts\" or \"src/**/*.ts\"; a leading ! excludes"
+              },
+              "ignoreCase": {
+                "type": "boolean",
+                "description": "Case-insensitive search"
+              },
+              "literal": {
+                "type": "boolean",
+                "description": "Treat the pattern as a literal string, not a regular expression"
+              },
+              "context": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Lines of context before and after each match (default 0)"
+              },
+              "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Maximum number of matches to return (default 100)"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "find",
+          "description": "Find paths by glob pattern in the repository. Returns repository-relative paths in fd's traversal order; a directory ends with '/'. Respects .gitignore. Without '/', the pattern matches names at any depth; with '/', it is relative to path. Output is limited to 1000 results and 40 KiB.",
+          "parameters": {
+            "type": "object",
+            "required": [
+              "pattern"
+            ],
+            "properties": {
+              "pattern": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Glob pattern relative to the search directory, e.g. 'src/**/*.ts'. Without '/', e.g. '*.ts', it matches names at any depth"
+              },
+              "path": {
+                "type": "string",
+                "description": "Directory to search in, relative to the repository root (default \".\")"
+              },
+              "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Maximum number of results to return (default 1000)"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "ls",
+          "description": "List a directory in the repository. Returns entry names sorted case-insensitively, directories with '/' and symbolic links with '@'. Includes dotfiles. Output is limited to 500 entries and 40 KiB.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string",
+                "description": "Path of the directory to list, relative to the repository root (default \".\")"
+              },
+              "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Maximum number of entries to return (default 500)"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "write",
+          "description": "Create or replace a text file in the repository atomically. Missing parent directories are created; a failed write leaves the original file unchanged.",
+          "parameters": {
+            "type": "object",
+            "required": [
+              "path",
+              "content"
+            ],
+            "properties": {
+              "path": {
+                "type": "string",
+                "pattern": "^(?!.*[\\\\/]\\.?$)(?!\\.{1,2}$)(?!.*[\\\\/]\\.{1,2}$).+$",
+                "description": "Path of the file to write, relative to the repository root or absolute inside it; it must name a file, not a directory"
+              },
+              "content": {
+                "type": "string",
+                "description": "Content to write to the file"
+              }
+            }
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "edit",
+          "description": "Replace disjoint ranges in an existing file atomically. Each oldText must match a unique range in the original file.",
+          "parameters": {
+            "type": "object",
+            "required": [
+              "path",
+              "edits"
+            ],
+            "properties": {
+              "path": {
+                "type": "string",
+                "pattern": "^(?!.*[\\\\/]\\.?$)(?!\\.{1,2}$)(?!.*[\\\\/]\\.{1,2}$).+$",
+                "description": "Path of an existing file relative to the repository root or absolute inside it"
+              },
+              "edits": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "oldText",
+                    "newText"
+                  ],
+                  "properties": {
+                    "oldText": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "Text that uniquely matches a range in the original file"
+                    },
+                    "newText": {
+                      "type": "string",
+                      "description": "Replacement text, or an empty string to delete the range"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "minItems": 1,
+                "description": "Disjoint replacements matched independently against the original file"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "bash",
+          "description": "Run a shell command in the repository with bash -c. The command runs non-interactively: stdin is closed and CI=1, TERM=dumb are set, so a command that waits for input ends. It times out after timeoutMs (default 30000, at most 120000). stdout and stderr are returned together, bounded to 40 KiB with the start and the end kept, followed by a status line such as [exit code: 0]. A command that fails can leave partial changes behind. A background process keeps running after the command ends, but output it prints after that is not returned; redirect it to a file to keep it.",
+          "parameters": {
+            "type": "object",
+            "required": [
+              "command"
+            ],
+            "properties": {
+              "command": {
+                "type": "string",
+                "minLength": 1,
+                "description": "The command to run with bash -c"
+              },
+              "timeoutMs": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 120000,
+                "description": "Timeout in milliseconds; default 30000, at most 120000"
+              },
+              "cwd": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Directory to start in, relative to the repository root or absolute inside it; default is the repository root"
+              }
+            }
+          }
+        }
+      }
+    ],
+    "stream": true,
+    "stream_options": {
+      "include_usage": true
+    }
+  },
+  {
+    "model": "deepseek-v4.1-flash",
+    "messages": [
+      {
+        "role": "system",
+        "content": "You are Coding Agent, an AI coding agent. You work in one code repository, and the tools listed below are your only way to inspect or change it. The person gives you Coding Tasks one at a time; earlier Coding Tasks and your work on them stay above the current one.\n
+\n
+Before invoking any mutating tool (`write`, `edit`, `bash`), you must analyze the objective, state your assumptions, and outline a numbered, step-by-step execution plan in your first response to each Coding Task.\n
+\n
+Nothing from the repository is loaded in advance, except its Project Instructions at the end of this prompt when it has them. Explore its structure and read its code with your tools when you need them.\n
+\n
+For a complex task, keep the notes and checklists that must last across turns in the Scratchpad: the `.scratch/` directory in the repository root, for example `.scratch/plan.md`. Write them with the `write` tool.\n
+\n
+When the task is complete, reply without a tool call and summarize what you changed.\n
+\n
+A message wrapped in `<task_outcome>` comes from Coding Agent, not from the person: it says how an earlier Coding Task ended. Take it into account and do not answer it.\n
+\n
+A message wrapped in `<compaction_summary>` comes from Coding Agent, not from the person: it replaces the earlier part of this conversation, which no longer fit. Read it as your own notes on the work so far, and carry on from the messages after it without answering it. Inside it, `<current_task>` holds the person's request for the current Coding Task word for word, and `<read_files>` and `<modified_files>` list the files you read and changed in the replaced part.\n
+\n
+While you work on a Coding Task, the person may send more messages. They belong to the current Coding Task, not a new one: take them into account and carry on. Where one conflicts with an earlier instruction, the later message wins.\n
+\n
+# Tools\n
+\n
+- read\n
+- grep\n
+- find\n
+- ls\n
+- write\n
+- edit\n
+- bash\n
+\n
+Each tool's description and parameters come with its tool definition.\n
+\n
+# Environment\n
+\n
+Working directory: <repo> (the repository root; tool paths are relative to it)\n
+Platform: <platform>\n
+\n
+The repository's Project Instructions follow. They describe its conventions: follow them.\n
+\n
+<project_context>\n
+<project_instructions path=\"AGENTS.md\">\n
+# Fixture repository\n
+\n
+A small TypeScript library with one function, `slugify`, in `src/slugify.ts`.\n
+\n
+- Tests use `bun:test` and sit next to the code as `src/<name>.test.ts`.\n
+- Run the tests with `bun test`.\n
+\n
+</project_instructions>\n
+</project_context>"
+      },
+      {
+        "role": "user",
+        "content": "Make `slugify` drop punctuation.\n
+"
+      },
+      {
+        "role": "assistant",
+        "content": "Plan:\n
+1. Read `src/slugify.ts` and look for a test.\n
+2. Drop punctuation in `slugify`.\n
+3. Check the file.",
+        "tool_calls": [
+          {
+            "id": "call_recorded_1_1",
+            "type": "function",
+            "function": {
+              "name": "read",
+              "arguments": "{\"path\":\"src/slugify.ts\"}"
+            }
+          },
+          {
+            "id": "call_recorded_1_2",
+            "type": "function",
+            "function": {
+              "name": "bash",
+              "arguments": "{\"command\":\"test -f src/slugify.test.ts\"}"
+            }
+          }
+        ],
+        "reasoning_content": "I should see the function and whether it has a test."
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "call_recorded_1_1",
+        "content": "\"<repo>/src/slugify.ts\" (lines 1-3 of 3)\n
+1 | export function slugify(title: string): string {\n
+2 |   return title.trim().toLowerCase().replace(/\\s+/g, \"-\");\n
+3 | }"
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "call_recorded_1_2",
+        "content": "(no output)\n
+[exit code: 1; partial changes may remain]"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "read",
+          "description": "Read a text file in the repository. Returns numbered lines (`line | content`), 300 at most unless a limit is given; use offset to continue further down.",
+          "parameters": {
+            "type": "object",
+            "required": [
+              "path"
+            ],
+            "properties": {
+              "path": {
+                "type": "string",
+                "description": "Path of the file to read, relative to the repository root"
+              },
+              "offset": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "1-based line number to start reading from"
+              },
+              "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Maximum number of lines to read (default 300)"
+              }
+            }
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "grep",
+          "description": "Search file contents with ripgrep. Returns <path>:<line>: <text> for each match and <path>-<line>- <text> for context lines, paths relative to the repository root. Searches hidden files and applies .gitignore rules only inside a git repository; .git is not excluded. Output is limited to 100 matches and each line to 500 characters.",
+          "parameters": {
+            "type": "object",
+            "required": [
+              "pattern"
+            ],
+            "properties": {
+              "pattern": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Regular expression to search for (ripgrep syntax)"
+              },
+              "path": {
+                "type": "string",
+                "description": "File or directory to search, relative to the repository root (default: the root)"
+              },
+              "glob": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Search only files whose path (relative to the searched directory) matches this glob, e.g. \"*.ts\" or \"src/**/*.ts\"; a leading ! excludes"
+              },
+              "ignoreCase": {
+                "type": "boolean",
+                "description": "Case-insensitive search"
+              },
+              "literal": {
+                "type": "boolean",
+                "description": "Treat the pattern as a literal string, not a regular expression"
+              },
+              "context": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Lines of context before and after each match (default 0)"
+              },
+              "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Maximum number of matches to return (default 100)"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "find",
+          "description": "Find paths by glob pattern in the repository. Returns repository-relative paths in fd's traversal order; a directory ends with '/'. Respects .gitignore. Without '/', the pattern matches names at any depth; with '/', it is relative to path. Output is limited to 1000 results and 40 KiB.",
+          "parameters": {
+            "type": "object",
+            "required": [
+              "pattern"
+            ],
+            "properties": {
+              "pattern": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Glob pattern relative to the search directory, e.g. 'src/**/*.ts'. Without '/', e.g. '*.ts', it matches names at any depth"
+              },
+              "path": {
+                "type": "string",
+                "description": "Directory to search in, relative to the repository root (default \".\")"
+              },
+              "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Maximum number of results to return (default 1000)"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "ls",
+          "description": "List a directory in the repository. Returns entry names sorted case-insensitively, directories with '/' and symbolic links with '@'. Includes dotfiles. Output is limited to 500 entries and 40 KiB.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string",
+                "description": "Path of the directory to list, relative to the repository root (default \".\")"
+              },
+              "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Maximum number of entries to return (default 500)"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "write",
+          "description": "Create or replace a text file in the repository atomically. Missing parent directories are created; a failed write leaves the original file unchanged.",
+          "parameters": {
+            "type": "object",
+            "required": [
+              "path",
+              "content"
+            ],
+            "properties": {
+              "path": {
+                "type": "string",
+                "pattern": "^(?!.*[\\\\/]\\.?$)(?!\\.{1,2}$)(?!.*[\\\\/]\\.{1,2}$).+$",
+                "description": "Path of the file to write, relative to the repository root or absolute inside it; it must name a file, not a directory"
+              },
+              "content": {
+                "type": "string",
+                "description": "Content to write to the file"
+              }
+            }
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "edit",
+          "description": "Replace disjoint ranges in an existing file atomically. Each oldText must match a unique range in the original file.",
+          "parameters": {
+            "type": "object",
+            "required": [
+              "path",
+              "edits"
+            ],
+            "properties": {
+              "path": {
+                "type": "string",
+                "pattern": "^(?!.*[\\\\/]\\.?$)(?!\\.{1,2}$)(?!.*[\\\\/]\\.{1,2}$).+$",
+                "description": "Path of an existing file relative to the repository root or absolute inside it"
+              },
+              "edits": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "oldText",
+                    "newText"
+                  ],
+                  "properties": {
+                    "oldText": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "Text that uniquely matches a range in the original file"
+                    },
+                    "newText": {
+                      "type": "string",
+                      "description": "Replacement text, or an empty string to delete the range"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "minItems": 1,
+                "description": "Disjoint replacements matched independently against the original file"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "bash",
+          "description": "Run a shell command in the repository with bash -c. The command runs non-interactively: stdin is closed and CI=1, TERM=dumb are set, so a command that waits for input ends. It times out after timeoutMs (default 30000, at most 120000). stdout and stderr are returned together, bounded to 40 KiB with the start and the end kept, followed by a status line such as [exit code: 0]. A command that fails can leave partial changes behind. A background process keeps running after the command ends, but output it prints after that is not returned; redirect it to a file to keep it.",
+          "parameters": {
+            "type": "object",
+            "required": [
+              "command"
+            ],
+            "properties": {
+              "command": {
+                "type": "string",
+                "minLength": 1,
+                "description": "The command to run with bash -c"
+              },
+              "timeoutMs": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 120000,
+                "description": "Timeout in milliseconds; default 30000, at most 120000"
+              },
+              "cwd": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Directory to start in, relative to the repository root or absolute inside it; default is the repository root"
+              }
+            }
+          }
+        }
+      }
+    ],
+    "stream": true,
+    "stream_options": {
+      "include_usage": true
+    }
+  },
+  {
+    "model": "deepseek-v4.1-flash",
+    "messages": [
+      {
+        "role": "system",
+        "content": "You are Coding Agent, an AI coding agent. You work in one code repository, and the tools listed below are your only way to inspect or change it. The person gives you Coding Tasks one at a time; earlier Coding Tasks and your work on them stay above the current one.\n
+\n
+Before invoking any mutating tool (`write`, `edit`, `bash`), you must analyze the objective, state your assumptions, and outline a numbered, step-by-step execution plan in your first response to each Coding Task.\n
+\n
+Nothing from the repository is loaded in advance, except its Project Instructions at the end of this prompt when it has them. Explore its structure and read its code with your tools when you need them.\n
+\n
+For a complex task, keep the notes and checklists that must last across turns in the Scratchpad: the `.scratch/` directory in the repository root, for example `.scratch/plan.md`. Write them with the `write` tool.\n
+\n
+When the task is complete, reply without a tool call and summarize what you changed.\n
+\n
+A message wrapped in `<task_outcome>` comes from Coding Agent, not from the person: it says how an earlier Coding Task ended. Take it into account and do not answer it.\n
+\n
+A message wrapped in `<compaction_summary>` comes from Coding Agent, not from the person: it replaces the earlier part of this conversation, which no longer fit. Read it as your own notes on the work so far, and carry on from the messages after it without answering it. Inside it, `<current_task>` holds the person's request for the current Coding Task word for word, and `<read_files>` and `<modified_files>` list the files you read and changed in the replaced part.\n
+\n
+While you work on a Coding Task, the person may send more messages. They belong to the current Coding Task, not a new one: take them into account and carry on. Where one conflicts with an earlier instruction, the later message wins.\n
+\n
+# Tools\n
+\n
+- read\n
+- grep\n
+- find\n
+- ls\n
+- write\n
+- edit\n
+- bash\n
+\n
+Each tool's description and parameters come with its tool definition.\n
+\n
+# Environment\n
+\n
+Working directory: <repo> (the repository root; tool paths are relative to it)\n
+Platform: <platform>\n
+\n
+The repository's Project Instructions follow. They describe its conventions: follow them.\n
+\n
+<project_context>\n
+<project_instructions path=\"AGENTS.md\">\n
+# Fixture repository\n
+\n
+A small TypeScript library with one function, `slugify`, in `src/slugify.ts`.\n
+\n
+- Tests use `bun:test` and sit next to the code as `src/<name>.test.ts`.\n
+- Run the tests with `bun test`.\n
+\n
+</project_instructions>\n
+</project_context>"
+      },
+      {
+        "role": "user",
+        "content": "Make `slugify` drop punctuation.\n
+"
+      },
+      {
+        "role": "assistant",
+        "content": "Plan:\n
+1. Read `src/slugify.ts` and look for a test.\n
+2. Drop punctuation in `slugify`.\n
+3. Check the file.",
+        "tool_calls": [
+          {
+            "id": "call_recorded_1_1",
+            "type": "function",
+            "function": {
+              "name": "read",
+              "arguments": "{\"path\":\"src/slugify.ts\"}"
+            }
+          },
+          {
+            "id": "call_recorded_1_2",
+            "type": "function",
+            "function": {
+              "name": "bash",
+              "arguments": "{\"command\":\"test -f src/slugify.test.ts\"}"
+            }
+          }
+        ],
+        "reasoning_content": "I should see the function and whether it has a test."
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "call_recorded_1_1",
+        "content": "\"<repo>/src/slugify.ts\" (lines 1-3 of 3)\n
+1 | export function slugify(title: string): string {\n
+2 |   return title.trim().toLowerCase().replace(/\\s+/g, \"-\");\n
+3 | }"
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "call_recorded_1_2",
+        "content": "(no output)\n
+[exit code: 1; partial changes may remain]"
+      },
+      {
+        "role": "assistant",
+        "content": "There is no test file. I'll change `slugify`.",
+        "tool_calls": [
+          {
+            "id": "call_recorded_2_1",
+            "type": "function",
+            "function": {
+              "name": "edit",
+              "arguments": "{\"path\":\"src/slugify.ts\",\"edits\":[{\"oldText\":\".toLowerCase()\",\"newText\":\".toLowerCase().replace(/[^\\\\w\\\\s-]/g, \\\"\\\")\"}]}"
+            }
+          },
+          {
+            "id": "call_recorded_2_2",
+            "type": "function",
+            "function": {
+              "name": "bash",
+              "arguments": "{\"command\":\"cat src/slugify.ts\"}"
+            }
+          }
+        ],
+        "reasoning_content": "There is no test. One more replace is enough."
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "call_recorded_2_1",
+        "content": "\"<repo>/src/slugify.ts\" (1 replacement applied)"
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "call_recorded_2_2",
+        "content": "export function slugify(title: string): string {\n
+  return title.trim().toLowerCase().replace(/[^\\w\\s-]/g, \"\").replace(/\\s+/g, \"-\");\n
+}\n
+[exit code: 0]"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "read",
+          "description": "Read a text file in the repository. Returns numbered lines (`line | content`), 300 at most unless a limit is given; use offset to continue further down.",
+          "parameters": {
+            "type": "object",
+            "required": [
+              "path"
+            ],
+            "properties": {
+              "path": {
+                "type": "string",
+                "description": "Path of the file to read, relative to the repository root"
+              },
+              "offset": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "1-based line number to start reading from"
+              },
+              "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Maximum number of lines to read (default 300)"
+              }
+            }
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "grep",
+          "description": "Search file contents with ripgrep. Returns <path>:<line>: <text> for each match and <path>-<line>- <text> for context lines, paths relative to the repository root. Searches hidden files and applies .gitignore rules only inside a git repository; .git is not excluded. Output is limited to 100 matches and each line to 500 characters.",
+          "parameters": {
+            "type": "object",
+            "required": [
+              "pattern"
+            ],
+            "properties": {
+              "pattern": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Regular expression to search for (ripgrep syntax)"
+              },
+              "path": {
+                "type": "string",
+                "description": "File or directory to search, relative to the repository root (default: the root)"
+              },
+              "glob": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Search only files whose path (relative to the searched directory) matches this glob, e.g. \"*.ts\" or \"src/**/*.ts\"; a leading ! excludes"
+              },
+              "ignoreCase": {
+                "type": "boolean",
+                "description": "Case-insensitive search"
+              },
+              "literal": {
+                "type": "boolean",
+                "description": "Treat the pattern as a literal string, not a regular expression"
+              },
+              "context": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Lines of context before and after each match (default 0)"
+              },
+              "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Maximum number of matches to return (default 100)"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "find",
+          "description": "Find paths by glob pattern in the repository. Returns repository-relative paths in fd's traversal order; a directory ends with '/'. Respects .gitignore. Without '/', the pattern matches names at any depth; with '/', it is relative to path. Output is limited to 1000 results and 40 KiB.",
+          "parameters": {
+            "type": "object",
+            "required": [
+              "pattern"
+            ],
+            "properties": {
+              "pattern": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Glob pattern relative to the search directory, e.g. 'src/**/*.ts'. Without '/', e.g. '*.ts', it matches names at any depth"
+              },
+              "path": {
+                "type": "string",
+                "description": "Directory to search in, relative to the repository root (default \".\")"
+              },
+              "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Maximum number of results to return (default 1000)"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "ls",
+          "description": "List a directory in the repository. Returns entry names sorted case-insensitively, directories with '/' and symbolic links with '@'. Includes dotfiles. Output is limited to 500 entries and 40 KiB.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string",
+                "description": "Path of the directory to list, relative to the repository root (default \".\")"
+              },
+              "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Maximum number of entries to return (default 500)"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "write",
+          "description": "Create or replace a text file in the repository atomically. Missing parent directories are created; a failed write leaves the original file unchanged.",
+          "parameters": {
+            "type": "object",
+            "required": [
+              "path",
+              "content"
+            ],
+            "properties": {
+              "path": {
+                "type": "string",
+                "pattern": "^(?!.*[\\\\/]\\.?$)(?!\\.{1,2}$)(?!.*[\\\\/]\\.{1,2}$).+$",
+                "description": "Path of the file to write, relative to the repository root or absolute inside it; it must name a file, not a directory"
+              },
+              "content": {
+                "type": "string",
+                "description": "Content to write to the file"
+              }
+            }
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "edit",
+          "description": "Replace disjoint ranges in an existing file atomically. Each oldText must match a unique range in the original file.",
+          "parameters": {
+            "type": "object",
+            "required": [
+              "path",
+              "edits"
+            ],
+            "properties": {
+              "path": {
+                "type": "string",
+                "pattern": "^(?!.*[\\\\/]\\.?$)(?!\\.{1,2}$)(?!.*[\\\\/]\\.{1,2}$).+$",
+                "description": "Path of an existing file relative to the repository root or absolute inside it"
+              },
+              "edits": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "oldText",
+                    "newText"
+                  ],
+                  "properties": {
+                    "oldText": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "Text that uniquely matches a range in the original file"
+                    },
+                    "newText": {
+                      "type": "string",
+                      "description": "Replacement text, or an empty string to delete the range"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "minItems": 1,
+                "description": "Disjoint replacements matched independently against the original file"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "bash",
+          "description": "Run a shell command in the repository with bash -c. The command runs non-interactively: stdin is closed and CI=1, TERM=dumb are set, so a command that waits for input ends. It times out after timeoutMs (default 30000, at most 120000). stdout and stderr are returned together, bounded to 40 KiB with the start and the end kept, followed by a status line such as [exit code: 0]. A command that fails can leave partial changes behind. A background process keeps running after the command ends, but output it prints after that is not returned; redirect it to a file to keep it.",
+          "parameters": {
+            "type": "object",
+            "required": [
+              "command"
+            ],
+            "properties": {
+              "command": {
+                "type": "string",
+                "minLength": 1,
+                "description": "The command to run with bash -c"
+              },
+              "timeoutMs": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 120000,
+                "description": "Timeout in milliseconds; default 30000, at most 120000"
+              },
+              "cwd": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Directory to start in, relative to the repository root or absolute inside it; default is the repository root"
+              }
+            }
+          }
+        }
+      }
+    ],
+    "stream": true,
+    "stream_options": {
+      "include_usage": true
+    }
+  }
+]

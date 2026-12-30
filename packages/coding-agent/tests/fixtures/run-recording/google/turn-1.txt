@@ -1,0 +1,10 @@
+data: {"candidates":[{"content":{"parts":[{"text":"Plan:\n1. Read `src/slugify.ts` and look for a test.\n"}],"role":"model"},"index":0}],"usageMetadata":{"promptTokenCount":2301,"candidatesTokenCount":61,"totalTokenCount":2402,"cachedContentTokenCount":0,"thoughtsTokenCount":40},"modelVersion":"gemini-3.5-flash-lite","responseId":"recorded-1"}
+
+data: {"candidates":[{"content":{"parts":[{"text":"2. Drop punctuation in `slugify`.\n3. Check the file."}],"role":"model"},"index":0}],"usageMetadata":{"promptTokenCount":2301,"candidatesTokenCount":61,"totalTokenCount":2402,"cachedContentTokenCount":0,"thoughtsTokenCount":40},"modelVersion":"gemini-3.5-flash-lite","responseId":"recorded-1"}
+
+data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","args":{"path":"src/slugify.ts"},"id":"call_recorded_1_1"},"thoughtSignature":"recorded-signature-1/+="}],"role":"model"},"index":0}],"usageMetadata":{"promptTokenCount":2301,"candidatesTokenCount":61,"totalTokenCount":2402,"cachedContentTokenCount":0,"thoughtsTokenCount":40},"modelVersion":"gemini-3.5-flash-lite","responseId":"recorded-1"}
+
+data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"bash","args":{"command":"test -f src/slugify.test.ts"},"id":"call_recorded_1_2"}}],"role":"model"},"index":0}],"usageMetadata":{"promptTokenCount":2301,"candidatesTokenCount":61,"totalTokenCount":2402,"cachedContentTokenCount":0,"thoughtsTokenCount":40},"modelVersion":"gemini-3.5-flash-lite","responseId":"recorded-1"}
+
+data: {"candidates":[{"content":{"parts":[{"text":""}],"role":"model"},"finishReason":"STOP","index":0}],"usageMetadata":{"promptTokenCount":2301,"candidatesTokenCount":61,"totalTokenCount":2402,"cachedContentTokenCount":0,"thoughtsTokenCount":40},"modelVersion":"gemini-3.5-flash-lite","responseId":"recorded-1"}
+

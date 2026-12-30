@@ -1,0 +1,26 @@
+data: {"id":"gw-recorded-1","object":"chat.completion.chunk","created":1794816001,"model":"deepseek-v4.1-flash","choices":[{"index":0,"finish_reason":null,"delta":{"role":"assistant","content":""}}]}
+
+data: {"id":"gw-recorded-1","object":"chat.completion.chunk","created":1794816001,"model":"deepseek-v4.1-flash","choices":[{"index":0,"finish_reason":null,"delta":{"reasoning_content":"I should see the function "}}]}
+
+data: {"id":"gw-recorded-1","object":"chat.completion.chunk","created":1794816001,"model":"deepseek-v4.1-flash","choices":[{"index":0,"finish_reason":null,"delta":{"reasoning_content":"and whether it has a test."}}]}
+
+data: {"id":"gw-recorded-1","object":"chat.completion.chunk","created":1794816001,"model":"deepseek-v4.1-flash","choices":[{"index":0,"finish_reason":null,"delta":{"content":"Plan:\n1. Read `src/slugify.ts` and look for a test.\n"}}]}
+
+data: {"id":"gw-recorded-1","object":"chat.completion.chunk","created":1794816001,"model":"deepseek-v4.1-flash","choices":[{"index":0,"finish_reason":null,"delta":{"content":"2. Drop punctuation in `slugify`.\n3. Check the file."}}]}
+
+data: {"id":"gw-recorded-1","object":"chat.completion.chunk","created":1794816001,"model":"deepseek-v4.1-flash","choices":[{"index":0,"finish_reason":null,"delta":{"tool_calls":[{"index":0,"id":"call_recorded_1_1","type":"function","function":{"name":"read","arguments":""}}]}}]}
+
+data: {"id":"gw-recorded-1","object":"chat.completion.chunk","created":1794816001,"model":"deepseek-v4.1-flash","choices":[{"index":0,"finish_reason":null,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"path\":\"src"}}]}}]}
+
+data: {"id":"gw-recorded-1","object":"chat.completion.chunk","created":1794816001,"model":"deepseek-v4.1-flash","choices":[{"index":0,"finish_reason":null,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"/slugify.ts\"}"}}]}}]}
+
+data: {"id":"gw-recorded-1","object":"chat.completion.chunk","created":1794816001,"model":"deepseek-v4.1-flash","choices":[{"index":0,"finish_reason":null,"delta":{"tool_calls":[{"index":1,"id":"call_recorded_1_2","type":"function","function":{"name":"bash","arguments":""}}]}}]}
+
+data: {"id":"gw-recorded-1","object":"chat.completion.chunk","created":1794816001,"model":"deepseek-v4.1-flash","choices":[{"index":0,"finish_reason":null,"delta":{"tool_calls":[{"index":1,"function":{"arguments":"{\"command\":\"test -f "}}]}}]}
+
+data: {"id":"gw-recorded-1","object":"chat.completion.chunk","created":1794816001,"model":"deepseek-v4.1-flash","choices":[{"index":0,"finish_reason":null,"delta":{"tool_calls":[{"index":1,"function":{"arguments":"src/slugify.test.ts\"}"}}]}}]}
+
+data: {"id":"gw-recorded-1","object":"chat.completion.chunk","created":1794816001,"model":"deepseek-v4.1-flash","choices":[{"index":0,"finish_reason":"tool_calls","delta":{}}],"usage":{"prompt_tokens":2301,"completion_tokens":61,"total_tokens":2362,"prompt_tokens_details":{"cached_tokens":0},"completion_tokens_details":{"reasoning_tokens":20},"cost":0}}
+
+data: [DONE]
+

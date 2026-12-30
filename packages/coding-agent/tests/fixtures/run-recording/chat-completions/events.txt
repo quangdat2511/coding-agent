@@ -1,0 +1,803 @@
+[
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 1,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "run_started",
+    "data": {
+      "task": {
+        "objective": "Make `slugify` drop punctuation.\n
+"
+      },
+      "carriedMessages": 0
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 2,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "model_turn_started",
+    "data": {
+      "modelTurnId": "model_turn-1",
+      "index": 0,
+      "model": {
+        "id": "deepseek-v4.1-flash",
+        "name": "DeepSeek V4.1 Flash",
+        "provider": "opencode",
+        "contextWindow": 1000000,
+        "maxOutputTokens": 384000,
+        "cost": {
+          "input": 0.3,
+          "output": 1.2,
+          "cacheRead": 0.006,
+          "cacheWrite": 0
+        }
+      }
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 3,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "assistant_message_started",
+    "data": {
+      "modelTurnId": "model_turn-1",
+      "messageId": "assistant_message-1"
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 6,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "assistant_message_completed",
+    "data": {
+      "messageId": "assistant_message-1",
+      "outcome": "completed",
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "reasoning",
+            "text": "I should see the function and whether it has a test.",
+            "api": "chat_completions"
+          },
+          {
+            "type": "text",
+            "text": "Plan:\n
+1. Read `src/slugify.ts` and look for a test.\n
+2. Drop punctuation in `slugify`.\n
+3. Check the file."
+          },
+          {
+            "type": "tool_call",
+            "toolCallId": "call_recorded_1_1",
+            "name": "read",
+            "arguments": "{\"path\":\"src/slugify.ts\"}"
+          },
+          {
+            "type": "tool_call",
+            "toolCallId": "call_recorded_1_2",
+            "name": "bash",
+            "arguments": "{\"command\":\"test -f src/slugify.test.ts\"}"
+          }
+        ],
+        "model": "deepseek-v4.1-flash",
+        "finishReason": {
+          "reason": "tool_call",
+          "rawReason": "tool_calls"
+        },
+        "usage": {
+          "inputTokens": 2301,
+          "outputTokens": 61,
+          "cachedInputTokens": 0,
+          "reasoningTokens": 20,
+          "cost": {
+            "input": 0.0006902999999999999,
+            "output": 0.00007319999999999999,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0.0007634999999999999,
+            "totalFromProvider": 0
+          },
+          "raw": {
+            "prompt_tokens": 2301,
+            "completion_tokens": 61,
+            "total_tokens": 2362,
+            "prompt_tokens_details": {
+              "cached_tokens": 0
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 20
+            },
+            "cost": 0
+          }
+        }
+      }
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 7,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "tool_call_queued",
+    "data": {
+      "modelTurnId": "model_turn-1",
+      "queueIndex": 0,
+      "toolCall": {
+        "id": "tool_call-1",
+        "providerId": "call_recorded_1_1",
+        "name": "read",
+        "arguments": "{\"path\":\"src/slugify.ts\"}"
+      }
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 8,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "tool_call_queued",
+    "data": {
+      "modelTurnId": "model_turn-1",
+      "queueIndex": 1,
+      "toolCall": {
+        "id": "tool_call-2",
+        "providerId": "call_recorded_1_2",
+        "name": "bash",
+        "arguments": "{\"command\":\"test -f src/slugify.test.ts\"}"
+      }
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 9,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "tool_execution_started",
+    "data": {
+      "toolCallId": "tool_call-1",
+      "mutation": "read_only"
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 10,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "tool_call_completed",
+    "data": {
+      "toolCallId": "tool_call-1",
+      "outcome": "succeeded",
+      "result": {
+        "toolCallId": "tool_call-1",
+        "toolName": "read",
+        "content": "\"<repo>/src/slugify.ts\" (lines 1-3 of 3)\n
+1 | export function slugify(title: string): string {\n
+2 |   return title.trim().toLowerCase().replace(/\\s+/g, \"-\");\n
+3 | }",
+        "isError": false,
+        "metadata": {
+          "durationMs": 0
+        }
+      }
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 11,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "approval_requested",
+    "data": {
+      "approvalId": "approval-1",
+      "toolCallId": "tool_call-2",
+      "summary": "run \"test -f src/slugify.test.ts\"",
+      "policy": "auto-approve"
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 12,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "approval_resolved",
+    "data": {
+      "approvalId": "approval-1",
+      "toolCallId": "tool_call-2",
+      "status": "auto_approved",
+      "decidedBy": "policy"
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 13,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "tool_execution_started",
+    "data": {
+      "toolCallId": "tool_call-2",
+      "mutation": "mutating"
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 14,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "tool_call_completed",
+    "data": {
+      "toolCallId": "tool_call-2",
+      "outcome": "failed",
+      "result": {
+        "toolCallId": "tool_call-2",
+        "toolName": "bash",
+        "content": "(no output)\n
+[exit code: 1; partial changes may remain]",
+        "isError": true,
+        "error": {
+          "code": "NON_ZERO_EXIT",
+          "message": "(no output)\n
+[exit code: 1; partial changes may remain]"
+        },
+        "metadata": {
+          "durationMs": 0,
+          "approval": {
+            "status": "auto_approved",
+            "decidedBy": "policy"
+          }
+        }
+      }
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 15,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "model_turn_completed",
+    "data": {
+      "modelTurnId": "model_turn-1",
+      "outcome": "completed",
+      "usage": {
+        "inputTokens": 2301,
+        "outputTokens": 61,
+        "cachedInputTokens": 0,
+        "reasoningTokens": 20,
+        "cost": {
+          "input": 0.0006902999999999999,
+          "output": 0.00007319999999999999,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "total": 0.0007634999999999999,
+          "totalFromProvider": 0
+        }
+      },
+      "subscriptionBacked": true
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 16,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "model_turn_started",
+    "data": {
+      "modelTurnId": "model_turn-2",
+      "index": 1,
+      "model": {
+        "id": "deepseek-v4.1-flash",
+        "name": "DeepSeek V4.1 Flash",
+        "provider": "opencode",
+        "contextWindow": 1000000,
+        "maxOutputTokens": 384000,
+        "cost": {
+          "input": 0.3,
+          "output": 1.2,
+          "cacheRead": 0.006,
+          "cacheWrite": 0
+        }
+      }
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 17,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "assistant_message_started",
+    "data": {
+      "modelTurnId": "model_turn-2",
+      "messageId": "assistant_message-2"
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 20,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "assistant_message_completed",
+    "data": {
+      "messageId": "assistant_message-2",
+      "outcome": "completed",
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "reasoning",
+            "text": "There is no test. One more replace is enough.",
+            "api": "chat_completions"
+          },
+          {
+            "type": "text",
+            "text": "There is no test file. I'll change `slugify`."
+          },
+          {
+            "type": "tool_call",
+            "toolCallId": "call_recorded_2_1",
+            "name": "edit",
+            "arguments": "{\"path\":\"src/slugify.ts\",\"edits\":[{\"oldText\":\".toLowerCase()\",\"newText\":\".toLowerCase().replace(/[^\\\\w\\\\s-]/g, \\\"\\\")\"}]}"
+          },
+          {
+            "type": "tool_call",
+            "toolCallId": "call_recorded_2_2",
+            "name": "bash",
+            "arguments": "{\"command\":\"cat src/slugify.ts\"}"
+          }
+        ],
+        "model": "deepseek-v4.1-flash",
+        "finishReason": {
+          "reason": "tool_call",
+          "rawReason": "tool_calls"
+        },
+        "usage": {
+          "inputTokens": 1302,
+          "outputTokens": 62,
+          "cachedInputTokens": 1000,
+          "reasoningTokens": 20,
+          "cost": {
+            "input": 0.0003906,
+            "output": 0.00007439999999999999,
+            "cacheRead": 0.000006,
+            "cacheWrite": 0,
+            "total": 0.000471,
+            "totalFromProvider": 0
+          },
+          "raw": {
+            "prompt_tokens": 2302,
+            "completion_tokens": 62,
+            "total_tokens": 2364,
+            "prompt_tokens_details": {
+              "cached_tokens": 1000
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 20
+            },
+            "cost": 0
+          }
+        }
+      }
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 21,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "tool_call_queued",
+    "data": {
+      "modelTurnId": "model_turn-2",
+      "queueIndex": 0,
+      "toolCall": {
+        "id": "tool_call-3",
+        "providerId": "call_recorded_2_1",
+        "name": "edit",
+        "arguments": "{\"path\":\"src/slugify.ts\",\"edits\":[{\"oldText\":\".toLowerCase()\",\"newText\":\".toLowerCase().replace(/[^\\\\w\\\\s-]/g, \\\"\\\")\"}]}"
+      }
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 22,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "tool_call_queued",
+    "data": {
+      "modelTurnId": "model_turn-2",
+      "queueIndex": 1,
+      "toolCall": {
+        "id": "tool_call-4",
+        "providerId": "call_recorded_2_2",
+        "name": "bash",
+        "arguments": "{\"command\":\"cat src/slugify.ts\"}"
+      }
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 23,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "approval_requested",
+    "data": {
+      "approvalId": "approval-2",
+      "toolCallId": "tool_call-3",
+      "summary": "Apply 1 requested edit to \"src/slugify.ts\"",
+      "policy": "auto-approve"
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 24,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "approval_resolved",
+    "data": {
+      "approvalId": "approval-2",
+      "toolCallId": "tool_call-3",
+      "status": "auto_approved",
+      "decidedBy": "policy"
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 25,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "tool_execution_started",
+    "data": {
+      "toolCallId": "tool_call-3",
+      "mutation": "mutating"
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 26,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "tool_call_completed",
+    "data": {
+      "toolCallId": "tool_call-3",
+      "outcome": "succeeded",
+      "result": {
+        "toolCallId": "tool_call-3",
+        "toolName": "edit",
+        "content": "\"<repo>/src/slugify.ts\" (1 replacement applied)",
+        "isError": false,
+        "metadata": {
+          "durationMs": 0,
+          "approval": {
+            "status": "auto_approved",
+            "decidedBy": "policy"
+          }
+        }
+      }
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 27,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "approval_requested",
+    "data": {
+      "approvalId": "approval-3",
+      "toolCallId": "tool_call-4",
+      "summary": "run \"cat src/slugify.ts\"",
+      "policy": "auto-approve"
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 28,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "approval_resolved",
+    "data": {
+      "approvalId": "approval-3",
+      "toolCallId": "tool_call-4",
+      "status": "auto_approved",
+      "decidedBy": "policy"
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 29,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "tool_execution_started",
+    "data": {
+      "toolCallId": "tool_call-4",
+      "mutation": "mutating"
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 31,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "tool_call_completed",
+    "data": {
+      "toolCallId": "tool_call-4",
+      "outcome": "succeeded",
+      "result": {
+        "toolCallId": "tool_call-4",
+        "toolName": "bash",
+        "content": "export function slugify(title: string): string {\n
+  return title.trim().toLowerCase().replace(/[^\\w\\s-]/g, \"\").replace(/\\s+/g, \"-\");\n
+}\n
+[exit code: 0]",
+        "isError": false,
+        "metadata": {
+          "durationMs": 0,
+          "approval": {
+            "status": "auto_approved",
+            "decidedBy": "policy"
+          }
+        }
+      }
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 32,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "model_turn_completed",
+    "data": {
+      "modelTurnId": "model_turn-2",
+      "outcome": "completed",
+      "usage": {
+        "inputTokens": 1302,
+        "outputTokens": 62,
+        "cachedInputTokens": 1000,
+        "reasoningTokens": 20,
+        "cost": {
+          "input": 0.0003906,
+          "output": 0.00007439999999999999,
+          "cacheRead": 0.000006,
+          "cacheWrite": 0,
+          "total": 0.000471,
+          "totalFromProvider": 0
+        }
+      },
+      "subscriptionBacked": true
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 33,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "model_turn_started",
+    "data": {
+      "modelTurnId": "model_turn-3",
+      "index": 2,
+      "model": {
+        "id": "deepseek-v4.1-flash",
+        "name": "DeepSeek V4.1 Flash",
+        "provider": "opencode",
+        "contextWindow": 1000000,
+        "maxOutputTokens": 384000,
+        "cost": {
+          "input": 0.3,
+          "output": 1.2,
+          "cacheRead": 0.006,
+          "cacheWrite": 0
+        }
+      }
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 34,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "assistant_message_started",
+    "data": {
+      "modelTurnId": "model_turn-3",
+      "messageId": "assistant_message-3"
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 37,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "assistant_message_completed",
+    "data": {
+      "messageId": "assistant_message-3",
+      "outcome": "completed",
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "`slugify` now drops punctuation: I added one `replace` in `src/slugify.ts`."
+          }
+        ],
+        "model": "deepseek-v4.1-flash",
+        "finishReason": {
+          "reason": "end_turn",
+          "rawReason": "stop"
+        },
+        "usage": {
+          "inputTokens": 303,
+          "outputTokens": 63,
+          "cachedInputTokens": 2000,
+          "reasoningTokens": 0,
+          "cost": {
+            "input": 0.0000909,
+            "output": 0.0000756,
+            "cacheRead": 0.000012,
+            "cacheWrite": 0,
+            "total": 0.00017849999999999997,
+            "totalFromProvider": 0
+          },
+          "raw": {
+            "prompt_tokens": 2303,
+            "completion_tokens": 63,
+            "total_tokens": 2366,
+            "prompt_tokens_details": {
+              "cached_tokens": 2000
+            },
+            "completion_tokens_details": {
+              "reasoning_tokens": 0
+            },
+            "cost": 0
+          }
+        }
+      }
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 38,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "candidate_completion_detected",
+    "data": {
+      "modelTurnId": "model_turn-3",
+      "messageId": "assistant_message-3"
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 39,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "model_turn_completed",
+    "data": {
+      "modelTurnId": "model_turn-3",
+      "outcome": "completed",
+      "usage": {
+        "inputTokens": 303,
+        "outputTokens": 63,
+        "cachedInputTokens": 2000,
+        "reasoningTokens": 0,
+        "cost": {
+          "input": 0.0000909,
+          "output": 0.0000756,
+          "cacheRead": 0.000012,
+          "cacheWrite": 0,
+          "total": 0.00017849999999999997,
+          "totalFromProvider": 0
+        }
+      },
+      "subscriptionBacked": true
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 40,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "verification_started",
+    "data": {
+      "verificationId": "verification-1",
+      "candidate": {
+        "modelTurnId": "model_turn-3",
+        "messageId": "assistant_message-3"
+      }
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 41,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "verification_completed",
+    "data": {
+      "verificationId": "verification-1",
+      "outcome": "succeeded",
+      "evidence": [
+        {
+          "type": "no_command_configured",
+          "workspaceChanged": true
+        }
+      ]
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 42,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "run_settled",
+    "data": {
+      "result": {
+        "outcome": "succeeded",
+        "finalMessage": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "`slugify` now drops punctuation: I added one `replace` in `src/slugify.ts`."
+            }
+          ],
+          "model": "deepseek-v4.1-flash",
+          "finishReason": {
+            "reason": "end_turn",
+            "rawReason": "stop"
+          },
+          "usage": {
+            "inputTokens": 303,
+            "outputTokens": 63,
+            "cachedInputTokens": 2000,
+            "reasoningTokens": 0,
+            "cost": {
+              "input": 0.0000909,
+              "output": 0.0000756,
+              "cacheRead": 0.000012,
+              "cacheWrite": 0,
+              "total": 0.00017849999999999997,
+              "totalFromProvider": 0
+            },
+            "raw": {
+              "prompt_tokens": 2303,
+              "completion_tokens": 63,
+              "total_tokens": 2366,
+              "prompt_tokens_details": {
+                "cached_tokens": 2000
+              },
+              "completion_tokens_details": {
+                "reasoning_tokens": 0
+              },
+              "cost": 0
+            }
+          }
+        },
+        "verification": {
+          "outcome": "succeeded",
+          "evidence": [
+            {
+              "type": "no_command_configured",
+              "workspaceChanged": true
+            }
+          ]
+        },
+        "usage": {
+          "inputTokens": 3906,
+          "outputTokens": 186,
+          "cachedInputTokens": 3000,
+          "reasoningTokens": 40,
+          "cost": {
+            "input": 0.0011718,
+            "output": 0.00022319999999999998,
+            "cacheRead": 0.000018,
+            "cacheWrite": 0,
+            "total": 0.001413,
+            "totalFromProvider": 0
+          }
+        },
+        "workspaceChanged": true,
+        "partialChangesPossible": true,
+        "lastSequence": 42
+      }
+    }
+  }
+]
