@@ -2103,6 +2103,30 @@ async function runCodingTask(tui: FakeTui, text: string): Promise<void> {
   await awaitIdle(tui);
 }
 
+// An Extension whose `session_shutdown` handler lasts until `letStop`.
+async function slowToStop() {
+  const extension = join(agentHome, "slow-to-stop.ts");
+  const started = join(agentHome, "stopping");
+  const released = join(agentHome, "let-stop");
+  await writeFile(
+    extension,
+    [
+      'import { existsSync, writeFileSync } from "node:fs";',
+      "export default (api) => {",
+      '  api.on("session_shutdown", async () => {',
+      `    writeFileSync(${JSON.stringify(started)}, "");`,
+      `    while (!existsSync(${JSON.stringify(released)})) await Bun.sleep(5);`,
+      "  });",
+      "};",
+    ].join("\n"),
+  );
+  return {
+    extension,
+    stopping: () => existsSync(started),
+    letStop: () => writeFile(released, ""),
+  };
+}
+
 async function quit(run: ReturnType<typeof start>): Promise<void> {
   expect(run.tui.act("app.quit", { discard: 0 })).toEqual({ ok: true });
   expect(await run.exited).toBe(0);
@@ -4464,6 +4488,28 @@ describe("the resume line", () => {
     ]);
   });
 
+  it("is printed while the Extensions still stop", async () => {
+    await saveSession(repoRoot, SESSION_ID, "fix login redirect");
+    const { extension, stopping, letStop } = await slowToStop();
+    const run = start({
+      prepare: undefined,
+      launcher: realLauncher(),
+      extensions: [extension],
+      continueLatest: true,
+      sessionId: "9f8e7d6c-4c1d-4e5f-9a6b-7c8d9e0f1a2b",
+    });
+    await waitFor(() => run.tui.mounted(), "the TUI");
+    run.tui.act("app.quit", { discard: 0 });
+    await waitFor(stopping, "the Extension to stop");
+
+    expect(run.stdout).toEqual([
+      'Session "fix login redirect" saved. Resume: coding-agent --session 0b8f7a2e\n',
+    ]);
+    await letStop();
+    expect(await run.exited).toBe(0);
+    expect(run.stdout).toHaveLength(1);
+  });
+
   it("gives an id start that no Session of another root shares", async () => {
     const api = join(repoRoot, "api");
     await mkdir(api);
@@ -4992,6 +5038,27 @@ describe("a Session started with --worktree", () => {
     ]);
     expect(existsSync(path)).toBe(true);
     expect(await lockNamesIn(path)).toEqual([]);
+  }, 30_000);
+
+  it("says that it keeps the Worktree when a signal comes after Quit", async () => {
+    const { extension, stopping, letStop } = await slowToStop();
+    const run = start({
+      prepare: undefined,
+      launcher: realLauncher(),
+      extensions: [extension],
+      worktree: { name: "fix-login" },
+    });
+    await waitFor(() => run.tui.mounted(), "the TUI");
+    const path = await worktreePath();
+    run.tui.act("app.quit", { discard: 0 });
+    await waitFor(stopping, "the Extension to stop");
+    run.controller.abort();
+    await letStop();
+
+    expect(await run.exited).toBe(0);
+    expect(run.stdout.join("")).toStartWith(`Worktree kept at ${shownPath(path, homedir())}`);
+    expect(run.stdout.join("")).toContain("a signal arrived before the removal");
+    expect(existsSync(path)).toBe(true);
   }, 30_000);
 
   it("keeps the Worktree, and prints nothing, when a signal ends the run", async () => {

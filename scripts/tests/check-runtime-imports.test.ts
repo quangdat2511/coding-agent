@@ -32,7 +32,7 @@ afterEach(async () => {
 });
 
 describe("RUNTIME_IMPORT_ENTRIES", () => {
-  it("checks the leaf packages, the Ink-free TUI entries, the headless path and the export path", () => {
+  it("checks the leaf packages, the Ink-free TUI entries, the headless path, the export path and openSession", () => {
     expect(RUNTIME_IMPORT_ENTRIES.map(({ name, path }) => [name, path])).toEqual([
       ["@coding-agent/ai", "packages/ai/src/index.ts"],
       ["@coding-agent/agent-core", "packages/agent-core/src/index.ts"],
@@ -44,6 +44,7 @@ describe("RUNTIME_IMPORT_ENTRIES", () => {
       ["@coding-agent/tui/session-html", "packages/tui/src/session-html.ts"],
       ["coding-agent headless path", "packages/coding-agent/src/headless.ts"],
       ["coding-agent export path", "packages/coding-agent/src/export-command.ts"],
+      ["coding-agent openSession", "packages/coding-agent/src/open-session.ts"],
     ]);
   });
 
