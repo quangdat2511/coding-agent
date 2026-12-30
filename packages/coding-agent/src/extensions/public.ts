@@ -334,6 +334,7 @@ export interface ExtensionCompactionSettings {
   readonly thresholdPercent: number;
   readonly outputReserve: number;
   readonly keptMessagesBudget: number;
+  readonly toolResultPruning: boolean;
 }
 
 export interface ExtensionRetrySettings {

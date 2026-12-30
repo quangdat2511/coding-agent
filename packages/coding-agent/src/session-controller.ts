@@ -3,6 +3,7 @@ import {
   type AgentRun,
   type ApprovalDecider,
   applyCompaction,
+  applyPruning,
   type CompactionCompletedEvent,
   type CompactionOutcome,
   type IdSource,
@@ -87,8 +88,8 @@ import { type CycleDirection, nextScopedModel, type ScopedEntry } from "./scoped
 import { type SessionContextTokens, sessionContextTokensOf } from "./session-context-tokens.ts";
 import {
   type BuiltSystemPrompt,
+  EXTENSION_MESSAGE_LINE_VERSION,
   noLongerSavedNotice,
-  SCHEMA_VERSION,
   type SessionFile,
 } from "./session-file.ts";
 import type { SessionListEntry } from "./session-list.ts";
@@ -914,9 +915,18 @@ function turnCacheHitRate({
   return total === 0 ? 0 : (cachedInputTokens / total) * 100;
 }
 
-function latestCompactionOf(log: readonly SessionLogEntry[]): LatestCompaction | undefined {
+// The latest summary compaction, and where the messages after the latest compaction of either form
+// begin (ADR 0013 §18.7), as the log folds them. The next port and Manual Compaction get both.
+function bindCompactions(
+  session: {
+    latestCompaction: LatestCompaction | undefined;
+    firstAfterCompaction: number | undefined;
+  },
+  log: readonly SessionLogEntry[],
+): void {
   const folded = transcriptOf(log);
-  return folded.ok ? folded.latestCompaction : undefined;
+  session.latestCompaction = folded.ok ? folded.latestCompaction : undefined;
+  session.firstAfterCompaction = folded.ok ? folded.firstAfterCompaction : undefined;
 }
 
 const optionalPersonMessages = (personMessages: readonly number[] | undefined) =>
@@ -943,10 +953,14 @@ function hasCodingTask(log: readonly SessionLogEntry[]): boolean {
   );
 }
 
+// A summary compaction or a prune: both change the Transcript, so an older usage is stale.
+const changesTranscript = (outcome: string): boolean =>
+  outcome === "completed" || outcome === "pruned";
+
 function isCompletedCompaction(entry: SessionLogEntry): boolean {
   return (
-    (entry.type === "compaction_completed" && entry.data.outcome === "completed") ||
-    (entry.type === "compaction" && entry.outcome === "completed")
+    (entry.type === "compaction_completed" && changesTranscript(entry.data.outcome)) ||
+    (entry.type === "compaction" && changesTranscript(entry.outcome))
   );
 }
 
@@ -1188,6 +1202,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     transcript: opened.transcript ?? [],
     usage: undefined as SessionUsage | undefined,
     latestCompaction: undefined as LatestCompaction | undefined,
+    firstAfterCompaction: undefined as number | undefined,
     contextWindow: options.contextWindow,
     context: undefined as SessionContextTokens | undefined,
   };
@@ -1212,7 +1227,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   let log = (opened.log ?? []).map((entry) => redactSessionLogEntry(entry, redact));
   let lastPhysicalModel = lastPhysicalModelOf(opened.log);
   restoreUsage();
-  session.latestCompaction = latestCompactionOf(log);
+  bindCompactions(session, log);
   measureContext();
   const listeners = new Set<(update: ControllerUpdate) => void>();
   let notices = 0;
@@ -1866,7 +1881,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     // Keep `extension_message` and its paired `run_started`/`steer_taken` adjacent in `log` before
     // `saveExtensionMessage()` runs, so an I/O failure notice cannot split them and break projection.
     if (turnExtensionMessage !== undefined) append(extensionMessageEntry(turnExtensionMessage));
-    if (event.type === "compaction_completed" && event.data.outcome === "completed") {
+    if (event.type === "compaction_completed" && changesTranscript(event.data.outcome)) {
       cacheWarmer.onTranscriptCompacted();
     }
     append(event);
@@ -1931,7 +1946,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     }
     if (current.adopt) {
       session.transcript = current.run.snapshot().transcript;
-      session.latestCompaction = latestCompactionOf(log);
+      bindCompactions(session, log);
       measureContext();
     }
     if (active === current) {
@@ -2099,6 +2114,9 @@ export function createSessionController(options: SessionControllerOptions): Sess
         ...(session.latestCompaction === undefined
           ? {}
           : { latestCompaction: session.latestCompaction }),
+        ...(session.firstAfterCompaction === undefined
+          ? {}
+          : { firstAfterCompaction: session.firstAfterCompaction }),
         ...optionalPersonMessages(personMessagesIn(log, session.transcript)),
         compaction: {
           onThrashGuard: () => notify(AUTOMATIC_COMPACTION_STOPPED_NOTICE),
@@ -3083,7 +3101,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     log = (opened.log ?? []).map((entry) => redactSessionLogEntry(entry, redact));
     lastPhysicalModel = lastPhysicalModelOf(opened.log);
     restoreUsage();
-    session.latestCompaction = latestCompactionOf(log);
+    bindCompactions(session, log);
     measureContext();
     seedPromptTokens(log);
     onDisk = opened.saved === true || hasCodingTask(log);
@@ -3563,6 +3581,9 @@ export function createSessionController(options: SessionControllerOptions): Sess
           systemPrompt: session.systemPrompt,
           transcript: session.transcript,
           latestCompaction: session.latestCompaction,
+          ...(session.firstAfterCompaction === undefined
+            ? {}
+            : { firstAfterCompaction: session.firstAfterCompaction }),
           ...(options.telemetry && { telemetry: options.telemetry, sessionId: session.id }),
           ...optionalPersonMessages(personMessagesIn(log, session.transcript)),
           ...(trimmed === "" ? {} : { focus: trimmed }),
@@ -3594,7 +3615,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   ): { readonly data: CompactionCompletedEvent["data"]; readonly transcript?: Message[] } {
     const compactionId = running.id;
     const usage =
-      ended.usage === undefined
+      ended.outcome === "pruned" || ended.usage === undefined
         ? {}
         : {
             usage: ended.usage,
@@ -3628,6 +3649,21 @@ export function createSessionController(options: SessionControllerOptions): Sess
           transcript: applied.transcript,
         };
       }
+      // Manual Compaction never prunes (ADR 0013 §18.9). A port that returns a prune anyway gets it
+      // checked like one inside an Agent Run.
+      case "pruned": {
+        const applied = applyPruning(session.transcript, keepFromOf(session.transcript), ended);
+        if (!applied.ok) return failed(applied.reason);
+        return {
+          data: {
+            compactionId,
+            outcome: "pruned",
+            prunedToolResults: ended.prunedToolResults,
+            ...(applied.details === undefined ? {} : { details: applied.details }),
+          },
+          transcript: applied.transcript,
+        };
+      }
     }
   }
 
@@ -3647,12 +3683,12 @@ export function createSessionController(options: SessionControllerOptions): Sess
     const checked = checkedCompaction(running, ended);
     if (checked.transcript !== undefined) session.transcript = checked.transcript;
     const record: StoredCompaction = { occurredAt: now(), ...checked.data };
-    if (record.outcome === "completed") cacheWarmer.onTranscriptCompacted();
+    if (changesTranscript(record.outcome)) cacheWarmer.onTranscriptCompacted();
     const entry = { type: "compaction", ...record } as const;
     append(entry);
     trySave((file) => file.saveCompaction(record));
     recordUsage(entry);
-    session.latestCompaction = latestCompactionOf(log);
+    bindCompactions(session, log);
     measureContext();
     compaction = undefined;
     moveOn();
@@ -3898,7 +3934,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
       ...(message.details === undefined ? {} : { details: message.details }),
       ...(triggerTurn ? { triggerTurn: true as const } : {}),
       redact,
-      schemaVersion: SCHEMA_VERSION,
+      schemaVersion: EXTENSION_MESSAGE_LINE_VERSION,
     });
 
     return (async (): Promise<ExtensionCommandActionResult> => {

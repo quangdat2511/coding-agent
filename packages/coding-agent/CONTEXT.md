@@ -314,6 +314,30 @@ A Compaction that Coding Agent starts inside an Agent Run: before a Model Turn w
 pass the Compaction Threshold, or as part of Overflow Recovery.
 _Avoid_: Auto-compact, proactive compaction, background compaction
 
+A Compaction has two forms: a summary compaction, and a Tool Result Pruning, which only an
+Automatic Compaction past the Compaction Threshold runs (ADR 0013 §18).
+
+**Tool Result Pruning**:
+Replacing the content of old failed and long Tool Results with shorter text, inside an Automatic
+Compaction past the Compaction Threshold, before any summary request. When it reaches the Pruning
+Goal, no summary request is sent.
+_Avoid_: Pruning (alone, for a summary compaction), clearing, tool result truncation
+
+**Pruned Tool Result**:
+A Tool Result whose content a Tool Result Pruning replaced. Its Tool Call row in the Session view
+keeps the original output.
+_Avoid_: Cleared result, cut result
+
+**Protected Messages**:
+The messages that a Tool Result Pruning never changes: every message from the Kept Messages that a
+summary compaction would keep, or from the second-newest Assistant Message, whichever comes first.
+_Avoid_: Protected tail, recent turns
+
+**Pruning Goal**:
+The Context Tokens that a Tool Result Pruning must reach to replace the summary request: 80% of the
+Compaction Threshold, rounded down.
+_Avoid_: Prune target, clear_at_least
+
 ### Tools
 
 **Built-in Tool**:

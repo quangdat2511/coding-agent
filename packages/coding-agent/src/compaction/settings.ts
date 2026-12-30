@@ -1,7 +1,7 @@
 import type { SettingKeyDescriptor, SettingsSectionDescriptor } from "../settings/descriptors.ts";
 import { booleanSetting, booleanVariableOverride, integerSetting } from "../settings/values.ts";
 
-// The five compaction settings (ADR 0013 §5). They come from the `compaction` key of the Global
+// The six compaction settings (ADR 0013 §5). They come from the `compaction` key of the Global
 // Settings File and from CODING_AGENT_COMPACTION, and both Evaluation Profiles read the same values.
 export interface CompactionSettings {
   // Off means that Coding Agent passes no compactor to an Agent Run: neither the Compaction
@@ -17,6 +17,8 @@ export interface CompactionSettings {
   readonly outputReserve: number;
   // The tokens of recent messages that a compaction keeps as they are.
   readonly keptMessagesBudget: number;
+  // Off means that the port never prunes Tool Results and compacts as before (ADR 0013 §18.10).
+  readonly toolResultPruning: boolean;
 }
 
 export const DEFAULT_COMPACTION_SETTINGS: CompactionSettings = {
@@ -25,12 +27,19 @@ export const DEFAULT_COMPACTION_SETTINGS: CompactionSettings = {
   thresholdPercent: 75,
   outputReserve: 16_384,
   keptMessagesBudget: 20_000,
+  toolResultPruning: true,
 };
 
 // The variable that overrides `enabled`, and only `enabled`.
 export const COMPACTION_VARIABLE = "CODING_AGENT_COMPACTION";
+// The variable that overrides `toolResultPruning`, and only it. A TerminalBench container has no
+// Settings File, so an evaluation job compares runs with and without pruning through it.
+export const COMPACTION_PRUNING_VARIABLE = "CODING_AGENT_COMPACTION_PRUNING";
 
-type NumberKey = Exclude<keyof CompactionSettings, "enabled" | "thresholdPercent">;
+type NumberKey = Exclude<
+  keyof CompactionSettings,
+  "enabled" | "thresholdPercent" | "toolResultPruning"
+>;
 
 const WHOLE_NUMBER_RULE = "must be a whole number above zero";
 
@@ -128,6 +137,24 @@ export const COMPACTION_KEPT_MESSAGES_BUDGET_SETTING = numberSetting(
   "The tokens of recent messages that a compaction keeps as they are.",
 );
 
+export const COMPACTION_TOOL_RESULT_PRUNING_SETTING: SettingKeyDescriptor<boolean> = {
+  key: "compaction.toolResultPruning",
+  globalOnly: true,
+  headlessRelevant: true,
+  envOverride: booleanVariableOverride(COMPACTION_PRUNING_VARIABLE),
+  defaultValue: DEFAULT_COMPACTION_SETTINGS.toolResultPruning,
+  applies: "next_run",
+  validate: booleanSetting,
+  formatValue: String,
+  ui: {
+    label: "Tool result pruning",
+    description:
+      "Before an automatic compaction asks the model for a summary, shorten old failed and long " +
+      "tool results. When that frees enough of the Context Window, no summary is requested.",
+    kind: "boolean",
+  },
+};
+
 export const COMPACTION_SECTION: SettingsSectionDescriptor = {
   id: "compaction",
   title: "Compaction",
@@ -138,5 +165,6 @@ export const COMPACTION_SECTION: SettingsSectionDescriptor = {
     COMPACTION_THRESHOLD_PERCENT_SETTING,
     COMPACTION_OUTPUT_RESERVE_SETTING,
     COMPACTION_KEPT_MESSAGES_BUDGET_SETTING,
+    COMPACTION_TOOL_RESULT_PRUNING_SETTING,
   ],
 };

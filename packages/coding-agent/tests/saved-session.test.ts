@@ -376,6 +376,7 @@ describe("the Transcript of a compacted Session", () => {
       ok: true,
       transcript: [summaryOf("first"), done],
       latestCompaction: { details, lengthAfter: 2 },
+      firstAfterCompaction: 2,
     });
   });
 
@@ -410,6 +411,7 @@ describe("the Transcript of a compacted Session", () => {
       ok: true,
       transcript: [summaryOf("second"), { role: "user", content: "Add a test" }, done],
       latestCompaction: { details, lengthAfter: 2 },
+      firstAfterCompaction: 2,
     });
   });
 
@@ -420,6 +422,7 @@ describe("the Transcript of a compacted Session", () => {
       ok: true,
       transcript: [summaryOf("first"), done],
       latestCompaction: { lengthAfter: 2 },
+      firstAfterCompaction: 2,
     });
   });
 

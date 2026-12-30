@@ -17,6 +17,9 @@ export interface RunCompactionInput {
   readonly repoRoot: string;
   // The latest compaction of the Transcript, when message 0 is its Compaction Summary.
   readonly latestCompaction: LatestCompaction | undefined;
+  // Where the messages after the latest compaction of either form begin. Left out, the length after
+  // the latest summary compaction, or 0 with none.
+  readonly firstAfterCompaction?: number;
   readonly currentTask: CurrentCodingTask | undefined;
   // The indices of the Person Messages in `transcript`, the current Coding Task's prompt left out.
   readonly personMessages: readonly number[];
@@ -30,7 +33,10 @@ export interface RunCompactionInput {
  * Runs one compaction (ADR 0013 §1): the Cut Point, the summary request, the Compaction Summary
  * and `details`. The TranscriptCompactor port calls it, and so will Manual Compaction.
  */
-export async function runCompaction(input: RunCompactionInput): Promise<CompactionOutcome> {
+// A summary compaction never prunes (ADR 0013 §18.2).
+export type SummaryCompactionOutcome = Exclude<CompactionOutcome, { readonly outcome: "pruned" }>;
+
+export async function runCompaction(input: RunCompactionInput): Promise<SummaryCompactionOutcome> {
   const { transcript, latestCompaction } = input;
   const planned = planCompaction({
     transcript,
@@ -47,7 +53,7 @@ export async function runCompaction(input: RunCompactionInput): Promise<Compacti
 
   const contextTokensBefore = measureContextTokens({
     transcript,
-    firstAfterCompaction: latestCompaction?.lengthAfter ?? 0,
+    firstAfterCompaction: input.firstAfterCompaction ?? latestCompaction?.lengthAfter ?? 0,
     systemPromptAndToolsTokens: input.systemPromptAndToolsTokens,
   }).tokens;
 

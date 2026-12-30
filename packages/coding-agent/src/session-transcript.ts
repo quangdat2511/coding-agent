@@ -1,5 +1,6 @@
 import {
   applyCompaction,
+  applyPruning,
   type CompactionCompletedEvent,
   type JsonValue,
   type RunEvent,
@@ -16,7 +17,12 @@ export interface LatestCompaction {
 
 interface FoldedTranscript {
   readonly transcript: Message[];
+  // The latest summary compaction. A prune does not change it, so the next summary still finds its
+  // `<previous_summary>` and its file lists (ADR 0013 §18.7).
   readonly latestCompaction?: LatestCompaction;
+  // Where the messages after the latest compaction of either form begin: 0 with none, the length
+  // after a summary compaction, or the length of the Transcript at a prune (ADR 0013 §18.8).
+  readonly firstAfterCompaction?: number;
 }
 
 // The fold, with one mark per message of `transcript`: true for a Person Message (ADR 0013 §10).
@@ -58,7 +64,8 @@ function marksOf(events: readonly RunEvent[]): boolean[] {
       case "run_settled":
         if (event.data.outcomeNote !== undefined) marks.push(false);
         break;
-      // A completed compaction never falls inside the slice, and the other ones append nothing.
+      // A completed or pruned compaction never falls inside the slice, and the other ones append
+      // nothing.
       case "compaction_completed":
       case "tool_call_queued":
       case "cancellation_requested":
@@ -101,8 +108,29 @@ function foldSlice(carried: MarkedTranscript, events: readonly RunEvent[]): Mark
   return { ...carried, transcript, marks: [...carried.marks, ...marks] };
 }
 
+// The compactions that change the Transcript: a summary compaction and a prune.
+const appliesToTranscript = (compaction: Compaction): boolean =>
+  compaction.outcome === "completed" || compaction.outcome === "pruned";
+
 function compacted(carried: MarkedTranscript, compaction: Compaction): MarkedFold {
   const { transcript } = carried;
+  if (compaction.outcome === "pruned") {
+    const applied = applyPruning(transcript, keepFromOf(transcript), compaction);
+    if (!applied.ok) {
+      return {
+        ok: false,
+        reason: `compaction ${compaction.compactionId} cannot be applied: ${applied.reason}`,
+      };
+    }
+    // A prune keeps every message, so every mark stays.
+    return {
+      ok: true,
+      ...carried,
+      transcript: applied.transcript,
+      marks: [...carried.marks],
+      firstAfterCompaction: applied.transcript.length,
+    };
+  }
   if (compaction.outcome !== "completed") {
     return { ok: true, ...carried, transcript: [...transcript], marks: [...carried.marks] };
   }
@@ -123,6 +151,7 @@ function compacted(carried: MarkedTranscript, compaction: Compaction): MarkedFol
       ...(applied.details === undefined ? {} : { details: applied.details }),
       lengthAfter: applied.transcript.length,
     },
+    firstAfterCompaction: applied.transcript.length,
   };
 }
 
@@ -131,7 +160,7 @@ function foldRun(carried: MarkedTranscript, events: readonly RunEvent[]): Marked
   let run = carried;
   let from = 0;
   for (const [index, event] of events.entries()) {
-    if (event.type !== "compaction_completed" || event.data.outcome !== "completed") continue;
+    if (event.type !== "compaction_completed" || !appliesToTranscript(event.data)) continue;
     const next = compacted(foldSlice(run, events.slice(from, index)), event.data);
     if (!next.ok) return next;
     run = { ...run, ...next };

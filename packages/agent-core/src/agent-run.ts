@@ -5,7 +5,7 @@ import type {
   ToolDeclaration,
   UserMessage,
 } from "@coding-agent/ai";
-import { applyCompaction, keepFromOf } from "./compaction.ts";
+import { applyCompaction, applyPruning, keepFromOf } from "./compaction.ts";
 import { snapshotDetails } from "./details.ts";
 import { createEventLog } from "./event-log.ts";
 import type {
@@ -26,6 +26,7 @@ import { isUsableUsage, readModelResponse } from "./model-response.ts";
 import type {
   CompactionOutcome,
   CompactionReason,
+  PrunedToolResult,
   SteerSource,
   TranscriptCompactor,
 } from "./ports.ts";
@@ -184,6 +185,17 @@ function readCompactionOutcome(returned: unknown): CompactionOutcome | undefined
           summary: structuredClone(returned.summary) as UserMessage,
           cutPoint: returned.cutPoint as number,
           ...counted,
+          ...(details === undefined ? {} : { details }),
+        };
+      }
+      case "pruned": {
+        const details = snapshotDetails(() => returned.details);
+        const prunedToolResults: unknown = structuredClone(returned.prunedToolResults);
+        if (!Array.isArray(prunedToolResults)) return failedWith(UNUSABLE_COMPACTION_OUTCOME);
+        // A prune calls no model, so it has no usage to count.
+        return {
+          outcome,
+          prunedToolResults: prunedToolResults as PrunedToolResult[],
           ...(details === undefined ? {} : { details }),
         };
       }
@@ -1364,7 +1376,9 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
         ...state,
         transcript,
         usage:
-          completion.usage === undefined ? state.usage : addUsage(state.usage, completion.usage),
+          !("usage" in completion) || completion.usage === undefined
+            ? state.usage
+            : addUsage(state.usage, completion.usage),
       },
       { type: "compaction_completed", data: completion },
     );
@@ -1401,7 +1415,7 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
 
     const outcome = returned === undefined ? undefined : readCompactionOutcome(returned.value);
     const usage =
-      outcome?.usage === undefined
+      outcome === undefined || outcome.outcome === "pruned" || outcome.usage === undefined
         ? {}
         : {
             usage: outcome.usage,
@@ -1443,6 +1457,20 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
             summary,
             cutPoint,
             ...usage,
+            ...(applied.details === undefined ? {} : { details: applied.details }),
+          },
+          applied.transcript,
+        );
+        return "completed";
+      }
+      case "pruned": {
+        const applied = applyPruning(transcript, keepFrom, outcome);
+        if (!applied.ok) return fail(applied.reason);
+        completeCompaction(
+          {
+            compactionId,
+            outcome: "pruned",
+            prunedToolResults: outcome.prunedToolResults,
             ...(applied.details === undefined ? {} : { details: applied.details }),
           },
           applied.transcript,

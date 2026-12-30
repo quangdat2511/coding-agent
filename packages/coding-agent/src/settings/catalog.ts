@@ -14,6 +14,7 @@ import {
   COMPACTION_OUTPUT_RESERVE_SETTING,
   COMPACTION_SECTION,
   COMPACTION_THRESHOLD_PERCENT_SETTING,
+  COMPACTION_TOOL_RESULT_PRUNING_SETTING,
   type CompactionSettings,
   DEFAULT_COMPACTION_SETTINGS,
 } from "../compaction/settings.ts";
@@ -113,6 +114,9 @@ export function effectiveSettingsOf(effective: Readonly<SettingsObject>): Effect
       keptMessagesBudget:
         read(COMPACTION_KEPT_MESSAGES_BUDGET_SETTING) ??
         DEFAULT_COMPACTION_SETTINGS.keptMessagesBudget,
+      toolResultPruning:
+        read(COMPACTION_TOOL_RESULT_PRUNING_SETTING) ??
+        DEFAULT_COMPACTION_SETTINGS.toolResultPruning,
     },
     retry: {
       enabled: read(RETRY_ENABLED_SETTING) ?? DEFAULT_TRANSPORT_RETRY_SETTINGS.enabled,

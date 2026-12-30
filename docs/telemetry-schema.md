@@ -217,7 +217,7 @@ Attribute | Type | Required | Cardinality | Allowed values
 
 Attribute | Type | Required | Cardinality | Allowed values
 --- | --- | --- | --- | ---
-`coding_agent.compaction.outcome` | string | no | low | completed, failed, cancelled, nothing_to_compact
+`coding_agent.compaction.outcome` | string | no | low | completed, failed, cancelled, nothing_to_compact, pruned
 `coding_agent.compaction.cut_point` | number | no | — | —
 `coding_agent.compaction.messages_before` | number | no | — | —
 `coding_agent.compaction.messages_after` | number | no | — | —

@@ -326,6 +326,49 @@ describe("compaction lines", () => {
   const details = { notes: "notes", readFiles: ["src/a.ts"], modifiedFiles: [] };
   const usage = { inputTokens: 900, outputTokens: 100 };
 
+  it("are version 4 for a prune, as an event and as a record, and compaction_started stays 2", async () => {
+    await withTemporaryDirectory(async (folder) => {
+      const file = createSessionFile(sessionFileOptions(folder));
+      const prunedToolResults = [{ index: 2, providerToolCallId: "call-1", content: "[pruned]" }];
+      file.save(runStarted);
+      file.save(event(2, "compaction_started", EVENT_DATA.compaction_started));
+      file.save(
+        event(3, "compaction_completed", {
+          compactionId: "compaction-1",
+          outcome: "pruned",
+          prunedToolResults,
+          details: { prunedFailed: 1, prunedLong: 0 },
+        }),
+      );
+      file.save(event(4, "run_settled", EVENT_DATA.run_settled));
+      file.saveCompaction({
+        occurredAt: "2026-12-02T10:45:00.000Z",
+        compactionId: "compaction-2",
+        outcome: "pruned",
+        prunedToolResults,
+      });
+
+      const lines = await savedLines(folder);
+      expect(
+        lines.map(({ schemaVersion, record, type }) => [schemaVersion, type ?? record]),
+      ).toEqual([
+        [1, "header"],
+        [1, "system_prompt"],
+        [1, "run_started"],
+        [2, "compaction_started"],
+        [4, "compaction_completed"],
+        [1, "run_settled"],
+        [4, "compaction"],
+      ]);
+      expect(lines[4]?.data).toEqual({
+        compactionId: "compaction-1",
+        outcome: "pruned",
+        prunedToolResults,
+        details: { prunedFailed: 1, prunedLong: 0 },
+      });
+    });
+  });
+
   it("are version 2 for the compaction record and the compaction events, and version 1 otherwise", async () => {
     await withTemporaryDirectory(async (folder) => {
       const file = createSessionFile(sessionFileOptions(folder));
@@ -349,7 +392,7 @@ describe("compaction lines", () => {
       });
 
       const lines = await savedLines(folder);
-      expect(SCHEMA_VERSION).toBe(3);
+      expect(SCHEMA_VERSION).toBe(4);
       expect(
         lines.map(({ schemaVersion, record, type }) => [schemaVersion, type ?? record]),
       ).toEqual([
@@ -798,7 +841,7 @@ it.each(["EBUSY", "EPERM"])(
     });
     expect(lines[4].data.message).not.toHaveProperty("diagnostics");
     expect(parseSavedSession(Buffer.from(text), 1)?.condition).toBe("readable");
-    expect(SCHEMA_VERSION).toBe(3);
+    expect(SCHEMA_VERSION).toBe(4);
   },
 );
 

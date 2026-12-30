@@ -1,14 +1,18 @@
 import type {
   CompactionOutcome,
   CompactionReason,
+  PrunedToolResult,
   SteerSource,
   TranscriptCompactor,
 } from "@coding-agent/agent-core";
 import type { Message, UserMessage } from "@coding-agent/ai";
 import type { SessionModelPort } from "../model-port.ts";
 import type { LatestCompaction } from "../session-transcript.ts";
+import { measureContextTokens } from "./context-tokens.ts";
+import { keptMessagesBudgetFor } from "./cut-point.ts";
 import { runCompaction } from "./run-compaction.ts";
-import { isCompactionDue, type ThresholdSettings } from "./threshold.ts";
+import { compactionThreshold, isCompactionDue, type ThresholdSettings } from "./threshold.ts";
+import { planPrune, pruningGoalOf } from "./tool-result-pruning.ts";
 
 const THRASH_GUARD_LIMIT = 2;
 
@@ -27,19 +31,52 @@ export interface TranscriptCompactorBinding extends ThresholdSettings {
   readonly systemPromptAndToolsTokens: number;
   // The length of the carried Transcript, which is also the index of the Coding Task's prompt.
   readonly carriedMessages: number;
-  // The latest compaction of the carried Transcript, as the Session Controller folded it.
+  // The latest summary compaction of the carried Transcript, as the Session Controller folded it.
   readonly latestCompaction: LatestCompaction | undefined;
+  // Where the messages after the latest compaction of either form begin in the carried
+  // Transcript. Left out, the length after `latestCompaction`, or 0 with none.
+  readonly firstAfterCompaction?: number;
+  // The `toolResultPruning` setting: whether a `threshold` compaction first plans a prune
+  // (ADR 0013 §18.10).
+  readonly toolResultPruning: boolean;
+  // The Session's redaction, which each replacement of a prune is cut from (ADR 0013 §18.5).
+  readonly redact: (text: string) => string;
   // The indices of the Person Messages in the carried Transcript, as the Session file folds them.
   readonly carriedPersonMessages: readonly number[];
   // Called at most once, the first time the thrash guard keeps a due compaction from running.
   readonly onThrashGuard: () => void;
 }
 
-interface ReturnedCompaction {
-  readonly reason: CompactionReason;
-  readonly summary: UserMessage;
-  readonly cutPoint: number;
-  readonly latest: LatestCompaction;
+type ReturnedCompaction =
+  | {
+      readonly kind: "summary";
+      readonly reason: CompactionReason;
+      readonly summary: UserMessage;
+      readonly cutPoint: number;
+      readonly latest: LatestCompaction;
+    }
+  | {
+      readonly kind: "prune";
+      readonly prunedToolResults: readonly PrunedToolResult[];
+      // The length of the Transcript at the prune, which a prune does not change.
+      readonly length: number;
+    };
+
+// Whether the Transcript holds the new content of every Tool Result of a prune.
+function holdsPrune(transcript: readonly Message[], pruned: readonly PrunedToolResult[]): boolean {
+  return pruned.every(({ index, providerToolCallId, content }) => {
+    const message = transcript[index];
+    return (
+      message?.role === "user" &&
+      typeof message.content !== "string" &&
+      message.content.some(
+        (block) =>
+          block.type === "tool_result" &&
+          block.toolCallId === providerToolCallId &&
+          block.content === content,
+      )
+    );
+  });
 }
 
 const assistantMessagesFrom = (transcript: readonly Message[], from: number): number =>
@@ -68,6 +105,10 @@ export function stringUserMessages(transcript: readonly Message[], from: number)
  * knows where the messages after the latest compaction begin, and counts the `threshold`
  * compactions before consecutive Model Turns for the thrash guard. A new Agent Run gets a new port,
  * so the count starts from zero.
+ *
+ * A `threshold` compaction first plans a prune of Tool Results (ADR 0013 §18). A prune does not add
+ * to the count of the guard and does not reset it, and a `threshold` compaction right after a prune
+ * sends the summary request (§18.9).
  */
 export function createTranscriptCompactor(
   binding: TranscriptCompactorBinding,
@@ -86,6 +127,10 @@ export function createTranscriptCompactor(
   // Where the messages after this port's latest compaction begin: each Model Turn since then has
   // added one Assistant Message from there.
   let turnsFrom: number | undefined;
+  // Where the messages after the latest compaction of either form begin, for the measure of §3.
+  let firstAfter = binding.firstAfterCompaction ?? latest?.lengthAfter ?? 0;
+  // True from a counted prune until a Model Turn with no compaction before it.
+  let afterPrune = false;
   let consecutive = 0;
   let stopped = false;
   let reported = false;
@@ -100,9 +145,18 @@ export function createTranscriptCompactor(
     }
     const compaction = returned;
     returned = undefined;
+    if (compaction?.kind === "prune") {
+      if (!holdsPrune(transcript, compaction.prunedToolResults)) return;
+      firstAfter = compaction.length;
+      turnsFrom = compaction.length;
+      afterPrune = true;
+      return;
+    }
     if (compaction === undefined || transcript[0]?.content !== compaction.summary.content) return;
     latest = compaction.latest;
+    firstAfter = compaction.latest.lengthAfter;
     turnsFrom = compaction.latest.lengthAfter;
+    afterPrune = false;
     if (taskIndex !== undefined) {
       taskIndex = taskIndex < compaction.cutPoint ? undefined : taskIndex - compaction.cutPoint + 1;
     }
@@ -112,6 +166,31 @@ export function createTranscriptCompactor(
     lookedThrough = Math.max(1, lookedThrough - compaction.cutPoint + 1);
     if (compaction.reason === "threshold") consecutive += 1;
     if (consecutive >= THRASH_GUARD_LIMIT) stopped = true;
+  }
+
+  // A prune of the Transcript, when it reaches the Pruning Goal (ADR 0013 §18.2, §18.4).
+  function plannedPrune(transcript: readonly Message[]): CompactionOutcome | undefined {
+    const threshold = compactionThreshold(binding);
+    if (threshold === undefined) return undefined;
+    const contextTokensBefore = measureContextTokens({
+      transcript,
+      firstAfterCompaction: firstAfter,
+      systemPromptAndToolsTokens: binding.systemPromptAndToolsTokens,
+    }).tokens;
+    const plan = planPrune({
+      transcript,
+      contextTokensBefore,
+      pruningGoal: pruningGoalOf(threshold),
+      keptMessagesBudget: keptMessagesBudgetFor(binding.keptMessagesBudget, binding.contextWindow),
+      redact: binding.redact,
+    });
+    if (plan === undefined) return undefined;
+    returned = {
+      kind: "prune",
+      prunedToolResults: plan.prunedToolResults,
+      length: transcript.length,
+    };
+    return { outcome: "pruned", ...plan };
   }
 
   // Agent Core appends each Steer it takes as a user message with exactly the Steer's text, in the
@@ -157,7 +236,7 @@ export function createTranscriptCompactor(
       const due = isCompactionDue({
         ...binding,
         transcript,
-        firstAfterCompaction: latest?.lengthAfter ?? 0,
+        firstAfterCompaction: firstAfter,
       });
       if (stopped) {
         if (due && !reported) {
@@ -169,6 +248,7 @@ export function createTranscriptCompactor(
       // More than one Model Turn since the latest compaction: one of them had none before it.
       if (turnsFrom !== undefined && assistantMessagesFrom(transcript, turnsFrom) > 1) {
         consecutive = 0;
+        afterPrune = false;
       }
       return due && binding.summaryModel?.().ok !== false;
     },
@@ -176,6 +256,13 @@ export function createTranscriptCompactor(
     async compact({ transcript, reason }, { signal, telemetry }): Promise<CompactionOutcome> {
       catchUp(transcript);
       findSteers(transcript);
+      if (turnsFrom !== undefined && assistantMessagesFrom(transcript, turnsFrom) > 1) {
+        afterPrune = false;
+      }
+      if (reason === "threshold" && binding.toolResultPruning && !afterPrune) {
+        const pruned = plannedPrune(transcript);
+        if (pruned !== undefined) return pruned;
+      }
       const resolved = binding.summaryModel?.();
       if (resolved?.ok === false) return { outcome: "failed", message: resolved.message };
       const outcome = await runCompaction({
@@ -187,6 +274,7 @@ export function createTranscriptCompactor(
         contextWindow: binding.contextWindow,
         repoRoot: binding.repoRoot,
         latestCompaction: latest,
+        firstAfterCompaction: firstAfter,
         currentTask: prompt === undefined ? undefined : { prompt, index: taskIndex },
         personMessages,
         systemPromptAndToolsTokens: binding.systemPromptAndToolsTokens,
@@ -194,6 +282,7 @@ export function createTranscriptCompactor(
       if (outcome.outcome === "compacted") {
         const { summary, cutPoint, details } = outcome;
         returned = {
+          kind: "summary",
           reason,
           summary,
           cutPoint,

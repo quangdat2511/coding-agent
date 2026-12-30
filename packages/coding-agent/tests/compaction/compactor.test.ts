@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { resolve } from "node:path";
 import {
   applyCompaction,
+  applyPruning,
   type CompactionReason,
   type TranscriptCompactor,
 } from "@coding-agent/agent-core";
@@ -11,7 +12,7 @@ import {
   type TranscriptCompactorBinding,
 } from "../../src/compaction/compactor.ts";
 import { keepFromOf } from "../../src/compaction/cut-point.ts";
-import { assistant, sized, user } from "../support/compaction-messages.ts";
+import { assistant, calls, results, sized, user } from "../support/compaction-messages.ts";
 import { fakeModel, requestText, type Sent, streamOf } from "../support/fake-session-model.ts";
 
 const root = resolve("/repo");
@@ -43,6 +44,8 @@ function bind(overrides: Partial<TranscriptCompactorBinding> = {}) {
     contextWindow: 1_000,
     thresholdPercent: 100,
     outputReserveSetting: 100,
+    toolResultPruning: false,
+    redact: (text) => text,
     outputCap: null,
     keptMessagesBudget: 20_000,
     systemPromptAndToolsTokens: 0,
@@ -322,5 +325,121 @@ describe("the thrash guard", () => {
     });
 
     expect(due(next.compactor, [...transcript, user("Next"), reporting(5_000)])).toBe(true);
+  });
+});
+
+describe("Tool Result Pruning in the port", () => {
+  // 8,000 characters: 2,000 estimated tokens, and about 520 after the prune.
+  const LONG = "y".repeat(8_000);
+  const readTurn = (id: string): Message[] => [
+    calls({ id, name: "read", args: { path: `${id}.ts` } }),
+    results({ id, content: LONG }),
+  ];
+  // The latest Model Turn reported 1,000 tokens, above the threshold of 900. Pruning c1 alone
+  // brings the measure below the Pruning Goal of 720.
+  const prunable = (): Message[] => [
+    user("Fix the login redirect"),
+    ...readTurn("c2"),
+    ...readTurn("c1"),
+    assistant("Read both."),
+    user("Go on"),
+    reporting(1_000),
+  ];
+  const pruning = (overrides: Partial<TranscriptCompactorBinding> = {}) =>
+    bind({ toolResultPruning: true, ...overrides });
+
+  async function pruneIn(compactor: TranscriptCompactor, transcript: Message[]) {
+    const keepFrom = keepFromOf(transcript);
+    const outcome = await compactor.compact(
+      { transcript: structuredClone(transcript), reason: "threshold", keepFrom },
+      { signal: new AbortController().signal },
+    );
+    if (outcome.outcome !== "pruned") throw new Error(`not pruned: ${outcome.outcome}`);
+    const applied = applyPruning(transcript, keepFrom, outcome);
+    if (!applied.ok) throw new Error(applied.reason);
+    return { outcome, transcript: applied.transcript };
+  }
+
+  it("prunes with reason threshold and sends no summary request", async () => {
+    const { compactor, sent } = pruning();
+    const transcript = prunable();
+    expect(due(compactor, transcript)).toBe(true);
+
+    const { outcome } = await pruneIn(compactor, transcript);
+
+    expect(sent).toHaveLength(0);
+    expect(outcome.prunedToolResults).toEqual([
+      { index: 2, providerToolCallId: "c2", content: expect.stringContaining("were pruned") },
+    ]);
+    expect(outcome.details).toMatchObject({
+      prunedFailed: 0,
+      prunedLong: 1,
+      contextTokensBefore: 1_000,
+    });
+  });
+
+  it("never prunes for Overflow Recovery", async () => {
+    const { compactor, sent } = pruning();
+
+    const compacted = await compactIn(compactor, prunable(), "overflow");
+
+    expect(sent).toHaveLength(1);
+    expect(compacted[0]?.role).toBe("user");
+  });
+
+  it("compacts as before with the setting off", async () => {
+    const { compactor, sent } = bind();
+
+    await compactIn(compactor, prunable());
+
+    expect(sent).toHaveLength(1);
+  });
+
+  it("measures Context Tokens after a prune with no usage from before it", async () => {
+    const { compactor } = pruning();
+    // One read result only, so the estimate of the pruned Transcript is below the threshold.
+    const { transcript } = await pruneIn(compactor, prunable().toSpliced(1, 2));
+
+    // The reply still reports 1,000 tokens, which described the original Tool Results.
+    expect(due(compactor, transcript)).toBe(false);
+  });
+
+  it("sends the summary request for a threshold compaction right after a prune", async () => {
+    const { compactor, sent } = pruning();
+    const { transcript } = await pruneIn(compactor, prunable());
+    const next = [...transcript, user("And the tests"), reporting(2_000)];
+    expect(due(compactor, next)).toBe(true);
+
+    await compactIn(compactor, next);
+
+    expect(sent).toHaveLength(1);
+  });
+
+  it("does not count a prune for the thrash guard", async () => {
+    const { compactor, stops } = pruning();
+    const { transcript } = await pruneIn(compactor, prunable());
+    // A summary compaction right after the prune makes the count one.
+    const summarized = await compactIn(compactor, [
+      ...transcript,
+      user("And the tests"),
+      reporting(2_000),
+    ]);
+
+    // The next compaction is still allowed: a counted prune would have made the count two.
+    expect(due(compactor, [...summarized, user("More"), reporting(2_000)])).toBe(true);
+    expect(stops()).toBe(0);
+  });
+
+  it("cuts each replacement from the redacted content", async () => {
+    const secret = "sk-live-0123456789";
+    const { compactor } = pruning({ redact: (text) => text.replaceAll(secret, "[redacted]") });
+    const transcript = prunable();
+    const [, , read] = transcript;
+    if (read?.role !== "user" || typeof read.content === "string") throw new Error("no result");
+    transcript[2] = results({ id: "c2", content: `${secret}${LONG}` });
+
+    const { outcome } = await pruneIn(compactor, transcript);
+
+    expect(outcome.prunedToolResults[0]?.content.startsWith("[redacted]")).toBe(true);
   });
 });

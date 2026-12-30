@@ -1,6 +1,6 @@
 import type { AssistantMessage, ThinkingLevel, UserMessage } from "@coding-agent/ai";
 import type { JsonValue } from "./json.ts";
-import type { ModelPort, RunLimits } from "./ports.ts";
+import type { ModelPort, PrunedToolResult, RunLimits } from "./ports.ts";
 import type { AgentFailure, AgentFailureCode, AgentResult, UsageTotals } from "./result.ts";
 import type {
   AssistantMessageRef,
@@ -180,6 +180,12 @@ export type CompactionCompletedEvent = RunEventEnvelope<
         summary: UserMessage;
         cutPoint: number;
         usage?: UsageTotals;
+        details?: Readonly<Record<string, JsonValue>>;
+      }
+    | {
+        compactionId: string;
+        outcome: "pruned";
+        prunedToolResults: readonly PrunedToolResult[];
         details?: Readonly<Record<string, JsonValue>>;
       }
     | { compactionId: string; outcome: "failed"; failure: { message: string }; usage?: UsageTotals }

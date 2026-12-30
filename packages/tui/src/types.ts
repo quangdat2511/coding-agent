@@ -387,11 +387,15 @@ export type SessionViewEntry =
       // "threshold" and "overflow" are Automatic Compaction and Overflow Recovery inside an Agent
       // Run, "manual" a Manual Compaction between Coding Tasks.
       readonly reason: "threshold" | "overflow" | "manual";
-      // compaction_completed outcomes, plus "running" after compaction_started.
-      readonly status: "running" | "completed" | "failed" | "cancelled";
+      // compaction_completed outcomes, plus "running" after compaction_started. "pruned" is a
+      // prune of Tool Results, which has no notes and no cost (ADR 0013 §18.11).
+      readonly status: "running" | "completed" | "pruned" | "failed" | "cancelled";
       readonly failure?: { readonly message: string };
       readonly contextTokensBefore?: number;
       readonly contextTokensAfter?: number;
+      // The failed and the long Tool Results that a prune replaced.
+      readonly prunedFailed?: number;
+      readonly prunedLong?: number;
       readonly notes?: string;
       readonly readFiles?: readonly string[];
       readonly modifiedFiles?: readonly string[];

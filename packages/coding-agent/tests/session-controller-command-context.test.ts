@@ -985,6 +985,8 @@ describe("ExtensionCommandContext — sendMessage (triggerTurn: false and valida
       expect(recordTypes).toContain("extension_message");
       // extension_message appears after run-1's run_settled and before run-2's run_started.
       const extIdx = recordTypes.indexOf("extension_message");
+      // Not the reader's version 4: only the lines of a prune carry 4 (ADR 0013 §18.7).
+      expect(linesAfter[extIdx]?.schemaVersion).toBeLessThan(4);
       const firstRunSettledIdx = linesAfter.findIndex(
         (line) => line.record === "event" && line.type === "run_settled",
       );

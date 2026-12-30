@@ -665,7 +665,11 @@ Each line is a JSON object with a `schemaVersion`, a `record` and an ISO 8601 ti
 ([ADR 0009 §4](../../docs/adr/0009-multi-prompt-sessions-and-session-resume.md)). `src/session-file.ts`
 writes them. The `schemaVersion` is 2 on the `compaction` record and on the `event` lines of
 `compaction_started` and `compaction_completed`, and 1 on every other line, so a Session that never
-compacted stays readable by an older Coding Agent:
+compacted stays readable by an older Coding Agent. The lines of the model selection and of the
+Coding Tasks are version 3. A `compaction_completed` line or a `compaction` record whose outcome is
+`pruned` is version 4, so an older Coding Agent refuses to resume a Session that pruned instead of
+sending the original Tool Results again
+([ADR 0013 §18.7](../../docs/adr/0013-context-compaction.md)):
 
 | `record` | Content |
 | --- | --- |
@@ -676,7 +680,7 @@ compacted stays readable by an older Coding Agent:
 | `reasoning` | the reasoning that streamed for one Assistant Message, just before its `assistant_message_completed` |
 | `extension_entry` | state that an [Extension](#extensions) saved: the `extension` id, its `customType` and `data` |
 | `interrupted` | what closes an Agent Run that was cut off, added when the Session is reopened: its `runId`, one entry in `toolResults` for each Tool Call that had no result, and the `outcomeNote` for the model |
-| `compaction` | the end of a Manual Compaction, whatever its outcome: the data of `compaction_completed`, that is `compactionId`, `outcome`, the `summary` and `cutPoint` when it completed, the `failure` when it failed, and its `usage` and `details` |
+| `compaction` | the end of a Manual Compaction, whatever its outcome: the data of `compaction_completed`, that is `compactionId`, `outcome`, the `summary` and `cutPoint` when it completed, the `prunedToolResults` when it pruned, the `failure` when it failed, and its `usage` and `details` |
 
 Each line is appended as its event arrives, without an fsync, so a killed process loses at most the
 line being written. On Windows, where an antivirus or an indexer can hold the file for a moment, a
@@ -687,7 +691,7 @@ to the file. A Session that could not take its lock writes no file at all.
 
 `src/saved-session.ts` reads the file. It skips a line with an unknown `record`. A malformed last
 line is what a killed process left: it is ignored, and a reopened Session drops it before it appends
-its first line. A malformed line anywhere else makes the file damaged, and a `schemaVersion` above 2
+its first line. A malformed line anywhere else makes the file damaged, and a `schemaVersion` above 4
 makes it newer. Neither is ever written to.
 
 `src/session-transcript.ts` derives the Transcript of a reopened Session by a fold over the file in
@@ -719,7 +723,7 @@ files. Together these resolved values form the Effective Settings.
 | `cacheWarming` | `off`, `streaming`, `idle` | `idle` | `CODING_AGENT_CACHE_WARMING` | no | at once |
 | `notices.cacheWarming` | boolean | `false` | `CODING_AGENT_CACHE_WARMING_NOTICES` | yes | at once |
 | `steeringMode`, `followUpMode` | `one-at-a-time`, `all` | `one-at-a-time` | | yes | at the next boundary |
-| [`compaction.*`](#compaction-settings) | | | `CODING_AGENT_COMPACTION`, for `enabled` only | no | in the next Agent Run |
+| [`compaction.*`](#compaction-settings) | | | `CODING_AGENT_COMPACTION` for `enabled`, `CODING_AGENT_COMPACTION_PRUNING` for `toolResultPruning` | no | in the next Agent Run |
 | [`retry.*`](#transport-retry-settings) | | | | no | in the next Agent Run |
 | `defaultModel` | a Model Reference | none | | yes | at the next start |
 | `defaultThinkingLevel` | `off`, `low`, `medium`, `high`, `max` | none | | yes | at the next Session opening without a Model Turn |
@@ -799,8 +803,9 @@ shown.
 
 ### Compaction settings
 
-The `compaction` key holds the five settings of
-[ADR 0013 §5](../../docs/adr/0013-context-compaction.md). This example shows the defaults:
+The `compaction` key holds the six settings of
+[ADR 0013 §5 and §18.10](../../docs/adr/0013-context-compaction.md). This example shows the
+defaults:
 
 ```json
 {
@@ -809,7 +814,8 @@ The `compaction` key holds the five settings of
     "contextWindow": 1000000,
     "thresholdPercent": 75,
     "outputReserve": 16384,
-    "keptMessagesBudget": 20000
+    "keptMessagesBudget": 20000,
+    "toolResultPruning": true
   }
 }
 ```
@@ -817,6 +823,14 @@ The `compaction` key holds the five settings of
 - `enabled` is a JSON boolean. The variable `CODING_AGENT_COMPACTION` overrides it, and only it. The
   variable takes `true`, `1`, `false` or `0`, with case and surrounding whitespace ignored. A blank
   value counts as unset.
+- `toolResultPruning` is a JSON boolean. The variable `CODING_AGENT_COMPACTION_PRUNING` overrides
+  it, and only it, with the same values and rules as `CODING_AGENT_COMPACTION`. With `true`, an
+  Automatic Compaction past the Compaction Threshold first plans a Tool Result Pruning
+  (`src/compaction/tool-result-pruning.ts`). It shortens old failed Tool Results of more than 1,000
+  characters, then old successful ones of more than 4,000, oldest first, and stops at the Pruning
+  Goal, 80% of the Compaction Threshold. When it reaches the goal, no summary request is sent.
+  Otherwise the summary compaction runs as before. Overflow Recovery and Manual Compaction never
+  prune. With `false`, Coding Agent compacts as before this setting existed.
 - `contextWindow`, `outputReserve` and `keptMessagesBudget` are whole numbers above zero.
   `thresholdPercent` is a whole number from 50 to 100. No rule compares two of them.
 - `thresholdPercent` sets the Compaction Threshold. The threshold is `thresholdPercent` percent of
@@ -827,9 +841,9 @@ The `compaction` key holds the five settings of
 - `contextWindow` is the Context Window of a model that declares none. No bundled model declares a
   Context Window yet, but `models.json` can declare one for a model. A model that declares its own
   Context Window uses that value, and this setting does not change it.
-- All five keys work only in the Global Settings File. Each setting takes a valid value of the
+- All six keys work only in the Global Settings File. Each setting takes a valid value of the
   variable first, then a valid value of the file, then the default. A `compaction` value that is not
-  an object makes each of the five keys invalid. Coding Agent ignores a key that it does not know.
+  an object makes each of the six keys invalid. Coding Agent ignores a key that it does not know.
 - `src/compaction/settings.ts` describes them to the Settings Manager. The Agent Run factory reads
   them when an Agent Run opens and when a Manual Compaction starts, so a change never reaches work
   that is already running. `src/compaction/context-window.ts` (`contextWindowFor`) is the

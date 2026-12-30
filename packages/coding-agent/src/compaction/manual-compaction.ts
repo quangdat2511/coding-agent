@@ -26,6 +26,8 @@ export interface ManualCompactionRequest {
   readonly transcript: readonly Message[];
   // The latest compaction of the Transcript, when message 0 is its Compaction Summary.
   readonly latestCompaction: LatestCompaction | undefined;
+  // Where the messages after the latest compaction of either form begin, as the fold gives it.
+  readonly firstAfterCompaction?: number;
   // The indices of the Person Messages in `transcript`, as the Session file folds them. Left out,
   // every user message with string content counts, the safe side.
   readonly personMessages?: readonly number[];
@@ -68,7 +70,15 @@ function hasNothingToCompact({
 
 export function createManualCompaction(binding: ManualCompactionBinding): CompactSession {
   const begin: CompactSession = (
-    { systemPrompt, transcript, latestCompaction, personMessages, focus, telemetry },
+    {
+      systemPrompt,
+      transcript,
+      latestCompaction,
+      firstAfterCompaction,
+      personMessages,
+      focus,
+      telemetry,
+    },
     signal,
   ) => {
     const budget = keptMessagesBudgetFor(binding.keptMessagesBudget, binding.contextWindow);
@@ -82,6 +92,7 @@ export function createManualCompaction(binding: ManualCompactionBinding): Compac
       contextWindow: binding.contextWindow,
       repoRoot: binding.repoRoot,
       latestCompaction,
+      ...(firstAfterCompaction === undefined ? {} : { firstAfterCompaction }),
       // A Manual Compaction runs between Coding Tasks, so it has no current prompt. The earlier
       // prompts and Steers go in `<user_messages>`.
       currentTask: undefined,
@@ -123,8 +134,8 @@ export function createManualCompaction(binding: ManualCompactionBinding): Compac
           }
           return result.outcome.then((out) => {
             if (out.outcome === "failed") return failed();
-            if (out.outcome === "cancelled") {
-              span.setAttributes({ "coding_agent.compaction.outcome": "cancelled" });
+            if (out.outcome === "cancelled" || out.outcome === "pruned") {
+              span.setAttributes({ "coding_agent.compaction.outcome": out.outcome });
               return;
             }
             span.setAttributes({

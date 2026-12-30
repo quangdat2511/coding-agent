@@ -2005,6 +2005,34 @@
                 },
                 "outcome": {
                   "type": "string",
+                  "const": "pruned"
+                },
+                "prunedToolResults": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/definitions/PrunedToolResult"
+                  }
+                },
+                "details": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "$ref": "#/definitions/JsonValue"
+                  }
+                }
+              },
+              "required": ["compactionId", "outcome", "prunedToolResults"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "subscriptionBacked": {
+                  "type": "boolean"
+                },
+                "compactionId": {
+                  "type": "string"
+                },
+                "outcome": {
+                  "type": "string",
                   "const": "failed"
                 },
                 "failure": {
@@ -2045,6 +2073,24 @@
         }
       },
       "required": ["runId", "sequence", "occurredAt", "type", "data"]
+    },
+    "PrunedToolResult": {
+      "type": "object",
+      "properties": {
+        "index": {
+          "type": "number",
+          "description": "The message in request.transcript that holds the tool_result block."
+        },
+        "providerToolCallId": {
+          "type": "string",
+          "description": "The block's toolCallId, which the provider assigned (ADR 0013 §18.6)."
+        },
+        "content": {
+          "type": "string",
+          "description": "The new content of the block."
+        }
+      },
+      "required": ["index", "providerToolCallId", "content"]
     },
     "SessionReasoning": {
       "type": "object",
@@ -2171,6 +2217,41 @@
             }
           },
           "required": ["compactionId", "cutPoint", "occurredAt", "outcome", "summary", "type"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "subscriptionBacked": {
+              "type": "boolean"
+            },
+            "compactionId": {
+              "type": "string"
+            },
+            "outcome": {
+              "type": "string",
+              "const": "pruned"
+            },
+            "prunedToolResults": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/PrunedToolResult"
+              }
+            },
+            "details": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/definitions/JsonValue"
+              }
+            },
+            "occurredAt": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "compaction"
+            }
+          },
+          "required": ["compactionId", "occurredAt", "outcome", "prunedToolResults", "type"]
         },
         {
           "type": "object",

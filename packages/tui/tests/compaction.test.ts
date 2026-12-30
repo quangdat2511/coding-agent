@@ -311,3 +311,35 @@ describe("Ctrl+O", () => {
     expect(viewport(terminal)).toContain("compaction [running, automatic]");
   });
 });
+
+describe("a pruned compaction row", () => {
+  const pruned = (fields: Partial<Compaction> = {}): Compaction =>
+    compaction({
+      status: "pruned",
+      contextTokensBefore: 152_300,
+      contextTokensAfter: 111_200,
+      prunedFailed: 3,
+      prunedLong: 2,
+      ...fields,
+    });
+
+  it("shows the token change and the counts on one row, with no cost and no notes", () => {
+    expect(layout(pruned(), 120, "expanded")).toEqual([
+      "compaction [pruned, automatic] 152k → 111k tokens · 3 failed and 2 long tool results",
+    ]);
+    expect(hasCompactionNotes(pruned({ notes: "notes" }))).toBe(false);
+  });
+
+  it("leaves out a count of zero", () => {
+    expect(layout(pruned({ prunedFailed: 0, prunedLong: 4 }), 120)).toEqual([
+      "compaction [pruned, automatic] 152k → 111k tokens · 4 long tool results",
+    ]);
+    expect(layout(pruned({ prunedFailed: 1, prunedLong: 0 }), 120)).toEqual([
+      "compaction [pruned, automatic] 152k → 111k tokens · 1 failed tool result",
+    ]);
+  });
+
+  it("shows only the header without details", () => {
+    expect(layout(compaction({ status: "pruned" }))).toEqual(["compaction [pruned, automatic]"]);
+  });
+});

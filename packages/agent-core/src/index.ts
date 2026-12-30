@@ -1,5 +1,5 @@
 export type * from "./compaction.ts";
-export { applyCompaction, withoutBoundReasoning } from "./compaction.ts";
+export { applyCompaction, applyPruning, withoutBoundReasoning } from "./compaction.ts";
 export type * from "./events.ts";
 export type * from "./json.ts";
 export { openAgentRun } from "./open-run.ts";

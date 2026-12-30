@@ -431,3 +431,74 @@ describe.skipIf(!cleanChain)("compaction in a headless run", () => {
     TEST_MS,
   );
 });
+
+// The Coding Task of MANUAL_RUN reads docs/test-plan.md, then the task file reads both documents.
+// Before the third Model Turn of the second task, the Context Tokens pass the threshold of 16,000.
+// The read of the first task lies before the Protected Start, and pruning it alone reaches the
+// Pruning Goal of 12,800, so the port sends no summary request (ADR 0013 §18).
+const PRUNED_SESSION = [
+  MANUAL_RUN.readTestPlan,
+  MANUAL_RUN.answer,
+  COMPACTION_RUN.readDesign,
+  COMPACTION_RUN.readTestPlan,
+  COMPACTION_RUN.answer,
+];
+const PRUNE_MARKER = "characters of this tool output were pruned to save context.";
+// A Compaction Summary as a message. The system prompt names the tag too, so the bare tag is no sign.
+const SUMMARY_MESSAGE = '"text":"<compaction_summary>';
+
+describe("Tool Result Pruning in a Session", () => {
+  it(
+    "prunes an old read instead of a summary, and resumes from the Session file to the same Transcript",
+    async () => {
+      await withFolders(async (folders) => {
+        const { root, home, sentDir } = folders;
+        let before: ReturnType<typeof compactions> = [];
+        await withAgent(folders, PRUNED_SESSION, async (agent) => {
+          await runCodingTask(agent, MANUAL_RUN.task);
+          const done = await runCodingTask(agent, task);
+          expect(outcomes(done)).toEqual(["succeeded", "succeeded"]);
+          before = compactions(done);
+          expect(before).toEqual([
+            expect.objectContaining({ reason: "threshold", status: "pruned", prunedLong: 1 }),
+          ]);
+          expect((await screenOf(done)).join("\n")).toMatch(
+            /compaction \[pruned, automatic\] \d+k → \d+k tokens · 1 long tool result/,
+          );
+          await quit(agent);
+        });
+
+        const bodies = await sentBodies(sentDir);
+        expect(bodies).toHaveLength(5);
+        const afterPrune = bodies[4] ?? "";
+        expect(bodies.some((body) => body.includes(SUMMARY_MESSAGE))).toBe(false);
+        expect(afterPrune).toContain(PRUNE_MARKER);
+        // The read of the second task is a Protected Message, so it is sent whole.
+        expect(afterPrune).toContain(DESIGN_LINE);
+
+        const lines = await savedLines(sessionsFolder(home, root));
+        expect(
+          lines.filter(({ schemaVersion }) => schemaVersion === 4).map(({ type }) => type),
+        ).toEqual(["compaction_completed"]);
+
+        const resumedDir = `${sentDir}-resumed`;
+        await withAgent(
+          folders,
+          [COMPACTION_RUN.answer],
+          async (agent) => {
+            const resumed = await mounted(agent);
+            expect(compactions(resumed)).toEqual(before);
+            await runCodingTask(agent, "Which file did you read last?");
+            await quit(agent);
+          },
+          { args: ["--continue"], sentDir: resumedDir },
+        );
+        const [next, ...more] = await sentBodies(resumedDir);
+        expect(more).toEqual([]);
+        expect(next).toContain(PRUNE_MARKER);
+        expect(next).not.toContain(SUMMARY_MESSAGE);
+      });
+    },
+    TEST_MS,
+  );
+});

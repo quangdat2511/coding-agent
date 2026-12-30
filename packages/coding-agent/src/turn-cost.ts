@@ -163,6 +163,8 @@ export async function collectRunCost(
 
 function requestUsageOf(event: RunEvent): UsageTotals | undefined {
   if (event.type === "model_turn_completed") return event.data.usage;
-  if (event.type === "compaction_completed") return event.data.usage;
+  if (event.type === "compaction_completed") {
+    return "usage" in event.data ? event.data.usage : undefined;
+  }
   return undefined;
 }

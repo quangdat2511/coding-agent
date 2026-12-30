@@ -62,9 +62,30 @@ telling the model how that Coding Task ended.
 _Avoid_: System message, interruption marker, status message
 
 **Compaction**:
-Replacing the messages before the Cut Point of a Transcript with one Compaction Summary, so that
-later model requests fit the Context Window.
-_Avoid_: Summarization, truncation, pruning, memory
+Making a Transcript smaller so that later model requests fit the Context Window, in one of two
+forms. A summary compaction replaces the messages before the Cut Point with one Compaction Summary.
+A Tool Result Pruning replaces the content of chosen Tool Results and keeps every message.
+_Avoid_: Summarization, truncation, memory
+
+**Tool Result Pruning**:
+The form of Compaction that replaces the content of chosen Tool Results that the model already
+answered with shorter text. The Tool Call and its Tool Result stay.
+_Avoid_: Pruning (alone, for a summary compaction), clearing, tool result truncation
+
+**Pruned Tool Result**:
+A Tool Result whose content a Tool Result Pruning replaced.
+_Avoid_: Cleared result, cut result
+
+**Protected Messages**:
+The messages from the Protected Start on, which a Tool Result Pruning never changes: from the Cut
+Point that a summary compaction would choose, or from the second-newest Assistant Message, whichever
+comes first.
+_Avoid_: Protected tail, recent turns
+
+**Pruning Goal**:
+The Context Tokens that a Tool Result Pruning must reach to stand in for the summary request: 80% of
+the Compaction Threshold, rounded down.
+_Avoid_: Prune target, clear_at_least
 
 **Compaction Summary**:
 The user message, normally written by the model, that stands in for the messages a Compaction
@@ -76,7 +97,7 @@ The first message a Compaction keeps. Every message before it is replaced.
 _Avoid_: Boundary, split point, first kept entry
 
 **Kept Messages**:
-The messages from the Cut Point on. A Compaction keeps their text, Tool Calls and Tool Results word
+The messages from the Cut Point on. A summary compaction keeps their text, Tool Calls and Tool Results word
 for word, and empties the Reasoning Blocks of Claude models.
 _Avoid_: Kept tail, recent history
 
