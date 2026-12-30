@@ -2941,18 +2941,16 @@ export function createSessionController(options: SessionControllerOptions): Sess
             promptTemplates,
           );
           if (options.diagnostics !== undefined) {
-            const keptKeyTable = options.diagnostics.store
+            const keptKeybindings = options.diagnostics.store
               .snapshot()
-              .resourceDiagnostics.filter(
-                (item) => item.subsystem === "keybindings" && item.code !== "keybindings_file",
-              );
+              .resourceDiagnostics.filter((item) => item.subsystem === "keybindings");
             publishResourceDiagnostics(
               [
                 ...reloadSettingsDiagnostics,
                 ...(result.diagnostics ?? []),
                 ...registryNotices.map((notice) => fromSlashCommandNotice(notice, "reload")),
               ],
-              [...(result.silentDiagnostics ?? []), ...keptKeyTable],
+              [...(result.silentDiagnostics ?? []), ...keptKeybindings],
             );
           } else {
             for (const item of result.notices ?? []) {

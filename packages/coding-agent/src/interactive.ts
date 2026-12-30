@@ -524,7 +524,12 @@ export async function runInteractiveWithDirectory(
       return refuse(initialTools.message);
     }
     for (const text of initialTools.notices) {
-      startupNotices.push({ text: redact(text), tone: "warning" });
+      startupDiagnostics.push({
+        severity: "warning",
+        phase: "startup",
+        subsystem: "settings",
+        message: redact(text),
+      });
     }
     // Resolved at each call, so an Extension Reload or a sign-in needs no other step.
     const scopedModels = createScopedModels(
