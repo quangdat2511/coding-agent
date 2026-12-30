@@ -296,6 +296,14 @@ export type ClientAction =
   | { readonly type: "show_hotkeys" }
   | { readonly type: "confirm_new"; readonly count: number }
   | { readonly type: "confirm_quit"; readonly count: number };
+export type SubmitOutcome =
+  | { readonly runId: string }
+  | { readonly itemId: string }
+  | {
+      readonly handled: true;
+      readonly clientAction?: ClientAction;
+      readonly exportedPath?: string;
+    };
 // An Action named an id that is no longer queued (ADR 0009 §3.7): a run took it as a Steer, it
 // started as a Follow-up, or it was deleted, dequeued, discarded or never issued.
 type Gone =
@@ -374,13 +382,7 @@ export interface ControllerActions {
     readonly args: { readonly text: string; readonly kind: QueuedKind };
     readonly reply: Promise<
       Reply<
-        | { readonly runId: string }
-        | { readonly itemId: string }
-        | {
-            readonly handled: true;
-            readonly clientAction?: ClientAction;
-            readonly exportedPath?: string;
-          },
+        SubmitOutcome,
         | EmptyText
         | RunActive
         | Compacting

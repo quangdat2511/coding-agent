@@ -21,6 +21,8 @@
     "check:model-catalogs": "bun run scripts/check-model-catalogs.ts",
     "update:telemetry-schema": "bun run scripts/generate-telemetry-schema-doc.ts",
     "check:telemetry-schema": "bun run scripts/generate-telemetry-schema-doc.ts --check",
+    "update:rpc-schema": "bun run scripts/generate-rpc-schema.ts",
+    "check:rpc-schema": "bun run scripts/generate-rpc-schema.ts --check",
     "update:managed-tools": "bun run scripts/update-managed-tools.ts",
     "update:openrouter-models": "bun run scripts/update-openrouter-models.ts",
     "check:fix": "biome check --write .",
@@ -33,6 +35,7 @@
     "acorn": "^8.18.0",
     "acorn-walk": "^8.3.5",
     "lefthook": "^2.1.10",
+    "ts-json-schema-generator": "2.10.0",
     "typescript": "^7.0.2"
   },
   "patchedDependencies": {

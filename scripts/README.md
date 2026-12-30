@@ -78,6 +78,27 @@ Also verified: `require("@coding-agent/ai")`, `import("@coding-agent/ai")`, and
 `"@coding-agent/ai"` passes. These checks inspect reachable emitted code, not unused source imports
 or computed module specifiers.
 
+## RPC schema
+
+`scripts/generate-rpc-schema.ts` writes the JSON Schema of the RPC protocol
+([ADR 0025 §5.10](../docs/adr/0025-rpc-mode.md)) from the types in
+`packages/coding-agent/src/rpc/protocol.ts`, with `ts-json-schema-generator`. The two files are
+beside the types:
+
+| File | Content |
+| --- | --- |
+| `program-messages.schema.json` | what the program sends. It refuses unknown fields. |
+| `agent-messages.schema.json` | what the agent sends. It allows added fields. `RpcResults` and `RpcRefusals` in its `definitions` give the result and the refusals of each method. |
+
+Run `bun run update:rpc-schema` after a change to those types or to a type that they use, such as
+`ControllerState` or a Run Event, and commit the result. CI runs `bun run check:rpc-schema`, which
+exits 1 and names each file that does not match the types.
+
+The generator stays on version 2, because version 3 starts its compiler in a way that needs Node.
+Version 2 does not follow every TypeScript rule: a conditional type over a union is not applied to
+each member. So read the schema diff after adding a type that computes another one, and add its
+values to `packages/coding-agent/tests/rpc/schema.test.ts`.
+
 ## Tools child-process launch check
 
 `bun run ci:check` also enforces CDA-68's shared launch path through Biome. The `tools` package

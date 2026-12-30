@@ -1,0 +1,516 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$ref": "#/definitions/RpcRequest",
+  "definitions": {
+    "RpcRequest": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "params": {
+              "$ref": "#/definitions/InitializeParams"
+            },
+            "jsonrpc": {
+              "type": "string",
+              "const": "2.0"
+            },
+            "id": {
+              "$ref": "#/definitions/RpcId"
+            },
+            "method": {
+              "type": "string",
+              "const": "initialize"
+            }
+          },
+          "required": ["id", "jsonrpc", "method", "params"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "params": {
+              "type": "object",
+              "properties": {
+                "text": {
+                  "type": "string"
+                },
+                "kind": {
+                  "$ref": "#/definitions/QueuedKind"
+                }
+              },
+              "required": ["text", "kind"],
+              "additionalProperties": false
+            },
+            "jsonrpc": {
+              "type": "string",
+              "const": "2.0"
+            },
+            "id": {
+              "$ref": "#/definitions/RpcId"
+            },
+            "method": {
+              "type": "string",
+              "const": "session.submit"
+            }
+          },
+          "required": ["id", "jsonrpc", "method", "params"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "params": {
+              "type": "object",
+              "properties": {
+                "compactionId": {
+                  "type": "string"
+                }
+              },
+              "required": ["compactionId"],
+              "additionalProperties": false
+            },
+            "jsonrpc": {
+              "type": "string",
+              "const": "2.0"
+            },
+            "id": {
+              "$ref": "#/definitions/RpcId"
+            },
+            "method": {
+              "type": "string",
+              "const": "compaction.cancel"
+            }
+          },
+          "required": ["id", "jsonrpc", "method", "params"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "params": {
+              "type": "object",
+              "properties": {
+                "runId": {
+                  "type": "string"
+                }
+              },
+              "required": ["runId"],
+              "additionalProperties": false
+            },
+            "jsonrpc": {
+              "type": "string",
+              "const": "2.0"
+            },
+            "id": {
+              "$ref": "#/definitions/RpcId"
+            },
+            "method": {
+              "type": "string",
+              "const": "run.cancel"
+            }
+          },
+          "required": ["id", "jsonrpc", "method", "params"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "params": {
+              "type": "object",
+              "properties": {
+                "runId": {
+                  "type": "string"
+                },
+                "approvalId": {
+                  "type": "string"
+                },
+                "decision": {
+                  "type": "string",
+                  "enum": ["allow", "deny"]
+                },
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "required": ["runId", "approvalId", "decision"],
+              "additionalProperties": false
+            },
+            "jsonrpc": {
+              "type": "string",
+              "const": "2.0"
+            },
+            "id": {
+              "$ref": "#/definitions/RpcId"
+            },
+            "method": {
+              "type": "string",
+              "const": "run.resolveApproval"
+            }
+          },
+          "required": ["id", "jsonrpc", "method", "params"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "params": {
+              "type": "object",
+              "properties": {
+                "dialogId": {
+                  "type": "string"
+                },
+                "value": {
+                  "type": ["string", "boolean", "null"]
+                }
+              },
+              "required": ["dialogId", "value"],
+              "additionalProperties": false
+            },
+            "jsonrpc": {
+              "type": "string",
+              "const": "2.0"
+            },
+            "id": {
+              "$ref": "#/definitions/RpcId"
+            },
+            "method": {
+              "type": "string",
+              "const": "dialog.resolve"
+            }
+          },
+          "required": ["id", "jsonrpc", "method", "params"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "params": {
+              "type": "object",
+              "properties": {
+                "choice": {
+                  "$ref": "#/definitions/ProjectTrustChoice"
+                }
+              },
+              "required": ["choice"],
+              "additionalProperties": false
+            },
+            "jsonrpc": {
+              "type": "string",
+              "const": "2.0"
+            },
+            "id": {
+              "$ref": "#/definitions/RpcId"
+            },
+            "method": {
+              "type": "string",
+              "const": "trust.decide"
+            }
+          },
+          "required": ["id", "jsonrpc", "method", "params"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "params": {
+              "$ref": "#/definitions/ModelId"
+            },
+            "jsonrpc": {
+              "type": "string",
+              "const": "2.0"
+            },
+            "id": {
+              "$ref": "#/definitions/RpcId"
+            },
+            "method": {
+              "type": "string",
+              "const": "model.select"
+            }
+          },
+          "required": ["id", "jsonrpc", "method", "params"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "params": {
+              "type": "object",
+              "properties": {
+                "level": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/definitions/ThinkingLevel"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "expectedSelectionRevision": {
+                  "type": "number"
+                }
+              },
+              "required": ["level"],
+              "additionalProperties": false
+            },
+            "jsonrpc": {
+              "type": "string",
+              "const": "2.0"
+            },
+            "id": {
+              "$ref": "#/definitions/RpcId"
+            },
+            "method": {
+              "type": "string",
+              "const": "thinking.set"
+            }
+          },
+          "required": ["id", "jsonrpc", "method", "params"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "params": {
+              "type": "object",
+              "properties": {
+                "itemId": {
+                  "type": "string"
+                }
+              },
+              "required": ["itemId"],
+              "additionalProperties": false
+            },
+            "jsonrpc": {
+              "type": "string",
+              "const": "2.0"
+            },
+            "id": {
+              "$ref": "#/definitions/RpcId"
+            },
+            "method": {
+              "type": "string",
+              "const": "queue.sendNow"
+            }
+          },
+          "required": ["id", "jsonrpc", "method", "params"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "params": {
+              "type": "object",
+              "properties": {
+                "itemId": {
+                  "type": "string"
+                }
+              },
+              "required": ["itemId"],
+              "additionalProperties": false
+            },
+            "jsonrpc": {
+              "type": "string",
+              "const": "2.0"
+            },
+            "id": {
+              "$ref": "#/definitions/RpcId"
+            },
+            "method": {
+              "type": "string",
+              "const": "queue.delete"
+            }
+          },
+          "required": ["id", "jsonrpc", "method", "params"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "params": {
+              "type": "object",
+              "properties": {
+                "focus": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            },
+            "jsonrpc": {
+              "type": "string",
+              "const": "2.0"
+            },
+            "id": {
+              "$ref": "#/definitions/RpcId"
+            },
+            "method": {
+              "type": "string",
+              "const": "session.compact"
+            }
+          },
+          "required": ["id", "jsonrpc", "method"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "params": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            },
+            "jsonrpc": {
+              "type": "string",
+              "const": "2.0"
+            },
+            "id": {
+              "$ref": "#/definitions/RpcId"
+            },
+            "method": {
+              "type": "string",
+              "const": "session.export"
+            }
+          },
+          "required": ["id", "jsonrpc", "method"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "params": {
+              "type": "object",
+              "additionalProperties": {
+                "not": {}
+              }
+            },
+            "jsonrpc": {
+              "type": "string",
+              "const": "2.0"
+            },
+            "id": {
+              "$ref": "#/definitions/RpcId"
+            },
+            "method": {
+              "type": "string",
+              "const": "model.list"
+            }
+          },
+          "required": ["id", "jsonrpc", "method"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "params": {
+              "type": "object",
+              "additionalProperties": {
+                "not": {}
+              }
+            },
+            "jsonrpc": {
+              "type": "string",
+              "const": "2.0"
+            },
+            "id": {
+              "$ref": "#/definitions/RpcId"
+            },
+            "method": {
+              "type": "string",
+              "const": "queue.dequeue"
+            }
+          },
+          "required": ["id", "jsonrpc", "method"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "params": {
+              "type": "object",
+              "additionalProperties": {
+                "not": {}
+              }
+            },
+            "jsonrpc": {
+              "type": "string",
+              "const": "2.0"
+            },
+            "id": {
+              "$ref": "#/definitions/RpcId"
+            },
+            "method": {
+              "type": "string",
+              "const": "extensions.reload"
+            }
+          },
+          "required": ["id", "jsonrpc", "method"]
+        }
+      ]
+    },
+    "InitializeParams": {
+      "type": "object",
+      "properties": {
+        "protocolVersion": {
+          "type": "integer"
+        },
+        "client": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "version": {
+              "type": "string"
+            }
+          },
+          "required": ["name", "version"],
+          "additionalProperties": false
+        },
+        "dialogs": {
+          "type": "boolean"
+        },
+        "history": {
+          "type": "boolean"
+        },
+        "parentId": {
+          "type": "string"
+        }
+      },
+      "required": ["protocolVersion", "client", "dialogs"],
+      "additionalProperties": false
+    },
+    "RpcId": {
+      "type": ["string", "number"]
+    },
+    "QueuedKind": {
+      "type": "string",
+      "enum": ["steer", "followUp"]
+    },
+    "ProjectTrustChoice": {
+      "type": "string",
+      "enum": ["trust", "trust_session", "distrust", "later"]
+    },
+    "ModelId": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": ["provider", "id"],
+      "additionalProperties": false
+    },
+    "ThinkingLevel": {
+      "type": "string",
+      "enum": ["off", "low", "medium", "high", "max"]
+    }
+  }
+}

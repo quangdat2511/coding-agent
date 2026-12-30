@@ -1,0 +1,4591 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "RpcAgentMessage": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/RpcSuccess"
+        },
+        {
+          "$ref": "#/definitions/RpcFailure"
+        },
+        {
+          "$ref": "#/definitions/RpcNotification"
+        }
+      ]
+    },
+    "RpcSuccess": {
+      "type": "object",
+      "properties": {
+        "jsonrpc": {
+          "type": "string",
+          "const": "2.0"
+        },
+        "id": {
+          "$ref": "#/definitions/RpcId"
+        },
+        "result": {
+          "type": "object"
+        }
+      },
+      "required": ["jsonrpc", "id", "result"]
+    },
+    "RpcId": {
+      "type": ["string", "number"]
+    },
+    "RpcFailure": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "jsonrpc": {
+              "type": "string",
+              "const": "2.0"
+            },
+            "id": {
+              "$ref": "#/definitions/RpcId"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/RpcRefusalError"
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "number",
+                      "const": -32601
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": ["code", "message"]
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "number",
+                      "const": -32602
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "field": {
+                          "type": "string"
+                        }
+                      },
+                      "required": ["field"]
+                    }
+                  },
+                  "required": ["code", "message", "data"]
+                }
+              ]
+            }
+          },
+          "required": ["jsonrpc", "id", "error"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "jsonrpc": {
+              "type": "string",
+              "const": "2.0"
+            },
+            "id": {
+              "type": "null"
+            },
+            "error": {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "number",
+                  "enum": [-32700, -32600]
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": ["code", "message"]
+            }
+          },
+          "required": ["jsonrpc", "id", "error"]
+        }
+      ]
+    },
+    "RpcRefusalError": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "number",
+          "const": 1
+        },
+        "message": {
+          "type": "string"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "code": {
+              "type": "string"
+            }
+          },
+          "required": ["code"]
+        }
+      },
+      "required": ["code", "message", "data"]
+    },
+    "RpcNotification": {
+      "type": "object",
+      "properties": {
+        "jsonrpc": {
+          "type": "string",
+          "const": "2.0"
+        },
+        "method": {
+          "type": "string",
+          "const": "session.update"
+        },
+        "params": {
+          "$ref": "#/definitions/RpcUpdate"
+        }
+      },
+      "required": ["jsonrpc", "method", "params"]
+    },
+    "RpcUpdate": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "appended"
+            },
+            "entry": {
+              "$ref": "#/definitions/RpcLogEntry"
+            }
+          },
+          "required": ["type", "entry"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "state"
+            },
+            "state": {
+              "$ref": "#/definitions/RpcState"
+            }
+          },
+          "required": ["type", "state"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "commands"
+            },
+            "commands": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/SlashCommandEntry"
+              }
+            }
+          },
+          "required": ["type", "commands"]
+        }
+      ]
+    },
+    "RpcLogEntry": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/RunStartedEvent"
+        },
+        {
+          "$ref": "#/definitions/CancellationRequestedEvent"
+        },
+        {
+          "$ref": "#/definitions/RuntimeLimitReachedEvent"
+        },
+        {
+          "$ref": "#/definitions/SteerTakenEvent"
+        },
+        {
+          "$ref": "#/definitions/ModelTurnStartedEvent"
+        },
+        {
+          "$ref": "#/definitions/AssistantMessageStartedEvent"
+        },
+        {
+          "$ref": "#/definitions/AssistantContentDeltaEvent"
+        },
+        {
+          "$ref": "#/definitions/ModelTurnCompletedEvent"
+        },
+        {
+          "$ref": "#/definitions/CandidateCompletionDetectedEvent"
+        },
+        {
+          "$ref": "#/definitions/ToolCallQueuedEvent"
+        },
+        {
+          "$ref": "#/definitions/ApprovalRequestedEvent"
+        },
+        {
+          "$ref": "#/definitions/ApprovalResolvedEvent"
+        },
+        {
+          "$ref": "#/definitions/ToolExecutionStartedEvent"
+        },
+        {
+          "$ref": "#/definitions/ToolExecutionProgressEvent"
+        },
+        {
+          "$ref": "#/definitions/ToolCallCompletedEvent"
+        },
+        {
+          "$ref": "#/definitions/VerificationStartedEvent"
+        },
+        {
+          "$ref": "#/definitions/VerificationProgressEvent"
+        },
+        {
+          "$ref": "#/definitions/VerificationCompletedEvent"
+        },
+        {
+          "$ref": "#/definitions/CompactionStartedEvent"
+        },
+        {
+          "$ref": "#/definitions/CompactionCompletedEvent"
+        },
+        {
+          "$ref": "#/definitions/SessionReasoning"
+        },
+        {
+          "$ref": "#/definitions/SessionInterruptedRun"
+        },
+        {
+          "$ref": "#/definitions/CacheWarmUsageEntry"
+        },
+        {
+          "$ref": "#/definitions/SessionCompaction"
+        },
+        {
+          "$ref": "#/definitions/SessionExtensionMessage"
+        },
+        {
+          "$ref": "#/definitions/SessionSubmissionNotStarted"
+        },
+        {
+          "$ref": "#/definitions/SessionNotice"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "runId": {
+              "type": "string"
+            },
+            "sequence": {
+              "type": "number"
+            },
+            "occurredAt": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "assistant_message_completed"
+            },
+            "data": {
+              "type": "object",
+              "properties": {
+                "messageId": {
+                  "type": "string"
+                },
+                "outcome": {
+                  "$ref": "#/definitions/ModelTurnOutcome"
+                },
+                "failure": {
+                  "$ref": "#/definitions/AgentFailure"
+                },
+                "message": {
+                  "$ref": "#/definitions/RpcAssistantMessage"
+                }
+              },
+              "required": ["messageId", "outcome", "message"]
+            }
+          },
+          "required": ["runId", "sequence", "occurredAt", "type", "data"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "runId": {
+              "type": "string"
+            },
+            "sequence": {
+              "type": "number"
+            },
+            "occurredAt": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "run_settled"
+            },
+            "data": {
+              "type": "object",
+              "properties": {
+                "outcomeNote": {
+                  "$ref": "#/definitions/UserMessage"
+                },
+                "wordingFailure": {
+                  "type": "string"
+                },
+                "result": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "finalMessage": {
+                          "$ref": "#/definitions/RpcAssistantMessage"
+                        },
+                        "outcome": {
+                          "type": "string",
+                          "const": "succeeded"
+                        },
+                        "verification": {
+                          "$ref": "#/definitions/VerificationSummary"
+                        },
+                        "usage": {
+                          "$ref": "#/definitions/UsageTotals"
+                        },
+                        "workspaceChanged": {
+                          "type": "boolean"
+                        },
+                        "partialChangesPossible": {
+                          "type": "boolean"
+                        },
+                        "lastSequence": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "finalMessage",
+                        "lastSequence",
+                        "outcome",
+                        "partialChangesPossible",
+                        "usage",
+                        "verification",
+                        "workspaceChanged"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "finalMessage": {
+                          "$ref": "#/definitions/RpcAssistantMessage"
+                        },
+                        "outcome": {
+                          "type": "string",
+                          "const": "failed"
+                        },
+                        "failure": {
+                          "$ref": "#/definitions/AgentFailure"
+                        },
+                        "usage": {
+                          "$ref": "#/definitions/UsageTotals"
+                        },
+                        "verification": {
+                          "$ref": "#/definitions/VerificationSummary"
+                        },
+                        "workspaceChanged": {
+                          "type": "boolean"
+                        },
+                        "partialChangesPossible": {
+                          "type": "boolean"
+                        },
+                        "lastSequence": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "failure",
+                        "lastSequence",
+                        "outcome",
+                        "partialChangesPossible",
+                        "usage",
+                        "workspaceChanged"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "finalMessage": {
+                          "$ref": "#/definitions/RpcAssistantMessage"
+                        },
+                        "outcome": {
+                          "type": "string",
+                          "const": "cancelled"
+                        },
+                        "cancellation": {
+                          "type": "object",
+                          "properties": {
+                            "reason": {
+                              "type": "string"
+                            }
+                          }
+                        },
+                        "usage": {
+                          "$ref": "#/definitions/UsageTotals"
+                        },
+                        "verification": {
+                          "$ref": "#/definitions/VerificationSummary"
+                        },
+                        "workspaceChanged": {
+                          "type": "boolean"
+                        },
+                        "partialChangesPossible": {
+                          "type": "boolean"
+                        },
+                        "lastSequence": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "cancellation",
+                        "lastSequence",
+                        "outcome",
+                        "partialChangesPossible",
+                        "usage",
+                        "workspaceChanged"
+                      ]
+                    }
+                  ]
+                }
+              },
+              "required": ["result"]
+            }
+          },
+          "required": ["runId", "sequence", "occurredAt", "type", "data"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "usage": {
+              "$ref": "#/definitions/UsageTotals"
+            },
+            "type": {
+              "type": "string",
+              "const": "routing_call"
+            },
+            "occurredAt": {
+              "type": "string"
+            },
+            "callId": {
+              "type": "string"
+            },
+            "submissionId": {
+              "type": "string"
+            },
+            "virtualModel": {
+              "type": "object",
+              "properties": {
+                "provider": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                }
+              },
+              "required": ["provider", "id"]
+            },
+            "physicalModel": {
+              "type": "object",
+              "properties": {
+                "provider": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                }
+              },
+              "required": ["provider", "id"]
+            },
+            "subscriptionBacked": {
+              "type": "boolean"
+            },
+            "outcome": {
+              "type": "string",
+              "enum": ["completed", "failed", "cancelled"]
+            },
+            "accountingComplete": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "accountingComplete",
+            "callId",
+            "occurredAt",
+            "physicalModel",
+            "submissionId",
+            "type",
+            "virtualModel"
+          ]
+        }
+      ]
+    },
+    "RunStartedEvent": {
+      "type": "object",
+      "properties": {
+        "runId": {
+          "type": "string"
+        },
+        "sequence": {
+          "type": "number"
+        },
+        "occurredAt": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "run_started"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "task": {
+              "$ref": "#/definitions/CodingTask"
+            },
+            "carriedMessages": {
+              "type": "number"
+            }
+          },
+          "required": ["task", "carriedMessages"]
+        }
+      },
+      "required": ["runId", "sequence", "occurredAt", "type", "data"]
+    },
+    "CodingTask": {
+      "type": "object",
+      "properties": {
+        "objective": {
+          "type": "string"
+        }
+      },
+      "required": ["objective"]
+    },
+    "CancellationRequestedEvent": {
+      "type": "object",
+      "properties": {
+        "runId": {
+          "type": "string"
+        },
+        "sequence": {
+          "type": "number"
+        },
+        "occurredAt": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "cancellation_requested"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string"
+            },
+            "requestedFrom": {
+              "$ref": "#/definitions/CancellablePhase"
+            }
+          },
+          "required": ["requestedFrom"]
+        }
+      },
+      "required": ["runId", "sequence", "occurredAt", "type", "data"]
+    },
+    "CancellablePhase": {
+      "type": "string",
+      "enum": [
+        "ready",
+        "streaming_model",
+        "awaiting_approval",
+        "executing_tool",
+        "verifying",
+        "compacting"
+      ]
+    },
+    "RuntimeLimitReachedEvent": {
+      "type": "object",
+      "properties": {
+        "runId": {
+          "type": "string"
+        },
+        "sequence": {
+          "type": "number"
+        },
+        "occurredAt": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "runtime_limit_reached"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "$ref": "#/definitions/LimitKind"
+            },
+            "limit": {
+              "type": "number"
+            },
+            "observed": {
+              "type": "number"
+            }
+          },
+          "required": ["kind", "limit", "observed"]
+        }
+      },
+      "required": ["runId", "sequence", "occurredAt", "type", "data"]
+    },
+    "LimitKind": {
+      "type": "string",
+      "enum": [
+        "maxModelTurns",
+        "maxToolCalls",
+        "maxDurationMs",
+        "maxConsecutiveRecoverableFailures",
+        "maxCostUsd"
+      ]
+    },
+    "SteerTakenEvent": {
+      "type": "object",
+      "properties": {
+        "runId": {
+          "type": "string"
+        },
+        "sequence": {
+          "type": "number"
+        },
+        "occurredAt": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "steer_taken"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "steerId": {
+              "type": "string"
+            },
+            "message": {
+              "$ref": "#/definitions/UserMessage"
+            }
+          },
+          "required": ["steerId", "message"]
+        }
+      },
+      "required": ["runId", "sequence", "occurredAt", "type", "data"]
+    },
+    "UserMessage": {
+      "type": "object",
+      "properties": {
+        "role": {
+          "type": "string",
+          "const": "user"
+        },
+        "content": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "anyOf": [
+                  {
+                    "$ref": "#/definitions/TextBlock"
+                  },
+                  {
+                    "$ref": "#/definitions/ToolResultBlock"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "required": ["role", "content"]
+    },
+    "TextBlock": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "text"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": ["type", "text"]
+    },
+    "ToolResultBlock": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "tool_result"
+        },
+        "toolCallId": {
+          "type": "string"
+        },
+        "content": {
+          "type": "string"
+        },
+        "isError": {
+          "type": "boolean"
+        }
+      },
+      "required": ["type", "toolCallId", "content", "isError"]
+    },
+    "ModelTurnStartedEvent": {
+      "type": "object",
+      "properties": {
+        "runId": {
+          "type": "string"
+        },
+        "sequence": {
+          "type": "number"
+        },
+        "occurredAt": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "model_turn_started"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "modelTurnId": {
+              "type": "string"
+            },
+            "index": {
+              "type": "number"
+            },
+            "model": {
+              "$ref": "#/definitions/Model"
+            },
+            "thinkingLevel": {
+              "$ref": "#/definitions/ThinkingLevel"
+            }
+          },
+          "required": ["modelTurnId", "index", "model"]
+        }
+      },
+      "required": ["runId", "sequence", "occurredAt", "type", "data"]
+    },
+    "Model": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "capabilities": {
+          "$ref": "#/definitions/ModelCapabilities"
+        },
+        "cost": {
+          "$ref": "#/definitions/ModelCost"
+        },
+        "promptCache": {
+          "$ref": "#/definitions/PromptCacheLifetime"
+        },
+        "contextWindow": {
+          "type": "number"
+        },
+        "maxOutputTokens": {
+          "type": "number"
+        },
+        "thinkingLevels": {
+          "type": "object",
+          "properties": {
+            "off": {
+              "type": "string"
+            },
+            "low": {
+              "type": "string"
+            },
+            "medium": {
+              "type": "string"
+            },
+            "high": {
+              "type": "string"
+            },
+            "max": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "required": ["id", "name", "provider"]
+    },
+    "ModelCapabilities": {
+      "type": "object",
+      "properties": {
+        "parallelToolCallControl": {
+          "type": "boolean"
+        },
+        "cancellation": {
+          "type": "string",
+          "enum": ["client_abort_only", "native_in_flight"]
+        },
+        "toolArgumentDelivery": {
+          "type": "string",
+          "enum": ["streamed", "whole"]
+        },
+        "usageTiming": {
+          "type": "string",
+          "enum": ["incremental", "final"]
+        },
+        "serverSideTools": {
+          "type": "boolean"
+        },
+        "promptCacheKey": {
+          "type": "boolean"
+        },
+        "longCacheRetention": {
+          "type": "boolean"
+        },
+        "cacheControlBreakpoints": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "parallelToolCallControl",
+        "cancellation",
+        "toolArgumentDelivery",
+        "usageTiming",
+        "serverSideTools"
+      ]
+    },
+    "ModelCost": {
+      "type": "object",
+      "properties": {
+        "input": {
+          "type": "number"
+        },
+        "output": {
+          "type": "number"
+        },
+        "cacheRead": {
+          "type": "number"
+        },
+        "cacheWrite": {
+          "type": "number"
+        }
+      },
+      "required": ["input", "output", "cacheRead", "cacheWrite"]
+    },
+    "PromptCacheLifetime": {
+      "type": "object",
+      "properties": {
+        "short": {
+          "type": "number"
+        },
+        "long": {
+          "type": "number"
+        }
+      }
+    },
+    "ThinkingLevel": {
+      "type": "string",
+      "enum": ["off", "low", "medium", "high", "max"]
+    },
+    "AssistantMessageStartedEvent": {
+      "type": "object",
+      "properties": {
+        "runId": {
+          "type": "string"
+        },
+        "sequence": {
+          "type": "number"
+        },
+        "occurredAt": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "assistant_message_started"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "modelTurnId": {
+              "type": "string"
+            },
+            "messageId": {
+              "type": "string"
+            }
+          },
+          "required": ["modelTurnId", "messageId"]
+        }
+      },
+      "required": ["runId", "sequence", "occurredAt", "type", "data"]
+    },
+    "AssistantContentDeltaEvent": {
+      "type": "object",
+      "properties": {
+        "runId": {
+          "type": "string"
+        },
+        "sequence": {
+          "type": "number"
+        },
+        "occurredAt": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "assistant_content_delta"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "messageId": {
+              "type": "string"
+            },
+            "blockIndex": {
+              "type": "number"
+            },
+            "kind": {
+              "$ref": "#/definitions/DisplayContentKind"
+            },
+            "delta": {
+              "type": "string"
+            }
+          },
+          "required": ["messageId", "blockIndex", "kind", "delta"]
+        }
+      },
+      "required": ["runId", "sequence", "occurredAt", "type", "data"]
+    },
+    "DisplayContentKind": {
+      "type": "string",
+      "enum": ["text", "reasoning"]
+    },
+    "ModelTurnCompletedEvent": {
+      "type": "object",
+      "properties": {
+        "runId": {
+          "type": "string"
+        },
+        "sequence": {
+          "type": "number"
+        },
+        "occurredAt": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "model_turn_completed"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "modelTurnId": {
+              "type": "string"
+            },
+            "outcome": {
+              "$ref": "#/definitions/ModelTurnOutcome"
+            },
+            "usage": {
+              "$ref": "#/definitions/UsageTotals"
+            },
+            "failure": {
+              "$ref": "#/definitions/AgentFailure"
+            },
+            "subscriptionBacked": {
+              "type": "boolean"
+            }
+          },
+          "required": ["modelTurnId", "outcome", "usage"]
+        }
+      },
+      "required": ["runId", "sequence", "occurredAt", "type", "data"]
+    },
+    "ModelTurnOutcome": {
+      "type": "string",
+      "enum": ["completed", "failed", "cancelled"]
+    },
+    "UsageTotals": {
+      "type": "object",
+      "properties": {
+        "inputTokens": {
+          "type": "number"
+        },
+        "outputTokens": {
+          "type": "number"
+        },
+        "cachedInputTokens": {
+          "type": "number"
+        },
+        "cacheWriteTokens": {
+          "type": "number"
+        },
+        "cacheWrite1hTokens": {
+          "type": "number"
+        },
+        "reasoningTokens": {
+          "type": "number"
+        },
+        "cost": {
+          "$ref": "#/definitions/UsageCost"
+        }
+      },
+      "required": ["inputTokens", "outputTokens"]
+    },
+    "UsageCost": {
+      "type": "object",
+      "properties": {
+        "input": {
+          "type": "number"
+        },
+        "output": {
+          "type": "number"
+        },
+        "cacheRead": {
+          "type": "number"
+        },
+        "cacheWrite": {
+          "type": "number"
+        },
+        "total": {
+          "type": "number"
+        },
+        "totalFromProvider": {
+          "type": "number"
+        }
+      },
+      "required": ["input", "output", "cacheRead", "cacheWrite", "total"]
+    },
+    "AgentFailure": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "code": {
+              "type": "string",
+              "const": "MODEL_FAILURE"
+            },
+            "message": {
+              "type": "string"
+            },
+            "details": {
+              "$ref": "#/definitions/ModelFailureDetails"
+            }
+          },
+          "required": ["code", "message", "details"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "code": {
+              "type": "string",
+              "enum": [
+                "MODEL_PROTOCOL_ERROR",
+                "LIMIT_EXCEEDED",
+                "VERIFICATION_FAILED",
+                "CANCELLATION_TIMEOUT",
+                "INTERNAL_ERROR"
+              ]
+            },
+            "message": {
+              "type": "string"
+            },
+            "details": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/definitions/JsonValue"
+              }
+            }
+          },
+          "required": ["code", "message"]
+        }
+      ]
+    },
+    "ModelFailureDetails": {
+      "type": "object",
+      "properties": {
+        "phase": {
+          "$ref": "#/definitions/ModelFailurePhase"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "rawReason": {
+          "type": "string"
+        },
+        "httpStatus": {
+          "type": "number"
+        }
+      },
+      "required": ["phase", "reason"]
+    },
+    "ModelFailurePhase": {
+      "type": "string",
+      "enum": ["request", "stream", "finish"]
+    },
+    "JsonValue": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "string"
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/JsonValue"
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/JsonValue"
+          }
+        }
+      ]
+    },
+    "CandidateCompletionDetectedEvent": {
+      "type": "object",
+      "properties": {
+        "runId": {
+          "type": "string"
+        },
+        "sequence": {
+          "type": "number"
+        },
+        "occurredAt": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "candidate_completion_detected"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "modelTurnId": {
+              "type": "string"
+            },
+            "messageId": {
+              "type": "string"
+            }
+          },
+          "required": ["modelTurnId", "messageId"]
+        }
+      },
+      "required": ["runId", "sequence", "occurredAt", "type", "data"]
+    },
+    "ToolCallQueuedEvent": {
+      "type": "object",
+      "properties": {
+        "runId": {
+          "type": "string"
+        },
+        "sequence": {
+          "type": "number"
+        },
+        "occurredAt": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "tool_call_queued"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "modelTurnId": {
+              "type": "string"
+            },
+            "queueIndex": {
+              "type": "number"
+            },
+            "toolCall": {
+              "$ref": "#/definitions/NormalizedToolCall"
+            }
+          },
+          "required": ["modelTurnId", "queueIndex", "toolCall"]
+        }
+      },
+      "required": ["runId", "sequence", "occurredAt", "type", "data"]
+    },
+    "NormalizedToolCall": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "providerId": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "arguments": {
+          "type": "string"
+        }
+      },
+      "required": ["id", "name", "arguments"]
+    },
+    "ApprovalRequestedEvent": {
+      "type": "object",
+      "properties": {
+        "runId": {
+          "type": "string"
+        },
+        "sequence": {
+          "type": "number"
+        },
+        "occurredAt": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "approval_requested"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "approvalId": {
+              "type": "string"
+            },
+            "summary": {
+              "type": "string"
+            },
+            "policy": {
+              "$ref": "#/definitions/ApprovalPolicy"
+            },
+            "toolCallId": {
+              "type": "string"
+            }
+          },
+          "required": ["approvalId", "summary", "policy", "toolCallId"]
+        }
+      },
+      "required": ["runId", "sequence", "occurredAt", "type", "data"]
+    },
+    "ApprovalPolicy": {
+      "type": "string",
+      "enum": ["ask", "auto-approve"]
+    },
+    "ApprovalResolvedEvent": {
+      "type": "object",
+      "properties": {
+        "runId": {
+          "type": "string"
+        },
+        "sequence": {
+          "type": "number"
+        },
+        "occurredAt": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "approval_resolved"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "approvalId": {
+              "type": "string"
+            },
+            "toolCallId": {
+              "type": "string"
+            },
+            "status": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/ApprovalStatus"
+                },
+                {
+                  "type": "string",
+                  "const": "cancelled"
+                }
+              ]
+            },
+            "decidedBy": {
+              "$ref": "#/definitions/ApprovalDecider"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": ["approvalId", "toolCallId", "status", "decidedBy"]
+        }
+      },
+      "required": ["runId", "sequence", "occurredAt", "type", "data"]
+    },
+    "ApprovalStatus": {
+      "type": "string",
+      "enum": ["allowed", "denied", "auto_approved"]
+    },
+    "ApprovalDecider": {
+      "type": "string",
+      "enum": ["user", "policy"]
+    },
+    "ToolExecutionStartedEvent": {
+      "type": "object",
+      "properties": {
+        "runId": {
+          "type": "string"
+        },
+        "sequence": {
+          "type": "number"
+        },
+        "occurredAt": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "tool_execution_started"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "toolCallId": {
+              "type": "string"
+            },
+            "mutation": {
+              "$ref": "#/definitions/ToolMutation"
+            }
+          },
+          "required": ["toolCallId", "mutation"]
+        }
+      },
+      "required": ["runId", "sequence", "occurredAt", "type", "data"]
+    },
+    "ToolMutation": {
+      "type": "string",
+      "enum": ["read_only", "mutating"]
+    },
+    "ToolExecutionProgressEvent": {
+      "type": "object",
+      "properties": {
+        "runId": {
+          "type": "string"
+        },
+        "sequence": {
+          "type": "number"
+        },
+        "occurredAt": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "tool_execution_progress"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "toolCallId": {
+              "type": "string"
+            },
+            "update": {
+              "$ref": "#/definitions/ToolProgress"
+            }
+          },
+          "required": ["toolCallId", "update"]
+        }
+      },
+      "required": ["runId", "sequence", "occurredAt", "type", "data"]
+    },
+    "ToolProgress": {
+      "type": "object",
+      "properties": {
+        "output": {
+          "type": "string"
+        }
+      },
+      "required": ["output"]
+    },
+    "ToolCallCompletedEvent": {
+      "type": "object",
+      "properties": {
+        "runId": {
+          "type": "string"
+        },
+        "sequence": {
+          "type": "number"
+        },
+        "occurredAt": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "tool_call_completed"
+        },
+        "data": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "toolCallId": {
+                  "type": "string"
+                },
+                "outcome": {
+                  "type": "string",
+                  "const": "succeeded"
+                },
+                "result": {
+                  "$ref": "#/definitions/ToolResult"
+                }
+              },
+              "required": ["toolCallId", "outcome", "result"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "toolCallId": {
+                  "type": "string"
+                },
+                "outcome": {
+                  "type": "string",
+                  "enum": ["failed", "denied", "cancelled"]
+                },
+                "result": {
+                  "type": "object",
+                  "properties": {
+                    "toolCallId": {
+                      "type": "string"
+                    },
+                    "toolName": {
+                      "type": "string"
+                    },
+                    "content": {
+                      "type": "string"
+                    },
+                    "isError": {
+                      "type": "boolean"
+                    },
+                    "error": {
+                      "$ref": "#/definitions/ToolError"
+                    },
+                    "metadata": {
+                      "type": "object",
+                      "properties": {
+                        "durationMs": {
+                          "type": "number"
+                        },
+                        "approval": {
+                          "type": "object",
+                          "properties": {
+                            "status": {
+                              "$ref": "#/definitions/ApprovalStatus"
+                            },
+                            "decidedBy": {
+                              "$ref": "#/definitions/ApprovalDecider"
+                            },
+                            "reason": {
+                              "type": "string"
+                            }
+                          },
+                          "required": ["status", "decidedBy"]
+                        },
+                        "truncated": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": ["durationMs"]
+                    }
+                  },
+                  "required": ["content", "isError", "toolCallId", "toolName"]
+                }
+              },
+              "required": ["toolCallId", "outcome", "result"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "toolCallId": {
+                  "type": "string"
+                },
+                "outcome": {
+                  "type": "string",
+                  "const": "skipped"
+                },
+                "reason": {
+                  "$ref": "#/definitions/SkipReason"
+                },
+                "result": {
+                  "type": "object",
+                  "properties": {
+                    "toolCallId": {
+                      "type": "string"
+                    },
+                    "toolName": {
+                      "type": "string"
+                    },
+                    "content": {
+                      "type": "string"
+                    },
+                    "isError": {
+                      "type": "boolean"
+                    },
+                    "error": {
+                      "$ref": "#/definitions/ToolError"
+                    },
+                    "metadata": {
+                      "type": "object",
+                      "properties": {
+                        "durationMs": {
+                          "type": "number"
+                        },
+                        "approval": {
+                          "type": "object",
+                          "properties": {
+                            "status": {
+                              "$ref": "#/definitions/ApprovalStatus"
+                            },
+                            "decidedBy": {
+                              "$ref": "#/definitions/ApprovalDecider"
+                            },
+                            "reason": {
+                              "type": "string"
+                            }
+                          },
+                          "required": ["status", "decidedBy"]
+                        },
+                        "truncated": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": ["durationMs"]
+                    }
+                  },
+                  "required": ["content", "isError", "toolCallId", "toolName"]
+                }
+              },
+              "required": ["toolCallId", "outcome", "reason", "result"]
+            }
+          ]
+        }
+      },
+      "required": ["runId", "sequence", "occurredAt", "type", "data"]
+    },
+    "ToolResult": {
+      "type": "object",
+      "properties": {
+        "toolCallId": {
+          "type": "string"
+        },
+        "toolName": {
+          "type": "string"
+        },
+        "content": {
+          "type": "string"
+        },
+        "isError": {
+          "type": "boolean"
+        },
+        "error": {
+          "$ref": "#/definitions/ToolError"
+        },
+        "details": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/JsonValue"
+          }
+        },
+        "metadata": {
+          "type": "object",
+          "properties": {
+            "durationMs": {
+              "type": "number"
+            },
+            "approval": {
+              "type": "object",
+              "properties": {
+                "status": {
+                  "$ref": "#/definitions/ApprovalStatus"
+                },
+                "decidedBy": {
+                  "$ref": "#/definitions/ApprovalDecider"
+                },
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "required": ["status", "decidedBy"]
+            },
+            "truncated": {
+              "type": "boolean"
+            }
+          },
+          "required": ["durationMs"]
+        }
+      },
+      "required": ["toolCallId", "toolName", "content", "isError"]
+    },
+    "ToolError": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/definitions/ToolErrorCode"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": ["code", "message"]
+    },
+    "ToolErrorCode": {
+      "type": "string",
+      "enum": [
+        "SCHEMA_VIOLATION",
+        "NOT_FOUND",
+        "IS_DIRECTORY",
+        "NOT_A_DIRECTORY",
+        "PATH_OUTSIDE_REPO",
+        "PERMISSION_DENIED",
+        "NO_MATCH",
+        "AMBIGUOUS_MATCH",
+        "OVERLAPPING_EDITS",
+        "NO_CHANGE",
+        "PARENT_CREATION_FAILED",
+        "TIMEOUT",
+        "SIGNAL",
+        "NON_ZERO_EXIT",
+        "APPROVAL_DENIED",
+        "TOOL_INTERNAL_ERROR"
+      ]
+    },
+    "SkipReason": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "CANCELLED"
+        },
+        {
+          "$ref": "#/definitions/AgentFailureCode"
+        }
+      ]
+    },
+    "AgentFailureCode": {
+      "type": "string",
+      "enum": [
+        "MODEL_FAILURE",
+        "MODEL_PROTOCOL_ERROR",
+        "LIMIT_EXCEEDED",
+        "VERIFICATION_FAILED",
+        "CANCELLATION_TIMEOUT",
+        "INTERNAL_ERROR"
+      ]
+    },
+    "VerificationStartedEvent": {
+      "type": "object",
+      "properties": {
+        "runId": {
+          "type": "string"
+        },
+        "sequence": {
+          "type": "number"
+        },
+        "occurredAt": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "verification_started"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "verificationId": {
+              "type": "string"
+            },
+            "candidate": {
+              "$ref": "#/definitions/AssistantMessageRef"
+            }
+          },
+          "required": ["verificationId", "candidate"]
+        }
+      },
+      "required": ["runId", "sequence", "occurredAt", "type", "data"]
+    },
+    "AssistantMessageRef": {
+      "type": "object",
+      "properties": {
+        "modelTurnId": {
+          "type": "string"
+        },
+        "messageId": {
+          "type": "string"
+        }
+      },
+      "required": ["modelTurnId", "messageId"]
+    },
+    "VerificationProgressEvent": {
+      "type": "object",
+      "properties": {
+        "runId": {
+          "type": "string"
+        },
+        "sequence": {
+          "type": "number"
+        },
+        "occurredAt": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "verification_progress"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "verificationId": {
+              "type": "string"
+            },
+            "update": {
+              "$ref": "#/definitions/VerificationProgress"
+            }
+          },
+          "required": ["verificationId", "update"]
+        }
+      },
+      "required": ["runId", "sequence", "occurredAt", "type", "data"]
+    },
+    "VerificationProgress": {
+      "type": "object",
+      "properties": {
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": ["message"]
+    },
+    "VerificationCompletedEvent": {
+      "type": "object",
+      "properties": {
+        "runId": {
+          "type": "string"
+        },
+        "sequence": {
+          "type": "number"
+        },
+        "occurredAt": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "verification_completed"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "verificationId": {
+              "type": "string"
+            },
+            "outcome": {
+              "$ref": "#/definitions/VerificationOutcome"
+            },
+            "evidence": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/VerificationEvidence"
+              }
+            },
+            "feedback": {
+              "$ref": "#/definitions/VerificationFeedback"
+            }
+          },
+          "required": ["verificationId", "outcome", "evidence"]
+        }
+      },
+      "required": ["runId", "sequence", "occurredAt", "type", "data"]
+    },
+    "VerificationOutcome": {
+      "type": "string",
+      "enum": ["succeeded", "continue", "failed", "cancelled"]
+    },
+    "VerificationEvidence": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "command_execution"
+            },
+            "command": {
+              "type": "string"
+            },
+            "exitCode": {
+              "type": "number"
+            },
+            "stdout": {
+              "type": "string"
+            },
+            "stderr": {
+              "type": "string"
+            },
+            "durationMs": {
+              "type": "number"
+            }
+          },
+          "required": ["type", "command", "exitCode", "stdout", "stderr", "durationMs"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "command_system_failure"
+            },
+            "command": {
+              "type": "string"
+            },
+            "failureKind": {
+              "type": "string",
+              "enum": ["timed_out", "launch_failed"]
+            },
+            "message": {
+              "type": "string"
+            },
+            "exitCode": {
+              "type": "number"
+            },
+            "stdout": {
+              "type": "string"
+            },
+            "stderr": {
+              "type": "string"
+            },
+            "durationMs": {
+              "type": "number"
+            }
+          },
+          "required": ["type", "command", "failureKind", "message", "durationMs"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "no_command_configured"
+            },
+            "workspaceChanged": {
+              "type": "boolean"
+            }
+          },
+          "required": ["type", "workspaceChanged"]
+        }
+      ]
+    },
+    "VerificationFeedback": {
+      "$ref": "#/definitions/UserMessage"
+    },
+    "CompactionStartedEvent": {
+      "type": "object",
+      "properties": {
+        "runId": {
+          "type": "string"
+        },
+        "sequence": {
+          "type": "number"
+        },
+        "occurredAt": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "compaction_started"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "compactionId": {
+              "type": "string"
+            },
+            "reason": {
+              "$ref": "#/definitions/CompactionReason"
+            }
+          },
+          "required": ["compactionId", "reason"]
+        }
+      },
+      "required": ["runId", "sequence", "occurredAt", "type", "data"]
+    },
+    "CompactionReason": {
+      "type": "string",
+      "enum": ["threshold", "overflow"]
+    },
+    "CompactionCompletedEvent": {
+      "type": "object",
+      "properties": {
+        "runId": {
+          "type": "string"
+        },
+        "sequence": {
+          "type": "number"
+        },
+        "occurredAt": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "compaction_completed"
+        },
+        "data": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "subscriptionBacked": {
+                  "type": "boolean"
+                },
+                "compactionId": {
+                  "type": "string"
+                },
+                "outcome": {
+                  "type": "string",
+                  "const": "completed"
+                },
+                "summary": {
+                  "$ref": "#/definitions/UserMessage"
+                },
+                "cutPoint": {
+                  "type": "number"
+                },
+                "usage": {
+                  "$ref": "#/definitions/UsageTotals"
+                },
+                "details": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "$ref": "#/definitions/JsonValue"
+                  }
+                }
+              },
+              "required": ["compactionId", "outcome", "summary", "cutPoint"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "subscriptionBacked": {
+                  "type": "boolean"
+                },
+                "compactionId": {
+                  "type": "string"
+                },
+                "outcome": {
+                  "type": "string",
+                  "const": "failed"
+                },
+                "failure": {
+                  "type": "object",
+                  "properties": {
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": ["message"]
+                },
+                "usage": {
+                  "$ref": "#/definitions/UsageTotals"
+                }
+              },
+              "required": ["compactionId", "outcome", "failure"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "subscriptionBacked": {
+                  "type": "boolean"
+                },
+                "compactionId": {
+                  "type": "string"
+                },
+                "outcome": {
+                  "type": "string",
+                  "const": "cancelled"
+                },
+                "usage": {
+                  "$ref": "#/definitions/UsageTotals"
+                }
+              },
+              "required": ["compactionId", "outcome"]
+            }
+          ]
+        }
+      },
+      "required": ["runId", "sequence", "occurredAt", "type", "data"]
+    },
+    "SessionReasoning": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "reasoning"
+        },
+        "runId": {
+          "type": "string"
+        },
+        "assistantMessageId": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": ["type", "runId", "assistantMessageId", "text"]
+    },
+    "SessionInterruptedRun": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "interrupted"
+        },
+        "runId": {
+          "type": "string"
+        },
+        "toolResults": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "toolCallId": {
+                "type": "string"
+              },
+              "message": {
+                "$ref": "#/definitions/UserMessage"
+              }
+            },
+            "required": ["message"]
+          }
+        },
+        "outcomeNote": {
+          "$ref": "#/definitions/UserMessage"
+        },
+        "workspaceChanged": {
+          "type": "boolean"
+        }
+      },
+      "required": ["type", "runId", "toolResults", "outcomeNote", "workspaceChanged"]
+    },
+    "CacheWarmUsageEntry": {
+      "type": "object",
+      "properties": {
+        "occurredAt": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "const": "cache_warm"
+        },
+        "subscriptionBacked": {
+          "type": "boolean"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "usage": {
+          "$ref": "#/definitions/UsageTotals"
+        },
+        "note": {
+          "type": "string",
+          "const": "extension override"
+        },
+        "type": {
+          "type": "string",
+          "const": "usage"
+        }
+      },
+      "required": ["kind", "model", "occurredAt", "provider", "type", "usage"]
+    },
+    "SessionCompaction": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "subscriptionBacked": {
+              "type": "boolean"
+            },
+            "compactionId": {
+              "type": "string"
+            },
+            "outcome": {
+              "type": "string",
+              "const": "completed"
+            },
+            "summary": {
+              "$ref": "#/definitions/UserMessage"
+            },
+            "cutPoint": {
+              "type": "number"
+            },
+            "usage": {
+              "$ref": "#/definitions/UsageTotals"
+            },
+            "details": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/definitions/JsonValue"
+              }
+            },
+            "occurredAt": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "compaction"
+            }
+          },
+          "required": ["compactionId", "cutPoint", "occurredAt", "outcome", "summary", "type"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "subscriptionBacked": {
+              "type": "boolean"
+            },
+            "compactionId": {
+              "type": "string"
+            },
+            "outcome": {
+              "type": "string",
+              "const": "failed"
+            },
+            "failure": {
+              "type": "object",
+              "properties": {
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": ["message"]
+            },
+            "usage": {
+              "$ref": "#/definitions/UsageTotals"
+            },
+            "occurredAt": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "compaction"
+            }
+          },
+          "required": ["compactionId", "failure", "occurredAt", "outcome", "type"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "subscriptionBacked": {
+              "type": "boolean"
+            },
+            "compactionId": {
+              "type": "string"
+            },
+            "outcome": {
+              "type": "string",
+              "const": "cancelled"
+            },
+            "usage": {
+              "$ref": "#/definitions/UsageTotals"
+            },
+            "occurredAt": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "compaction"
+            }
+          },
+          "required": ["compactionId", "occurredAt", "outcome", "type"]
+        }
+      ]
+    },
+    "SessionExtensionMessage": {
+      "type": "object",
+      "properties": {
+        "occurredAt": {
+          "type": "string"
+        },
+        "extension": {
+          "type": "string"
+        },
+        "customType": {
+          "type": "string"
+        },
+        "content": {
+          "type": "string"
+        },
+        "display": {
+          "type": "boolean"
+        },
+        "details": {
+          "$ref": "#/definitions/JsonValue"
+        },
+        "triggerTurn": {
+          "type": "boolean",
+          "const": true
+        },
+        "type": {
+          "type": "string",
+          "const": "extension_message"
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": ["content", "customType", "display", "extension", "id", "occurredAt", "type"]
+    },
+    "SessionSubmissionNotStarted": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "submission_not_started"
+        },
+        "submissionId": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": ["type", "submissionId", "text"]
+    },
+    "SessionNotice": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "session_notice"
+        },
+        "id": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "tone": {
+          "$ref": "#/definitions/ExtensionTone"
+        }
+      },
+      "required": ["type", "id", "text"]
+    },
+    "ExtensionTone": {
+      "type": "string",
+      "enum": ["added", "removed", "meta", "accent", "warning", "error"]
+    },
+    "RpcAssistantMessage": {
+      "type": "object",
+      "properties": {
+        "diagnostics": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/AssistantMessageDiagnostic"
+          }
+        },
+        "role": {
+          "type": "string",
+          "const": "assistant"
+        },
+        "model": {
+          "type": "string"
+        },
+        "finishReason": {
+          "$ref": "#/definitions/FinishReason"
+        },
+        "content": {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/TextBlock"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "const": "tool_call"
+                  },
+                  "toolCallId": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "arguments": {
+                    "type": "string"
+                  }
+                },
+                "required": ["type", "toolCallId", "name", "arguments"]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "const": "reasoning"
+                  },
+                  "text": {
+                    "type": "string"
+                  },
+                  "redacted": {
+                    "type": "boolean"
+                  },
+                  "api": {
+                    "$ref": "#/definitions/ApiVariant"
+                  }
+                },
+                "required": ["type", "text", "api"]
+              }
+            ]
+          }
+        },
+        "usage": {
+          "$ref": "#/definitions/UsageTotals"
+        }
+      },
+      "required": ["content", "finishReason", "model", "role"]
+    },
+    "AssistantMessageDiagnostic": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string"
+        },
+        "timestamp": {
+          "type": "number"
+        },
+        "error": {
+          "$ref": "#/definitions/DiagnosticErrorInfo"
+        },
+        "details": {
+          "type": "object",
+          "additionalProperties": {}
+        }
+      },
+      "required": ["type", "timestamp"]
+    },
+    "DiagnosticErrorInfo": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "stack": {
+          "type": "string"
+        },
+        "code": {
+          "type": ["string", "number"]
+        }
+      },
+      "required": ["message"]
+    },
+    "FinishReason": {
+      "type": "object",
+      "properties": {
+        "reason": {
+          "$ref": "#/definitions/NormalizedFinishReason"
+        },
+        "rawReason": {
+          "type": "string"
+        }
+      },
+      "required": ["reason", "rawReason"]
+    },
+    "NormalizedFinishReason": {
+      "type": "string",
+      "enum": [
+        "end_turn",
+        "max_output_tokens",
+        "tool_call",
+        "stop_sequence",
+        "content_filter",
+        "context_overflow",
+        "error",
+        "other"
+      ]
+    },
+    "ApiVariant": {
+      "type": "string",
+      "enum": ["messages", "chat_completions", "generate_content", "responses", "interactions"]
+    },
+    "VerificationSummary": {
+      "type": "object",
+      "properties": {
+        "outcome": {
+          "$ref": "#/definitions/VerificationOutcome"
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/VerificationEvidence"
+          }
+        }
+      },
+      "required": ["outcome", "evidence"]
+    },
+    "RpcState": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "object",
+          "properties": {
+            "model": {
+              "type": "object",
+              "properties": {
+                "reasoning": {
+                  "type": "boolean"
+                },
+                "provider": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                }
+              },
+              "required": ["id", "provider"]
+            },
+            "virtual": {
+              "type": "boolean",
+              "const": true
+            },
+            "lastRun": {
+              "$ref": "#/definitions/RunModelSelection"
+            },
+            "authFailing": {
+              "type": "boolean"
+            },
+            "modelSelectionRevision": {
+              "type": "number"
+            },
+            "thinkingLevel": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/ThinkingLevel"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "thinkingLevels": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/ThinkingLevel"
+              }
+            },
+            "id": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "root": {
+              "type": "string"
+            },
+            "gitBranch": {
+              "type": ["string", "null"]
+            },
+            "autoCompactEnabled": {
+              "type": "boolean"
+            },
+            "cacheHitRate": {
+              "type": "number"
+            },
+            "subscriptionCost": {
+              "type": "string",
+              "enum": ["sub", "part sub"]
+            },
+            "usage": {
+              "$ref": "#/definitions/SessionUsage"
+            },
+            "context": {
+              "$ref": "#/definitions/SessionContextTokens"
+            }
+          },
+          "required": ["id", "name", "root", "gitBranch"]
+        },
+        "compaction": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "startedAt": {
+              "type": "number"
+            }
+          },
+          "required": ["id", "startedAt"]
+        },
+        "run": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "modelTurn": {
+              "type": "number"
+            },
+            "maxModelTurns": {
+              "type": "number"
+            },
+            "selection": {
+              "$ref": "#/definitions/RunModelSelection"
+            },
+            "virtualSelection": {
+              "$ref": "#/definitions/RunModelSelection"
+            }
+          },
+          "required": ["id", "modelTurn", "maxModelTurns", "selection"]
+        },
+        "queue": {
+          "type": "object",
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "$ref": "#/definitions/QueuedKind"
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "required": ["id", "kind", "text"]
+              }
+            },
+            "editing": {
+              "type": "string"
+            },
+            "waiting": {
+              "$ref": "#/definitions/WaitingReason"
+            }
+          },
+          "required": ["items"]
+        },
+        "pendingDialogs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PendingExtensionDialog"
+          }
+        },
+        "statuses": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ExtensionStatusEntry"
+          }
+        },
+        "workingMessage": {
+          "type": "string"
+        },
+        "widgets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ExtensionWidgetEntry"
+          }
+        }
+      },
+      "required": ["session", "queue"]
+    },
+    "RunModelSelection": {
+      "type": "object",
+      "properties": {
+        "model": {
+          "type": "object",
+          "properties": {
+            "reasoning": {
+              "type": "boolean"
+            },
+            "provider": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            }
+          },
+          "required": ["id", "provider"]
+        },
+        "thinkingLevel": {
+          "$ref": "#/definitions/ThinkingLevel"
+        }
+      },
+      "required": ["model"]
+    },
+    "SessionUsage": {
+      "type": "object",
+      "properties": {
+        "inputTokens": {
+          "type": "number"
+        },
+        "outputTokens": {
+          "type": "number"
+        },
+        "cacheReadTokens": {
+          "type": "number"
+        },
+        "cacheWriteTokens": {
+          "type": "number"
+        },
+        "costUsd": {
+          "type": "number"
+        }
+      },
+      "required": ["inputTokens", "outputTokens"]
+    },
+    "SessionContextTokens": {
+      "type": "object",
+      "properties": {
+        "tokens": {
+          "type": "number"
+        },
+        "window": {
+          "type": "number"
+        },
+        "estimated": {
+          "type": "boolean"
+        }
+      },
+      "required": ["tokens", "estimated"]
+    },
+    "QueuedKind": {
+      "type": "string",
+      "enum": ["steer", "followUp"]
+    },
+    "WaitingReason": {
+      "type": "string",
+      "enum": ["failed", "cancelled", "limit"]
+    },
+    "PendingExtensionDialog": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "dialogId": {
+              "type": "string"
+            },
+            "extensionId": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "select"
+            },
+            "title": {
+              "type": "string"
+            },
+            "options": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/ExtensionSelectOption"
+              }
+            },
+            "deadlineMs": {
+              "type": "number"
+            }
+          },
+          "required": ["dialogId", "extensionId", "kind", "title", "options"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "dialogId": {
+              "type": "string"
+            },
+            "extensionId": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "confirm"
+            },
+            "title": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            },
+            "deadlineMs": {
+              "type": "number"
+            }
+          },
+          "required": ["dialogId", "extensionId", "kind", "title"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "dialogId": {
+              "type": "string"
+            },
+            "extensionId": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "input"
+            },
+            "title": {
+              "type": "string"
+            },
+            "placeholder": {
+              "type": "string"
+            },
+            "deadlineMs": {
+              "type": "number"
+            }
+          },
+          "required": ["dialogId", "extensionId", "kind", "title"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "dialogId": {
+              "type": "string"
+            },
+            "extensionId": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "editor"
+            },
+            "title": {
+              "type": "string"
+            },
+            "prefill": {
+              "type": "string"
+            },
+            "deadlineMs": {
+              "type": "number"
+            }
+          },
+          "required": ["dialogId", "extensionId", "kind", "title"]
+        }
+      ]
+    },
+    "ExtensionSelectOption": {
+      "type": "object",
+      "properties": {
+        "label": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        }
+      },
+      "required": ["label", "value"]
+    },
+    "ExtensionStatusEntry": {
+      "type": "object",
+      "properties": {
+        "extensionId": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "spans": {
+          "$ref": "#/definitions/ExtensionStyledLine"
+        }
+      },
+      "required": ["extensionId", "key", "spans"]
+    },
+    "ExtensionStyledLine": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/ExtensionStyledSpan"
+      }
+    },
+    "ExtensionStyledSpan": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "tone": {
+          "$ref": "#/definitions/ExtensionTone"
+        }
+      },
+      "required": ["text"]
+    },
+    "ExtensionWidgetEntry": {
+      "type": "object",
+      "properties": {
+        "extensionId": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "lines": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ExtensionStyledLine"
+          }
+        }
+      },
+      "required": ["extensionId", "key", "lines"]
+    },
+    "SlashCommandEntry": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/definitions/SlashCommandSource"
+        },
+        "description": {
+          "type": "string"
+        },
+        "argumentHint": {
+          "type": "string"
+        }
+      },
+      "required": ["name", "source", "description"]
+    },
+    "SlashCommandSource": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "builtin"
+            }
+          },
+          "required": ["kind"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "extension"
+            },
+            "extensionId": {
+              "type": "string"
+            }
+          },
+          "required": ["kind", "extensionId"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "skill"
+            },
+            "origin": {
+              "$ref": "#/definitions/SkillSource"
+            },
+            "disableModelInvocation": {
+              "type": "boolean"
+            }
+          },
+          "required": ["kind", "origin"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "prompt"
+            },
+            "origin": {
+              "$ref": "#/definitions/PromptTemplateOrigin"
+            }
+          },
+          "required": ["kind", "origin"]
+        }
+      ]
+    },
+    "SkillSource": {
+      "type": "string",
+      "enum": ["cli", "user", "repo", "extension"]
+    },
+    "PromptTemplateOrigin": {
+      "type": "string",
+      "enum": ["cli", "user", "repo"]
+    },
+    "RpcResults": {
+      "type": "object",
+      "properties": {
+        "session.compact": {
+          "type": "object",
+          "properties": {
+            "compactionId": {
+              "type": "string"
+            }
+          },
+          "required": ["compactionId"]
+        },
+        "session.export": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string"
+            }
+          },
+          "required": ["path"]
+        },
+        "compaction.cancel": {
+          "type": "object"
+        },
+        "run.cancel": {
+          "type": "object"
+        },
+        "run.resolveApproval": {
+          "type": "object"
+        },
+        "dialog.resolve": {
+          "type": "object"
+        },
+        "trust.decide": {
+          "type": "object",
+          "properties": {
+            "reload": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "loaded": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/definitions/ExtensionRuntimeReloadLoadedEntry"
+                      }
+                    },
+                    "failed": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/definitions/ExtensionRuntimeReloadFailedEntry"
+                      }
+                    },
+                    "skipped": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/definitions/ExtensionRuntimeReloadSkippedEntry"
+                      }
+                    },
+                    "ok": {
+                      "type": "boolean",
+                      "const": true
+                    }
+                  },
+                  "required": ["failed", "loaded", "ok", "skipped"]
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "const": false
+                    },
+                    "reason": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "code": {
+                              "type": "string",
+                              "const": "run_active"
+                            }
+                          },
+                          "required": ["code"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "code": {
+                              "type": "string",
+                              "const": "compacting"
+                            }
+                          },
+                          "required": ["code"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "code": {
+                              "type": "string",
+                              "const": "stopping"
+                            }
+                          },
+                          "required": ["code"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "code": {
+                              "type": "string",
+                              "const": "failed"
+                            },
+                            "message": {
+                              "type": "string"
+                            }
+                          },
+                          "required": ["code", "message"]
+                        }
+                      ]
+                    }
+                  },
+                  "required": ["ok", "reason"]
+                }
+              ]
+            }
+          }
+        },
+        "model.list": {
+          "type": "object",
+          "properties": {
+            "models": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": ["physical", "virtual"]
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "available": {
+                    "type": "boolean"
+                  },
+                  "blocked": {
+                    "type": "boolean"
+                  },
+                  "refusal": {
+                    "type": ["string", "null"]
+                  },
+                  "current": {
+                    "type": "boolean"
+                  },
+                  "isDefault": {
+                    "type": "boolean"
+                  },
+                  "contextWindow": {
+                    "type": ["number", "null"]
+                  },
+                  "maxOutputTokens": {
+                    "type": ["number", "null"]
+                  },
+                  "thinkingLevels": {
+                    "anyOf": [
+                      {
+                        "type": "array",
+                        "items": {
+                          "$ref": "#/definitions/ThinkingLevel"
+                        }
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "cost": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "input": {
+                            "type": "number"
+                          },
+                          "output": {
+                            "type": "number"
+                          },
+                          "cacheRead": {
+                            "type": "number"
+                          },
+                          "cacheWrite": {
+                            "type": "number"
+                          }
+                        },
+                        "required": ["input", "output", "cacheRead", "cacheWrite"]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "provider": {
+                    "type": "string"
+                  },
+                  "id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "available",
+                  "blocked",
+                  "contextWindow",
+                  "cost",
+                  "current",
+                  "id",
+                  "isDefault",
+                  "kind",
+                  "maxOutputTokens",
+                  "name",
+                  "provider",
+                  "refusal",
+                  "thinkingLevels"
+                ]
+              }
+            },
+            "providers": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "provider": {
+                    "type": "string"
+                  },
+                  "state": {
+                    "type": "string",
+                    "enum": ["ready", "keyless", "missing", "failing"]
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                },
+                "required": ["provider", "state", "label"]
+              }
+            },
+            "problems": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": ["models", "providers", "problems"]
+        },
+        "model.select": {
+          "type": "object"
+        },
+        "thinking.set": {
+          "type": "object"
+        },
+        "queue.sendNow": {
+          "type": "object"
+        },
+        "queue.delete": {
+          "type": "object"
+        },
+        "queue.dequeue": {
+          "type": "object",
+          "properties": {
+            "texts": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": ["texts"]
+        },
+        "extensions.reload": {
+          "type": "object",
+          "properties": {
+            "loaded": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/ExtensionRuntimeReloadLoadedEntry"
+              }
+            },
+            "failed": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/ExtensionRuntimeReloadFailedEntry"
+              }
+            },
+            "skipped": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/ExtensionRuntimeReloadSkippedEntry"
+              }
+            }
+          },
+          "required": ["loaded", "failed", "skipped"]
+        },
+        "initialize": {
+          "$ref": "#/definitions/InitializeResult"
+        },
+        "session.submit": {
+          "$ref": "#/definitions/SubmitOutcome"
+        }
+      },
+      "required": [
+        "compaction.cancel",
+        "dialog.resolve",
+        "extensions.reload",
+        "initialize",
+        "model.list",
+        "model.select",
+        "queue.delete",
+        "queue.dequeue",
+        "queue.sendNow",
+        "run.cancel",
+        "run.resolveApproval",
+        "session.compact",
+        "session.export",
+        "session.submit",
+        "thinking.set",
+        "trust.decide"
+      ]
+    },
+    "ExtensionRuntimeReloadLoadedEntry": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/definitions/ExtensionSource"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": ["id", "source"]
+    },
+    "ExtensionSource": {
+      "type": "string",
+      "enum": ["builtin", "user", "repo", "cli"]
+    },
+    "ExtensionRuntimeReloadFailedEntry": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": ["path", "message"]
+    },
+    "ExtensionRuntimeReloadSkippedEntry": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": ["path", "reason"]
+    },
+    "InitializeResult": {
+      "type": "object",
+      "properties": {
+        "protocolVersion": {
+          "type": "number",
+          "const": 1
+        },
+        "agent": {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "string"
+            }
+          },
+          "required": ["version"]
+        },
+        "state": {
+          "$ref": "#/definitions/RpcState"
+        },
+        "commands": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/SlashCommandEntry"
+          }
+        }
+      },
+      "required": ["protocolVersion", "agent", "state", "commands"]
+    },
+    "SubmitOutcome": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "runId": {
+              "type": "string"
+            }
+          },
+          "required": ["runId"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "itemId": {
+              "type": "string"
+            }
+          },
+          "required": ["itemId"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "handled": {
+              "type": "boolean",
+              "const": true
+            },
+            "clientAction": {
+              "$ref": "#/definitions/ClientAction"
+            },
+            "exportedPath": {
+              "type": "string"
+            }
+          },
+          "required": ["handled"]
+        }
+      ]
+    },
+    "ClientAction": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "open_picker"
+            }
+          },
+          "required": ["type"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "open_settings"
+            }
+          },
+          "required": ["type"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "open_trust"
+            }
+          },
+          "required": ["type"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "open_model_selector"
+            },
+            "query": {
+              "type": "string"
+            }
+          },
+          "required": ["type", "query"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "open_thinking_level"
+            }
+          },
+          "required": ["type"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "show_hotkeys"
+            }
+          },
+          "required": ["type"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "confirm_new"
+            },
+            "count": {
+              "type": "number"
+            }
+          },
+          "required": ["type", "count"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "confirm_quit"
+            },
+            "count": {
+              "type": "number"
+            }
+          },
+          "required": ["type", "count"]
+        }
+      ]
+    },
+    "RpcRefusals": {
+      "type": "object",
+      "properties": {
+        "session.submit": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "not_initialized"
+                }
+              },
+              "required": ["code"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "empty_text"
+                }
+              },
+              "required": ["code"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "run_active"
+                }
+              },
+              "required": ["code"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "compacting"
+                }
+              },
+              "required": ["code"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "no_model"
+                }
+              },
+              "required": ["code"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "reloading"
+                }
+              },
+              "required": ["code"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "signing_in"
+                }
+              },
+              "required": ["code"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "invalid_args"
+                },
+                "command": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": ["code", "command", "message"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "stale"
+                }
+              },
+              "required": ["code"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "unsupported"
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": ["code", "message"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "ambiguous_command"
+                },
+                "command": {
+                  "type": "string"
+                },
+                "candidates": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": ["code", "command", "candidates", "message"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "unknown_skill"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": ["code", "name", "message"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "focus_too_long"
+                },
+                "limit": {
+                  "type": "number"
+                }
+              },
+              "required": ["code", "limit"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "nothing_to_compact"
+                }
+              },
+              "required": ["code"]
+            },
+            {
+              "$ref": "#/definitions/ExportRefusal"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "failed"
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": ["code", "message"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "stopping"
+                }
+              },
+              "required": ["code"]
+            }
+          ]
+        },
+        "session.compact": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "not_initialized"
+                }
+              },
+              "required": ["code"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "stopping"
+                }
+              },
+              "required": ["code"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "failed"
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": ["code", "message"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "run_active"
+                }
+              },
+              "required": ["code"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "compacting"
+                }
+              },
+              "required": ["code"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "no_model"
+                }
+              },
+              "required": ["code"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "focus_too_long"
+                },
+                "limit": {
+                  "type": "number"
+                }
+              },
+              "required": ["code", "limit"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "nothing_to_compact"
+                }
+              },
+              "required": ["code"]
+            }
+          ]
+        },
+        "session.export": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "not_initialized"
+                }
+              },
+              "required": ["code"]
+            },
+            {
+              "$ref": "#/definitions/ExportRefusal"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "stopping"
+                }
+              },
+              "required": ["code"]
+            }
+          ]
+        },
+        "compaction.cancel": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "not_initialized"
+                }
+              },
+              "required": ["code"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "settled"
+                }
+              },
+              "required": ["code"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "stopping"
+                }
+              },
+              "required": ["code"]
+            }
+          ]
+        },
+        "run.cancel": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "not_initialized"
+                }
+              },
+              "required": ["code"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "settled"
+                }
+              },
+              "required": ["code"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "failed"
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": ["code", "message"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "stopping"
+                }
+              },
+              "required": ["code"]
+            }
+          ]
+        },
+        "run.resolveApproval": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "not_initialized"
+                }
+              },
+              "required": ["code"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "settled"
+                }
+              },
+              "required": ["code"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "failed"
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": ["code", "message"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "stopping"
+                }
+              },
+              "required": ["code"]
+            }
+          ]
+        },
+        "dialog.resolve": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "not_initialized"
+                }
+              },
+              "required": ["code"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "settled"
+                }
+              },
+              "required": ["code"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "failed"
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": ["code", "message"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "stopping"
+                }
+              },
+              "required": ["code"]
+            }
+          ]
+        },
+        "trust.decide": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "not_initialized"
+                }
+              },
+              "required": ["code"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "run_active"
+                }
+              },
+              "required": ["code"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "compacting"
+                }
+              },
+              "required": ["code"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "failed"
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": ["code", "message"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "write_failed"
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": ["code", "message"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "stopping"
+                }
+              },
+              "required": ["code"]
+            }
+          ]
+        },
+        "model.list": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "not_initialized"
+                }
+              },
+              "required": ["code"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "failed"
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": ["code", "message"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "stopping"
+                }
+              },
+              "required": ["code"]
+            }
+          ]
+        },
+        "model.select": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "not_initialized"
+                }
+              },
+              "required": ["code"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "compacting"
+                }
+              },
+              "required": ["code"]
+            },
+            {
+              "$ref": "#/definitions/ModelSelectionRefusal"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "failed"
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": ["code", "message"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "stopping"
+                }
+              },
+              "required": ["code"]
+            }
+          ]
+        },
+        "thinking.set": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "not_initialized"
+                }
+              },
+              "required": ["code"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "compacting"
+                }
+              },
+              "required": ["code"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "failed"
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": ["code", "message"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "stopping"
+                }
+              },
+              "required": ["code"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "stale"
+                }
+              },
+              "required": ["code"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "unsupported"
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": ["code", "message"]
+            }
+          ]
+        },
+        "queue.sendNow": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "not_initialized"
+                }
+              },
+              "required": ["code"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "already_taken"
+                }
+              },
+              "required": ["code"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "already_started"
+                }
+              },
+              "required": ["code"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "not_queued"
+                }
+              },
+              "required": ["code"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "not_follow_up"
+                }
+              },
+              "required": ["code"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "editing"
+                }
+              },
+              "required": ["code"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "compacting"
+                }
+              },
+              "required": ["code"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "signing_in"
+                }
+              },
+              "required": ["code"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "failed"
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": ["code", "message"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "stopping"
+                }
+              },
+              "required": ["code"]
+            }
+          ]
+        },
+        "queue.delete": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "not_initialized"
+                }
+              },
+              "required": ["code"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "already_taken"
+                }
+              },
+              "required": ["code"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "already_started"
+                }
+              },
+              "required": ["code"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "not_queued"
+                }
+              },
+              "required": ["code"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "stopping"
+                }
+              },
+              "required": ["code"]
+            }
+          ]
+        },
+        "queue.dequeue": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "not_initialized"
+                }
+              },
+              "required": ["code"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "editing"
+                }
+              },
+              "required": ["code"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "stopping"
+                }
+              },
+              "required": ["code"]
+            }
+          ]
+        },
+        "extensions.reload": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "not_initialized"
+                }
+              },
+              "required": ["code"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "run_active"
+                }
+              },
+              "required": ["code"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "compacting"
+                }
+              },
+              "required": ["code"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "stopping"
+                }
+              },
+              "required": ["code"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "failed"
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": ["code", "message"]
+            }
+          ]
+        },
+        "initialize": {
+          "$ref": "#/definitions/InitializeRefusal"
+        }
+      },
+      "required": [
+        "compaction.cancel",
+        "dialog.resolve",
+        "extensions.reload",
+        "initialize",
+        "model.list",
+        "model.select",
+        "queue.delete",
+        "queue.dequeue",
+        "queue.sendNow",
+        "run.cancel",
+        "run.resolveApproval",
+        "session.compact",
+        "session.export",
+        "session.submit",
+        "thinking.set",
+        "trust.decide"
+      ]
+    },
+    "ExportRefusal": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "code": {
+              "type": "string",
+              "const": "nothing_to_export"
+            }
+          },
+          "required": ["code"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "code": {
+              "type": "string",
+              "const": "not_saved"
+            }
+          },
+          "required": ["code"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "code": {
+              "type": "string",
+              "const": "invalid_path"
+            }
+          },
+          "required": ["code"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "code": {
+              "type": "string",
+              "const": "task_starting"
+            }
+          },
+          "required": ["code"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "code": {
+              "type": "string",
+              "const": "write_failed"
+            },
+            "errno": {
+              "type": "string"
+            }
+          },
+          "required": ["code"]
+        }
+      ]
+    },
+    "ModelSelectionRefusal": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "enum": ["not_found", "no_credential", "blocked"]
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": ["code", "message"]
+    },
+    "InitializeRefusal": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "code": {
+              "type": "string",
+              "const": "unsupported_version"
+            },
+            "supported": {
+              "type": "array",
+              "items": {
+                "type": "number"
+              }
+            }
+          },
+          "required": ["code", "supported"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "code": {
+              "type": "string",
+              "const": "already_initialized"
+            }
+          },
+          "required": ["code"]
+        }
+      ]
+    }
+  },
+  "$ref": "#/definitions/RpcAgentMessage"
+}
