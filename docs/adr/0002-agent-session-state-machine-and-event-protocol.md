@@ -747,7 +747,8 @@ every compaction rule, and Agent Core commits what the port returns.
   ```typescript
   compaction_started: { compactionId: string; reason: "threshold" | "overflow" }
 
-  compaction_completed:
+  // Amendment (CDA-389). The summary request supplies subscription attribution when known.
+  compaction_completed: { subscriptionBacked?: boolean } & (
     | {
         compactionId: string;
         outcome: "completed";
@@ -757,7 +758,7 @@ every compaction rule, and Agent Core commits what the port returns.
         details?: Readonly<Record<string, JsonValue>>;
       }
     | { compactionId: string; outcome: "failed"; failure: { message: string }; usage?: UsageTotals }
-    | { compactionId: string; outcome: "cancelled"; usage?: UsageTotals };
+    | { compactionId: string; outcome: "cancelled"; usage?: UsageTotals });
   ```
 
 - **Order before a Model Turn** (§3, §6, the Steers item of the 2026-11-26 amendment): at the top of

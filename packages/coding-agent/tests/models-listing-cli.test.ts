@@ -29,10 +29,10 @@ interface Listing {
     readonly configuration: {
       readonly usable: boolean;
       readonly blockingProblemIds: readonly string[];
-    };
+    } | null;
     readonly contextWindow: number | null;
     readonly maxOutputTokens: number | null;
-    readonly thinkingLevels: readonly string[];
+    readonly thinkingLevels: readonly string[] | null;
     readonly cost: unknown;
   }[];
   readonly problems: readonly {
@@ -341,9 +341,9 @@ it("rejects the whole Models File, blocks its credential entries and lists what 
   expect(models.some(({ provider }) => provider === "local")).toBe(false);
   const blocked = models.find(({ provider }) => provider === "openai");
   expect(blocked).toMatchObject({ available: false, statusLabel: "blocked (configuration)" });
-  expect(blocked?.configuration.usable).toBe(false);
-  expect(blocked?.configuration.blockingProblemIds).toHaveLength(1);
-  const cause = problems.find(({ id }) => id === blocked?.configuration.blockingProblemIds[0]);
+  expect(blocked?.configuration?.usable).toBe(false);
+  expect(blocked?.configuration?.blockingProblemIds).toHaveLength(1);
+  const cause = problems.find(({ id }) => id === blocked?.configuration?.blockingProblemIds[0]);
   expect(cause).toMatchObject({ provider: "openai", severity: "error", blocking: true });
   expect(problems.find(({ provider }) => provider === "broken")).toMatchObject({
     code: "invalid_value",
@@ -653,4 +653,37 @@ it.skipIf(noFullDevice)("exits 2 when the listing cannot be written to its devic
     expect(await new Response(child.stderr).text()).toBe("");
     expect(await child.exited).toBe(2);
   });
+});
+
+it("inspects registered Virtual Models without routing or borrowing physical metadata", async () => {
+  const files = {
+    "./router.ts": `export default api => api.registerVirtualModels({
+    provider: "router", models: [{id: "team/auto:v1", name: "Choose", route() {
+      console.error("unexpected route");
+    }}]
+  })`,
+  };
+  const flags = ["--extension", "./router.ts", "--provider", "router"];
+  const result = await listModels([...flags, "--search", "AUTO:V1", "--json"], { files });
+  expect(result).toMatchObject({ exitCode: 0, stderr: "" });
+  expect(listingOf(result).models).toEqual([
+    {
+      provider: "router",
+      id: "team/auto:v1",
+      reference: "router/team/auto:v1",
+      name: "Choose",
+      kind: "virtual",
+      available: true,
+      statusLabel: "virtual",
+      credentialStatus: null,
+      configuration: null,
+      contextWindow: null,
+      maxOutputTokens: null,
+      thinkingLevels: null,
+      cost: null,
+    },
+  ]);
+  const table = await listModels(flags, { files });
+  expect(table.stderr).toBe("");
+  expect(table.stdout).toMatch(/router\/team\/auto:v1 +Choose +virtual/u);
 });

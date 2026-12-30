@@ -53,6 +53,7 @@ export interface SessionModelRequest {
 // one-token output cap (ADR 0012 §4). `options` never carries the credential or the turn's signal:
 // `replay` reuses the captured execution binding and replaces the signal on every call.
 export interface WarmableModelRequest {
+  readonly subscriptionBacked?: boolean;
   readonly model: Model;
   readonly context: Context;
   readonly options: StreamOptions;
@@ -234,6 +235,7 @@ export function createModelPort({
       };
       return {
         model,
+        subscriptionBacked: binding.subscriptionBacked ?? false,
         context: snapshot,
         options,
         replay: (overrideOptions) => {

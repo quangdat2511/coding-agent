@@ -13,7 +13,7 @@ const LEVELS: readonly ThinkingLevel[] = ["off", "low", "medium", "high", "max"]
 
 export interface SessionModelList {
   readonly models: readonly (ModelId & {
-    readonly kind: "physical";
+    readonly kind: "physical" | "virtual";
     readonly name: string;
     readonly available: boolean;
     readonly blocked: boolean;
@@ -54,11 +54,11 @@ export function projectSessionModelList(
   defaultRef: string | undefined,
   redact: Redact,
 ): SessionModelList {
+  const inventory = modelInventoryOf(snapshot);
   const configured =
-    defaultRef === undefined
-      ? undefined
-      : resolveModelReference(modelInventoryOf(snapshot), defaultRef);
+    defaultRef === undefined ? undefined : resolveModelReference(inventory, defaultRef);
   const available = new Set(listAvailableModels(snapshot));
+  const providers = new Map(snapshot.providers.map((provider) => [provider.id, provider]));
   return {
     providers: snapshot.providers.map(
       ({ id, configuration, credentialStatus, credentialLabel }) => ({
@@ -70,46 +70,53 @@ export function projectSessionModelList(
       }),
     ),
     problems: snapshot.problems.map(({ message }) => redact(message)),
-    models: snapshot.providers.flatMap((provider) =>
-      provider.models.map((model) => {
-        const { id, name, contextWindow, maxOutputTokens, thinkingLevels, cost } = model;
-        const shownProvider = redact(provider.id);
-        const shownId = redact(id);
-        const identityHidden = shownProvider !== provider.id || shownId !== id;
-        const blocked = !provider.configuration.usable;
-        const canSelect = available.has(model) && !identityHidden;
-        return {
-          provider: shownProvider,
-          id: shownId,
-          kind: "physical",
-          name: redact(name),
-          available: canSelect,
-          blocked,
-          refusal: identityHidden
-            ? "This model's reference is redacted."
-            : canSelect
-              ? null
-              : redact(modelUnavailable(`${provider.id}/${id}`, blocked, provider.credentialLabel)),
-          current: current?.provider === provider.id && current.id === id,
-          isDefault: configured?.ok === true && configured.model === model,
-          contextWindow: contextWindow ?? null,
-          maxOutputTokens: maxOutputTokens ?? null,
-          thinkingLevels:
-            thinkingLevels === undefined
-              ? null
-              : LEVELS.filter((level) => Object.hasOwn(thinkingLevels, level)),
-          cost:
-            cost === undefined
-              ? null
-              : {
-                  input: cost.input,
-                  output: cost.output,
-                  cacheRead: cost.cacheRead,
-                  cacheWrite: cost.cacheWrite,
-                },
-        } as const;
-      }),
-    ),
+    models: inventory.models.map((model) => {
+      const { id, name } = model;
+      const provider = providers.get(model.provider);
+      const shownProvider = redact(model.provider);
+      const shownId = redact(id);
+      const identityHidden = shownProvider !== model.provider || shownId !== id;
+      const blocked = provider?.configuration.usable === false;
+      const canSelect = available.has(model) && !identityHidden;
+      const { contextWindow, maxOutputTokens, thinkingLevels, cost } =
+        model.kind === "physical" ? model : {};
+      return {
+        provider: shownProvider,
+        id: shownId,
+        kind: model.kind,
+        name: redact(name),
+        available: canSelect,
+        blocked,
+        refusal: identityHidden
+          ? "This model's reference is redacted."
+          : canSelect
+            ? null
+            : redact(
+                modelUnavailable(
+                  `${model.provider}/${id}`,
+                  blocked,
+                  provider?.credentialLabel ?? "",
+                ),
+              ),
+        current: current?.provider === model.provider && current.id === id,
+        isDefault: configured?.ok === true && configured.model === model,
+        contextWindow: contextWindow ?? null,
+        maxOutputTokens: maxOutputTokens ?? null,
+        thinkingLevels:
+          thinkingLevels === undefined
+            ? null
+            : LEVELS.filter((level) => Object.hasOwn(thinkingLevels, level)),
+        cost:
+          cost === undefined
+            ? null
+            : {
+                input: cost.input,
+                output: cost.output,
+                cacheRead: cost.cacheRead,
+                cacheWrite: cost.cacheWrite,
+              },
+      } as const;
+    }),
   };
 }
 

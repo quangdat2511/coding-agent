@@ -1196,6 +1196,58 @@ describe("a setting changed while the Session is open", () => {
     },
   );
 
+  it.each([
+    { warm: true, suffix: "sub" },
+    { warm: false, suffix: "part sub" },
+    { warm: undefined, suffix: undefined },
+  ])(
+    "resumes costed Compaction and Cache Warming with subscription evidence $warm",
+    async ({ warm, suffix }) => {
+      const savedId = "9f8e7d6c-4c1d-4e5f-9a6b-7c8d9e0f1a2b";
+      const occurredAt = "2026-12-09T10:05:00.000Z";
+      const usage = {
+        inputTokens: 2,
+        outputTokens: 1,
+        cost: { input: 0, output: 0.25, cacheRead: 0, cacheWrite: 0, total: 0.25 },
+      };
+      await writeSessionLines(folderOf(repoRoot), savedId, [
+        ...sessionLinesOf(repoRoot, savedId, "fix login").map((line) => {
+          const record = JSON.parse(line);
+          if (record.type !== "model_turn_completed") return line;
+          return JSON.stringify({
+            ...record,
+            data: { ...record.data, usage, subscriptionBacked: true },
+          });
+        }),
+        recordLine("compaction", {
+          occurredAt,
+          compactionId: "c",
+          outcome: "cancelled",
+          usage,
+          subscriptionBacked: true,
+        }),
+        recordLine("usage", {
+          occurredAt,
+          kind: "cache_warm",
+          provider: "anthropic",
+          model: "claude-haiku-4-5",
+          usage,
+          subscriptionBacked: warm,
+        }),
+      ]);
+      const { run } = await opened();
+      try {
+        expect(await run.tui.act("session.resume", { sessionId: savedId, discard: 0 })).toEqual({
+          ok: true,
+        });
+        expect(run.tui.latest().session.usage?.costUsd).toBe(0.75);
+        expect(run.tui.latest().session.subscriptionCost).toBe(suffix);
+      } finally {
+        await finish(run);
+      }
+    },
+  );
+
   it("shows or hides Cache Warming notices with notices.cacheWarming", async () => {
     const savedId = "9f8e7d6c-4c1d-4e5f-9a6b-7c8d9e0f1a2b";
     await writeSessionLines(folderOf(repoRoot), savedId, [
@@ -7847,6 +7899,36 @@ describe("Project Trust", () => {
 });
 
 describe("Virtual Models in interactive Sessions", () => {
+  it("keeps all requested levels when Reload removes a selected Virtual Model", async () => {
+    const path = join(repoRoot, "router.ts");
+    await writeFile(
+      path,
+      `export default api=>{api.registerVirtualModels({provider:"router",models:[{id:"auto",route(){throw Error("unexpected route")}}]})}`,
+    );
+    const run = start({
+      prepare: undefined,
+      extensions: [path],
+      provider: "router",
+      model: "auto",
+      env: offlineEnv(),
+    });
+    try {
+      await waitFor(() => run.tui.mounted(), "the TUI");
+      await writeFile(path, "export default () => {}");
+      const reload = run.tui.handlers().onAction as unknown as SessionController["act"];
+      expect(await reload("extensions.reload", {})).toMatchObject({ ok: true });
+      const listed = await run.tui.act("model.list", {});
+      expect(listed.ok && listed.models.some((model) => model.kind === "virtual")).toBe(false);
+      expect(run.tui.latest().session).toMatchObject({
+        virtual: true,
+        model: { provider: "router", id: "auto" },
+        thinkingLevels: ["off", "low", "medium", "high", "max"],
+      });
+    } finally {
+      await finish(run);
+    }
+  });
+
   const chatFixture =
     'data: {"id":"turn","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: {"id":"turn","object":"chat.completion.chunk","created":1,"model":"m","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}\n\ndata: [DONE]\n\n';
 
@@ -7898,11 +7980,32 @@ describe("Virtual Models in interactive Sessions", () => {
         thinkingLevel: "high",
         thinkingLevels: ["off", "low", "medium", "high", "max"],
       });
+      const listed = await run.tui.act("model.list", {});
+      expect(listed.ok && listed.models.find((model) => model.kind === "virtual")).toEqual({
+        kind: "virtual",
+        provider: "router",
+        id: "auto",
+        name: "auto",
+        current: true,
+        isDefault: false,
+        blocked: false,
+        available: true,
+        refusal: null,
+        contextWindow: null,
+        maxOutputTokens: null,
+        thinkingLevels: null,
+        cost: null,
+      });
       await submit(run.tui, "Say ok.");
       await awaitOutcomes(run.tui, 1);
       await awaitIdle(run.tui);
       expect(outcomes(run.tui.latest())).toEqual(["succeeded"]);
       const usage = run.tui.latest().session.usage;
+      expect(run.tui.latest().session.lastRun?.model).toMatchObject({
+        provider: "company",
+        id: "small",
+      });
+      expect(usage?.costUsd).toBeCloseTo(0.000024, 9);
       // One routing call and one Model Turn.
       expect(usage).toMatchObject({ inputTokens: 20, outputTokens: 4 });
       expect(await states()).toEqual([{ provider: "router", id: "auto", state: { turns: 1 } }]);

@@ -60,7 +60,11 @@ export async function runCompaction(input: RunCompactionInput): Promise<Compacti
     telemetry: input.telemetry,
     ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
   });
-  if (summarized.outcome !== "summarized") return summarized;
+  const attribution =
+    summarized.usage === undefined || input.model.subscriptionBacked === undefined
+      ? {}
+      : { subscriptionBacked: input.model.subscriptionBacked };
+  if (summarized.outcome !== "summarized") return { ...summarized, ...attribution };
 
   const { summary, details } = finishCompaction({
     plan,
@@ -70,6 +74,7 @@ export async function runCompaction(input: RunCompactionInput): Promise<Compacti
   });
   return {
     outcome: "compacted",
+    ...attribution,
     summary,
     cutPoint: plan.cutPoint,
     ...(summarized.usage === undefined ? {} : { usage: summarized.usage }),

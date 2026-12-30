@@ -147,11 +147,18 @@ const UNUSABLE_COMPACTION_OUTCOME = "TranscriptCompactor.compact returned an unu
 
 function readCompactionOutcome(returned: unknown): CompactionOutcome | undefined {
   if (!isRecord(returned)) return undefined;
-  let counted: { readonly usage?: UsageTotals };
+  let counted: { readonly usage?: UsageTotals; readonly subscriptionBacked?: boolean };
   try {
     const usage: unknown = structuredClone(returned.usage);
     if (!(usage === undefined || isUsableUsage(usage))) return undefined;
-    counted = usage === undefined ? {} : { usage: addUsage(noUsage, usage as UsageTotals) };
+    const subscriptionBacked = returned.subscriptionBacked;
+    counted =
+      usage === undefined
+        ? {}
+        : {
+            usage: addUsage(noUsage, usage as UsageTotals),
+            ...(typeof subscriptionBacked === "boolean" ? { subscriptionBacked } : {}),
+          };
   } catch {
     return undefined;
   }
@@ -1371,7 +1378,15 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
     if (isTerminal()) return "settled";
 
     const outcome = returned === undefined ? undefined : readCompactionOutcome(returned.value);
-    const usage = outcome?.usage === undefined ? {} : { usage: outcome.usage };
+    const usage =
+      outcome?.usage === undefined
+        ? {}
+        : {
+            usage: outcome.usage,
+            ...(outcome.subscriptionBacked === undefined
+              ? {}
+              : { subscriptionBacked: outcome.subscriptionBacked }),
+          };
     if (abortEffects.signal.aborted) {
       completeCompaction({ compactionId, outcome: "cancelled", ...usage });
       if (breachedLimit !== undefined) return breachLimit(breachedLimit);

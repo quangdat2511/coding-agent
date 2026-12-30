@@ -2,9 +2,10 @@ import type { ModelCost, ThinkingLevel } from "@coding-agent/ai";
 import type { CredentialStatus } from "./credential-status.ts";
 import type { Redact } from "./diagnostics.ts";
 import {
+  type ListedModel,
   listAvailableModels,
+  listModels,
   type ProviderDirectorySnapshot,
-  type SnapshotModel,
 } from "./provider-directory.ts";
 import { CONTROL_CHARACTERS, padTo } from "./sessions-command.ts";
 
@@ -18,22 +19,22 @@ export interface ModelsFilter {
   readonly all: boolean;
 }
 
-interface ListedModel {
-  readonly kind: "physical";
+interface ListingRow {
+  readonly kind: "physical" | "virtual";
   readonly provider: string;
   readonly id: string;
   readonly reference: string;
   readonly name: string;
   readonly available: boolean;
   readonly statusLabel: string;
-  readonly credentialStatus: ReturnType<typeof listedCredentialStatus>;
+  readonly credentialStatus: ReturnType<typeof listedCredentialStatus> | null;
   readonly configuration: {
     readonly usable: boolean;
     readonly blockingProblemIds: readonly string[];
-  };
+  } | null;
   readonly contextWindow: number | null;
   readonly maxOutputTokens: number | null;
-  readonly thinkingLevels: readonly ThinkingLevel[];
+  readonly thinkingLevels: readonly ThinkingLevel[] | null;
   readonly cost: Readonly<ModelCost> | null;
 }
 
@@ -53,7 +54,7 @@ const LEVEL_ORDER: readonly ThinkingLevel[] = ["off", "low", "medium", "high", "
 
 const compare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
-const referenceOf = ({ provider, id }: SnapshotModel): string => `${provider}/${id}`;
+const referenceOf = ({ provider, id }: ListedModel): string => `${provider}/${id}`;
 
 function listedCredentialStatus(status: CredentialStatus) {
   const { state, source, note = null } = status;
@@ -68,47 +69,63 @@ export function listedModels(
   snapshot: ProviderDirectorySnapshot,
   { provider: wantedProvider, search, all }: ModelsFilter,
   redact: Redact,
-): readonly ListedModel[] {
+): readonly ListingRow[] {
   const available = new Set(listAvailableModels(snapshot));
   const wantedText = search?.toLowerCase() ?? "";
-  const matches = (model: SnapshotModel): boolean =>
+  const matches = (model: ListedModel): boolean =>
     (all || available.has(model)) &&
     [referenceOf(model), model.name].some((text) => text.toLowerCase().includes(wantedText));
-  return snapshot.providers
-    .filter(({ id }) => wantedProvider === undefined || id === wantedProvider)
-    .toSorted((a, b) => compare(a.id, b.id))
-    .flatMap(({ models, credentialStatus, credentialLabel, configuration }) =>
-      models
-        .filter(matches)
-        .toSorted((a, b) => compare(a.id, b.id))
-        .map((model) => ({
-          kind: "physical" as const,
-          provider: redact(model.provider),
-          id: redact(model.id),
-          reference: redact(referenceOf(model)),
-          name: redact(model.name),
-          available: available.has(model),
-          statusLabel: configuration.usable ? redact(credentialLabel) : "blocked (configuration)",
-          credentialStatus: listedCredentialStatus(credentialStatus),
-          configuration: {
-            usable: configuration.usable,
-            blockingProblemIds: configuration.blockingProblemIds.map(redact),
-          },
-          contextWindow: model.contextWindow ?? null,
-          maxOutputTokens: model.maxOutputTokens ?? null,
-          // The level names only: their values are what the provider takes on the wire.
-          thinkingLevels: LEVEL_ORDER.filter(
-            (level) => model.thinkingLevels?.[level] !== undefined,
-          ),
-          cost: model.cost ?? null,
-        })),
-    );
+  const providers = new Map(snapshot.providers.map((provider) => [provider.id, provider]));
+  return listModels(snapshot)
+    .filter(
+      (model) =>
+        (wantedProvider === undefined || model.provider === wantedProvider) && matches(model),
+    )
+    .toSorted((a, b) => compare(a.provider, b.provider) || compare(a.id, b.id))
+    .map((model) => {
+      const common = {
+        kind: model.kind,
+        provider: redact(model.provider),
+        id: redact(model.id),
+        reference: redact(referenceOf(model)),
+        name: redact(model.name),
+        available: available.has(model),
+      };
+      if (model.kind === "virtual")
+        return {
+          ...common,
+          statusLabel: "virtual",
+          credentialStatus: null,
+          configuration: null,
+          contextWindow: null,
+          maxOutputTokens: null,
+          thinkingLevels: null,
+          cost: null,
+        };
+      const provider = providers.get(model.provider);
+      if (!provider) throw new Error("Physical model missing its provider");
+      const { credentialStatus, credentialLabel, configuration } = provider;
+      return {
+        ...common,
+        statusLabel: configuration.usable ? redact(credentialLabel) : "blocked (configuration)",
+        credentialStatus: listedCredentialStatus(credentialStatus),
+        configuration: {
+          usable: configuration.usable,
+          blockingProblemIds: configuration.blockingProblemIds.map(redact),
+        },
+        contextWindow: model.contextWindow ?? null,
+        maxOutputTokens: model.maxOutputTokens ?? null,
+        // The level names only: their values are what the provider takes on the wire.
+        thinkingLevels: LEVEL_ORDER.filter((level) => model.thinkingLevels?.[level] !== undefined),
+        cost: model.cost ?? null,
+      };
+    });
 }
 
 const JSON_SCHEMA_VERSION = 1;
 
 export function modelsJson(
-  models: readonly ListedModel[],
+  models: readonly ListingRow[],
   problems: readonly ListingProblem[],
 ): string {
   return `${JSON.stringify({ schemaVersion: JSON_SCHEMA_VERSION, models, problems }, null, 2)}\n`;
@@ -123,7 +140,7 @@ export const escapeControls = (text: string): string =>
 
 const GAP = "  ";
 
-export function modelsTable(models: readonly ListedModel[]): string {
+export function modelsTable(models: readonly ListingRow[]): string {
   if (models.length === 0) return "";
   const rows = [
     ["MODEL", "NAME", "STATUS"],

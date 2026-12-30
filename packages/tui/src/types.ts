@@ -254,6 +254,9 @@ export interface TuiSession {
   readonly gitBranch: string | null;
   // The model the next Agent Run uses, left out while none is selected.
   readonly model?: { readonly provider: string; readonly id: string; readonly reasoning?: boolean };
+  readonly virtual?: true;
+  // Physical destination of the last settled route for this selection.
+  readonly lastRun?: TuiRun["selection"];
   // The controller-issued revision of the model selection behind the displayed reference.
   readonly modelSelectionRevision?: number;
   // The next Agent Run's requested level. Null sends no value to the Model Provider.
@@ -263,8 +266,7 @@ export interface TuiSession {
   // The latest Model Turn's cache hit percentage, independent of cumulative Session Usage.
   readonly cacheHitRate?: number;
   readonly subscriptionCost?: "sub" | "part sub";
-  // Cumulative tokens and cost across completed Model Turns of this Session. Absent until the
-  // first Model Turn completes (ADR 0009 §8.1 and §12).
+  // Session Usage includes routing before an Agent Run and requests between runs.
   readonly usage?: SessionUsage;
   // The Context Tokens of the next model request against the Context Window, at the end of the
   // Footer. Absent until the Session holds a Model Turn or a compaction (ADR 0009 §12).
@@ -294,6 +296,8 @@ export interface TuiRun {
   // The Model Turn under way, counted from 1; 0 before the first one starts.
   readonly modelTurn: number;
   readonly maxModelTurns: number;
+  // The router and requested level before dispatch, independent of the pending selection.
+  readonly virtualSelection?: TuiRun["selection"];
   // The effective model and Thinking Level fixed when this Agent Run opened.
   readonly selection?: {
     readonly model: NonNullable<TuiSession["model"]>;
@@ -604,7 +608,7 @@ export type SettingsUpdateReply = TuiReply<
 export interface TuiSelectableModel {
   readonly provider: string;
   readonly id: string;
-  readonly kind: "physical";
+  readonly kind: "physical" | "virtual";
   readonly name: string;
   readonly available: boolean;
   readonly blocked: boolean;

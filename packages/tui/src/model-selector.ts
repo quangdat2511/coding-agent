@@ -122,6 +122,7 @@ function selectorColumns(columns: number) {
 }
 
 function detail(model: TuiSelectableModel): string {
+  if (model.kind === "virtual") return `${modelRef(model)} · virtual`;
   const cost =
     model.cost === null
       ? "cost unknown"
@@ -249,7 +250,7 @@ export function modelSelectorLayout(
     if (providerId !== model.provider) {
       providerId = model.provider;
       const provider = providers.get(providerId);
-      const status = provider?.label ?? "";
+      const status = model.kind === "virtual" ? "virtual" : (provider?.label ?? "");
       // Leave room for the status even if a long Custom Provider ID fills the row.
       const shownStatus = truncate(oneLine(status), Math.max(1, columns - 6));
       const shownProvider = truncate(providerId, columns - stringWidth(shownStatus) - 3);

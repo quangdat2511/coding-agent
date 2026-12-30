@@ -124,15 +124,13 @@ import {
   type SlashCommandRegistry,
 } from "./slash-commands.ts";
 import { redactSessionLogEntry } from "./stored-events.ts";
-import { carryThinkingLevel, unsupportedThinkingLevel } from "./thinking-level.ts";
-import type { ProjectTrust, ProjectTrustChoice } from "./trust/project-trust.ts";
 import {
-  accumulateSessionUsage,
-  type SessionUsage,
-  sessionUsageOf,
-  stripRawUsage,
-  usageWith,
-} from "./turn-cost.ts";
+  carryThinkingLevel,
+  orderedThinkingLevels,
+  unsupportedThinkingLevel,
+} from "./thinking-level.ts";
+import type { ProjectTrust, ProjectTrustChoice } from "./trust/project-trust.ts";
+import { type SessionUsage, sessionRequestOf, stripRawUsage, usageWith } from "./turn-cost.ts";
 import { ROUTING_CANCELLED, type VirtualModelRouter } from "./virtual-model-routing.ts";
 
 // The Session Controller (ADR 0009 §7): it owns the current Session and its active Agent Run, and
@@ -151,6 +149,8 @@ export interface ControllerState {
   readonly session: {
     // Left out while no model is selected (ADR 0009 §9.5).
     readonly model?: RunModelSelection["model"];
+    readonly virtual?: true;
+    readonly lastRun?: RunModelSelection;
     readonly modelSelectionRevision?: number;
     readonly thinkingLevel?: ThinkingLevel | null;
     readonly thinkingLevels?: readonly ThinkingLevel[];
@@ -164,8 +164,7 @@ export interface ControllerState {
     // The latest Model Turn's cache hit percentage, independent of cumulative Session Usage.
     readonly cacheHitRate?: number;
     readonly subscriptionCost?: "sub" | "part sub";
-    // Cumulative tokens and cost across completed Model Turns of this Session. Absent until the
-    // first Model Turn completes (ADR 0009 §7.2 and §12).
+    // Session Usage includes routing before an Agent Run and requests between runs.
     readonly usage?: SessionUsage;
     // The Context Tokens of the next model request against the Context Window, at the end of the
     // Footer. Absent until the Session holds a Model Turn or a compaction (ADR 0009 §12).
@@ -182,6 +181,7 @@ export interface ControllerState {
     // From the Run Limits the run was opened with, since run_started carries only the task.
     readonly maxModelTurns: number;
     readonly selection: RunModelSelection;
+    readonly virtualSelection?: RunModelSelection;
   };
   readonly queue: {
     // Steers, then Follow-ups, each first in, first out.
@@ -953,6 +953,8 @@ interface ActiveRun {
   readonly maxModelTurns: number;
   modelTurn: number;
   readonly selection: RunModelSelection;
+  readonly virtualSelection?: RunModelSelection;
+  selectionChanged?: boolean;
   namingObjective?: string;
   // Whether the Session takes the run's Transcript once it settles, and the run's outcome decides
   // whether Follow-ups start. A run whose start was refused ran no Coding Task, so it does neither.
@@ -1091,8 +1093,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     virtual: options.virtual === true,
     thinkingLevel: options.thinkingLevel,
     cacheHitRate: undefined as number | undefined,
-    subscriptionCosts: new Set<boolean>(),
-    hasUnknownSubscriptionCost: false,
+    subscriptionCosts: new Set<boolean | undefined>(),
     systemPrompt: opened.systemPrompt,
     toolNames: opened.toolNames?.toSorted() as readonly string[] | undefined,
     name: redact(opened.name ?? ""),
@@ -1160,6 +1161,16 @@ export function createSessionController(options: SessionControllerOptions): Sess
   // Incremented on Session switch (`adopt`) and `extensions.reload` to reject stale async `submit`s.
   let sessionGeneration = 0;
   let modelSelectionRevision = 0;
+  let lastRun: RunModelSelection | undefined;
+
+  function clearRoute(): void {
+    lastRun = undefined;
+    if (active !== undefined) active.selectionChanged = true;
+  }
+
+  function shownSelection(selection: RunModelSelection): RunModelSelection {
+    return { ...selection, model: redactModel(selection.model, redact) };
+  }
   let reloadGeneration = 0;
   // Revision-locked systemPrompt synchronization against dynamic tool registry updates (CDA-508).
   let toolRegistryRevision = 0;
@@ -1243,12 +1254,15 @@ export function createSessionController(options: SessionControllerOptions): Sess
         type: "usage",
         occurredAt: now(),
         kind: "cache_warm",
+        ...(warmed.subscriptionBacked === undefined
+          ? {}
+          : { subscriptionBacked: warmed.subscriptionBacked }),
         provider: warmed.model.provider,
         model: warmed.model.id,
         usage,
         ...(warmed.extensionOverride ? { note: "extension override" } : {}),
       };
-      session.usage = accumulateSessionUsage(session.usage, usage);
+      recordUsage(entry);
       append(entry);
       saveUsage(entry);
       publishState();
@@ -1265,19 +1279,17 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (usage !== undefined) cacheWarmer.observeModelTurn(usage);
   }
 
-  function recordSubscriptionCost(entry: SessionLogEntry): void {
-    if (entry.type !== "model_turn_completed" && entry.type !== "routing_call") return;
-    const { usage, subscriptionBacked } = entry.type === "routing_call" ? entry : entry.data;
-    if (usage?.cost === undefined) return;
-    if (subscriptionBacked === undefined) session.hasUnknownSubscriptionCost = true;
-    else session.subscriptionCosts.add(subscriptionBacked);
+  function recordUsage(entry: SessionLogEntry): void {
+    const request = sessionRequestOf(entry);
+    session.usage = usageWith(session.usage, request);
+    if (request?.usage?.cost !== undefined)
+      session.subscriptionCosts.add(request.subscriptionBacked);
   }
 
   function restoreUsage(): void {
-    session.usage = sessionUsageOf(log);
+    session.usage = undefined;
     session.subscriptionCosts.clear();
-    session.hasUnknownSubscriptionCost = false;
-    for (const entry of log) recordSubscriptionCost(entry);
+    for (const entry of log) recordUsage(entry);
     const lastTurn = log.findLast((entry) => entry.type === "model_turn_completed");
     session.cacheHitRate =
       lastTurn === undefined ? undefined : turnCacheHitRate(lastTurn.data.usage);
@@ -1307,8 +1319,12 @@ export function createSessionController(options: SessionControllerOptions): Sess
     const loginDialog = options.logins?.dialog();
     const shortcuts = heldShortcuts ?? ui?.shortcuts ?? [];
     const { model } = session;
-    const thinkingLevels =
-      model === undefined ? undefined : options.models?.thinkingLevels?.(model);
+    // Reload may remove a router without changing the Session's selected kind.
+    const thinkingLevels = session.virtual
+      ? orderedThinkingLevels
+      : model === undefined
+        ? undefined
+        : options.models?.thinkingLevels?.(model);
     return {
       session: {
         id: session.id,
@@ -1316,6 +1332,10 @@ export function createSessionController(options: SessionControllerOptions): Sess
         root: session.root,
         gitBranch,
         ...(model === undefined ? {} : { model: redactModel(model, redact) }),
+        ...(session.virtual ? { virtual: true } : {}),
+        ...(lastRun === undefined || active !== undefined
+          ? {}
+          : { lastRun: shownSelection(lastRun) }),
         modelSelectionRevision,
         thinkingLevel: session.thinkingLevel ?? null,
         ...(thinkingLevels === undefined ? {} : { thinkingLevels }),
@@ -1323,7 +1343,9 @@ export function createSessionController(options: SessionControllerOptions): Sess
           ? {}
           : { autoCompactEnabled: options.getAutoCompactEnabled() }),
         ...(session.cacheHitRate === undefined ? {} : { cacheHitRate: session.cacheHitRate }),
-        ...(!session.hasUnknownSubscriptionCost && session.subscriptionCosts.has(true)
+        ...(session.usage?.costUsd !== undefined &&
+        !session.subscriptionCosts.has(undefined) &&
+        session.subscriptionCosts.has(true)
           ? { subscriptionCost: session.subscriptionCosts.has(false) ? "part sub" : "sub" }
           : {}),
         ...(session.usage === undefined ? {} : { usage: { ...session.usage } }),
@@ -1339,10 +1361,10 @@ export function createSessionController(options: SessionControllerOptions): Sess
               id: active.id,
               modelTurn: active.modelTurn,
               maxModelTurns: active.maxModelTurns,
-              selection: {
-                ...active.selection,
-                model: redactModel(active.selection.model, redact),
-              },
+              selection: shownSelection(active.selection),
+              ...(active.virtualSelection === undefined
+                ? {}
+                : { virtualSelection: shownSelection(active.virtualSelection) }),
             },
           }),
       queue: {
@@ -1634,9 +1656,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
       current.warmable?.onTurnCompleted();
       cacheWarmer.observeModelTurn(event.data.usage);
       session.cacheHitRate = turnCacheHitRate(event.data.usage);
-      recordSubscriptionCost(event);
     }
-    session.usage = usageWith(session.usage, event);
+    recordUsage(event);
     if (event.type === "model_turn_completed" || event.type === "compaction_completed") {
       measureContext();
     }
@@ -1687,7 +1708,13 @@ export function createSessionController(options: SessionControllerOptions): Sess
       session.latestCompaction = latestCompactionOf(log);
       measureContext();
     }
-    if (active === current) active = undefined;
+    if (active === current) {
+      if (current.started && current.adopt) {
+        lastRun =
+          current.virtualSelection && !current.selectionChanged ? current.selection : undefined;
+      }
+      active = undefined;
+    }
     // Only one run is active at a time, so the Steers waiting now were queued for this one.
     takenSteers.clear();
     queue.settle();
@@ -1741,8 +1768,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   function recordRoutingCall(call: StoredRoutingCallCompleted): void {
     const entry = { type: "routing_call", ...call } as const;
     append(entry);
-    session.usage = usageWith(session.usage, entry);
-    recordSubscriptionCost(entry);
+    recordUsage(entry);
     trySave((file) => file.saveRoutingCallCompleted(call));
     publishState();
   }
@@ -1799,7 +1825,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
       const picked = sessionRunModelOf(models.prepare(routed.model));
       if (routed.notice !== undefined) notify(routed.notice, "warning");
       routed.acceptState();
-      return open(task, picked);
+      return open(task, picked, selection);
     } catch (error) {
       return { ok: false, message: messageOf(error) };
     } finally {
@@ -1828,6 +1854,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   function open(
     { submissionId, followUps, extensionMessage }: AcceptedTask,
     runModel: SessionRunModel,
+    router?: RunModelSelection,
   ): Opening {
     let opened: ReturnType<OpenAgentRun>;
     const warmable =
@@ -1878,6 +1905,16 @@ export function createSessionController(options: SessionControllerOptions): Sess
         model: { ...runModel.model },
         ...(runModel.thinkingLevel === undefined ? {} : { thinkingLevel: runModel.thinkingLevel }),
       },
+      ...(router === undefined
+        ? {}
+        : {
+            virtualSelection: {
+              model: { provider: router.model.provider, id: router.model.id },
+              ...(router.thinkingLevel === undefined
+                ? {}
+                : { thinkingLevel: router.thinkingLevel }),
+            },
+          }),
       adopt: true,
       settled: false,
       started: false,
@@ -2599,6 +2636,13 @@ export function createSessionController(options: SessionControllerOptions): Sess
   }
 
   function useSelection(next: SessionSelection): void {
+    if (
+      session.model?.provider !== next.model?.provider ||
+      session.model?.id !== next.model?.id ||
+      session.virtual !== (next.virtual === true) ||
+      session.thinkingLevel !== next.thinkingLevel
+    )
+      clearRoute();
     session.model = next.model;
     session.virtual = next.virtual === true;
     session.thinkingLevel = next.thinkingLevel;
@@ -2721,6 +2765,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     }
     if (session.virtual) {
       // The model it picks adjusts the level when an Agent Run opens.
+      if (session.thinkingLevel !== (level ?? undefined)) clearRoute();
       session.thinkingLevel = level ?? undefined;
       publishState();
       notifySelectionChange();
@@ -2769,6 +2814,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     sessionGeneration += 1;
     const opened = next.open();
     modelSelectionRevision += 1;
+    clearRoute();
     session.id = opened.id;
     session.name = redact(opened.name ?? "");
     useSelection(next);
@@ -3273,7 +3319,15 @@ export function createSessionController(options: SessionControllerOptions): Sess
     ended: CompactionOutcome,
   ): { readonly data: CompactionCompletedEvent["data"]; readonly transcript?: Message[] } {
     const compactionId = running.id;
-    const usage = ended.usage === undefined ? {} : { usage: ended.usage };
+    const usage =
+      ended.usage === undefined
+        ? {}
+        : {
+            usage: ended.usage,
+            ...(ended.subscriptionBacked === undefined
+              ? {}
+              : { subscriptionBacked: ended.subscriptionBacked }),
+          };
     const failed = (message: string) => ({
       data: { compactionId, outcome: "failed" as const, failure: { message }, ...usage },
     });
@@ -3320,11 +3374,10 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (checked.transcript !== undefined) session.transcript = checked.transcript;
     const record: StoredCompaction = { occurredAt: now(), ...checked.data };
     if (record.outcome === "completed") cacheWarmer.onTranscriptCompacted();
-    append({ type: "compaction", ...record });
+    const entry = { type: "compaction", ...record } as const;
+    append(entry);
     trySave((file) => file.saveCompaction(record));
-    if (record.usage !== undefined) {
-      session.usage = accumulateSessionUsage(session.usage, record.usage);
-    }
+    recordUsage(entry);
     session.latestCompaction = latestCompactionOf(log);
     measureContext();
     compaction = undefined;

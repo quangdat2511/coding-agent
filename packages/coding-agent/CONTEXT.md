@@ -158,10 +158,10 @@ and is unknown once any Turn Cost is unknown.
 _Avoid_: Charged cost, Usage Cost total
 
 **Session Usage**:
-The tokens and cost of every Model Turn, every Compaction, every Cache Warming refresh and every
-routing call a Virtual Model makes while picking a model in a Session (excluding Session naming
-requests), summed across its Agent Runs and the pauses between them. Its cost is the sum of their Turn Costs, and is unknown, not zero, once any Turn Cost is
-unknown.
+The tokens and cost of every Model Turn, every Compaction, every Cache Warming refresh, every
+routing call a Virtual Model makes while picking a model, all within one Session. The sum spans its
+Agent Runs and the pauses between them and excludes Session naming requests. Its cost is the sum
+of their Turn Costs and is unknown once any Turn Cost is unknown or accounting is incomplete.
 _Avoid_: Run Usage, Usage Totals (one Agent Run's)
 
 **Session lock**:

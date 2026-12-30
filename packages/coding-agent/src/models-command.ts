@@ -215,7 +215,11 @@ export async function printModels(options: PrintModelsOptions): Promise<ExitCode
   }
 
   const snapshot = owner.reader.snapshot();
-  if (args.provider !== undefined && !snapshot.providers.some(({ id }) => id === args.provider)) {
+  if (
+    args.provider !== undefined &&
+    !snapshot.providers.some(({ id }) => id === args.provider) &&
+    !snapshot.virtualModels.some(({ provider }) => provider === args.provider)
+  ) {
     notify(
       `Unknown provider ${JSON.stringify(args.provider)}. Use coding-agent models --all to inspect known providers.`,
     );

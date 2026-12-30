@@ -126,6 +126,11 @@ function isWellFormedRoutingCall(fields: Fields): boolean {
 }
 
 function isWellFormedCompaction(compaction: Fields): boolean {
+  if (
+    compaction.subscriptionBacked !== undefined &&
+    typeof compaction.subscriptionBacked !== "boolean"
+  )
+    return false;
   const { compactionId, outcome, usage } = compaction;
   if (!areStrings(compactionId) || (usage !== undefined && !isWellFormedUsage(usage))) return false;
   switch (outcome) {
@@ -224,6 +229,8 @@ function isWellFormed(fields: Fields): boolean {
     case "usage":
       return (
         fields.kind === "cache_warm" &&
+        (fields.subscriptionBacked === undefined ||
+          typeof fields.subscriptionBacked === "boolean") &&
         typeof fields.occurredAt === "string" &&
         typeof fields.provider === "string" &&
         typeof fields.model === "string" &&
@@ -456,7 +463,7 @@ export function parseSavedSession(
         break;
       }
       case "usage": {
-        const { occurredAt, kind, provider, model, usage, note } =
+        const { occurredAt, kind, provider, model, usage, subscriptionBacked, note } =
           fields as unknown as StoredUsageEntry;
         log.push({
           type: "usage",
@@ -465,6 +472,7 @@ export function parseSavedSession(
           provider,
           model,
           usage: stripRawUsage(usage),
+          ...(subscriptionBacked === undefined ? {} : { subscriptionBacked }),
           ...(note === undefined ? {} : { note }),
         });
         break;

@@ -64,7 +64,7 @@ export interface CompactionRequest {
   readonly keepFrom: number;
 }
 
-export type CompactionOutcome =
+export type CompactionOutcome = { readonly subscriptionBacked?: boolean } & (
   | {
       readonly outcome: "compacted";
       readonly summary: UserMessage;
@@ -74,7 +74,8 @@ export type CompactionOutcome =
       readonly details?: Readonly<Record<string, JsonValue>>;
     }
   | { readonly outcome: "failed"; readonly message: string; readonly usage?: UsageTotals }
-  | { readonly outcome: "cancelled"; readonly usage?: UsageTotals };
+  | { readonly outcome: "cancelled"; readonly usage?: UsageTotals }
+);
 
 export interface TranscriptCompactor {
   /** Synchronous, with no side effects: is a compaction due before this Model Turn? */

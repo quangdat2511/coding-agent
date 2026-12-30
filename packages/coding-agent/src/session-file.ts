@@ -414,6 +414,7 @@ const usageRecord = ({
   provider,
   model,
   usage,
+  subscriptionBacked,
   note,
 }: StoredUsageEntry): UsageRecord => ({
   record: "usage",
@@ -422,6 +423,7 @@ const usageRecord = ({
   provider,
   model,
   usage,
+  ...(subscriptionBacked === undefined ? {} : { subscriptionBacked }),
   ...(note === undefined ? {} : { note }),
 });
 

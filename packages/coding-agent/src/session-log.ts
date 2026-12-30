@@ -38,6 +38,7 @@ export interface SessionInterruptedRun {
 export interface StoredUsageEntry {
   readonly occurredAt: string;
   readonly kind: "cache_warm";
+  readonly subscriptionBacked?: boolean;
   readonly provider: string;
   readonly model: string;
   readonly usage: UsageTotals;

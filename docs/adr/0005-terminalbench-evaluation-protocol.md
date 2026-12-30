@@ -567,6 +567,11 @@ at which ADR 0002 §7 requires a schema version.
   its provider and id, and `provider`, `model` and `pricing` describe the model it picked. When it
   picks none, no Agent Run opens and no file is written: the exit code is 2, or 130 when a signal
   ended routing.
+  **Amendment (CDA-389).** For a routed request, `thinkingLevel` is the effective level after
+  the router's optional override and the physical model's adjustment, or `null` for default.
+  Price each routing call using its own physical model. Only calls made through `callModel`
+  contribute to routing cost. The selected Virtual Model supplies neither pricing nor
+  subscription attribution.
 - **`events.jsonl`** holds one Run Event per line, in ADR 0002's envelope, appended as the
   writer receives them. `assistant_content_delta`, `tool_execution_progress`, and
   `verification_progress` are omitted because deltas would dominate the file. The completion

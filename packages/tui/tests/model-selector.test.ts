@@ -340,3 +340,94 @@ it("ignores Ctrl+L outside Prompt and yields the overlay slot to Approvals", asy
   await tui.flush();
   expect(viewport(terminal)[0]).toBe("Select a model · 2 available");
 });
+
+it.each([72, 100])(
+  "separates a virtual route from pending choices at %i columns",
+  async (columns) => {
+    const terminal = createTestTerminal(columns, 24);
+    const model = { provider: "router", id: "auto" };
+    const session = {
+      ...SESSION,
+      model,
+      virtual: true as const,
+      thinkingLevel: "high" as const,
+      thinkingLevels: ["off", "low", "medium", "high", "max"] as const,
+    };
+    const selection = { model: SESSION.model, thinkingLevel: "low" as const };
+    const run = {
+      id: "run",
+      modelTurn: 1,
+      maxModelTurns: 4,
+      selection,
+      virtualSelection: { model, thinkingLevel: "high" as const },
+    };
+    const tui = mountOn(terminal, { sessionView: [], session, run });
+    await tui.flush();
+    const now = /Now: +router\/auto → google\/gemini-test +Thinking low/u;
+    expect(terminal.screen().at(-3)).toMatch(now);
+    expect(terminal.screen().join("\n")).not.toContain("Next:");
+    tui.update({ sessionView: [], session: { ...session, thinkingLevel: "max" }, run });
+    await tui.flush();
+    expect(terminal.screen().at(-4)).toMatch(now);
+    expect(terminal.screen().at(-3)).toMatch(/Next: +router\/auto +Thinking max/u);
+    tui.update({
+      sessionView: [],
+      session: {
+        ...session,
+        lastRun: selection,
+        usage: { inputTokens: 20, outputTokens: 4, costUsd: 0.5 },
+        subscriptionCost: "part sub",
+      },
+    });
+    await tui.flush();
+    expect(terminal.screen().at(-4)).toMatch(/Selected: +router\/auto +Thinking high/u);
+    expect(terminal.screen().at(-3)).toMatch(
+      /Last run: router\/auto → google\/gemini-test +Thinking low/u,
+    );
+    expect(terminal.screen().at(-2)).toContain("(part sub)");
+    await terminal.press("\x14");
+    await tui.flush();
+    const screen = terminal.screen().join("\n");
+    expect(screen).toContain("Router can override");
+    expect(screen).toContain("physical model");
+    for (const level of ["default", ...session.thinkingLevels]) expect(screen).toContain(level);
+  },
+);
+
+it("marks virtual choices without inventing a credential or price", async () => {
+  const terminal = createTestTerminal(72, 24);
+  const router = {
+    ...current,
+    provider: "router",
+    id: "team/auto:v1",
+    name: "Choose",
+    kind: "virtual" as const,
+  };
+  const { handlers } = recordingHandlers({
+    "model.list": async () => ({ ok: true, models: [router], providers: [], problems: [] }),
+  });
+  const tui = mountOn(
+    terminal,
+    { sessionView: [], session: { ...SESSION, model: router, virtual: true } },
+    handlers,
+  );
+  await terminal.press(CTRL_L);
+  await tui.flush();
+  const screen = terminal.screen().join("\n");
+  expect(screen).toContain("router/team/auto:v1 · virtual");
+  expect(screen).not.toMatch(/cost unknown|no key needed|needs a credential/u);
+});
+
+it("keeps both sides of a long route visible at 72 columns", async () => {
+  const terminal = createTestTerminal(72, 24);
+  const model = { provider: "r".repeat(54), id: "auto" };
+  const session = { ...SESSION, model, virtual: true as const };
+  const selection = { model: SESSION.model };
+  const run = { id: "run", modelTurn: 1, maxModelTurns: 4, selection, virtualSelection: { model } };
+  const tui = mountOn(terminal, { sessionView: [], session, run });
+  await tui.flush();
+  expect(terminal.screen().at(-3)).toMatch(/Now: +r+… → google\/gemini-test +default/u);
+  tui.update({ sessionView: [], session: { ...session, lastRun: selection } });
+  await tui.flush();
+  expect(terminal.screen().at(-3)).toMatch(/Last run: +r+… → google\/gemini-test +default/u);
+});

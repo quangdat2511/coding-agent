@@ -47,7 +47,8 @@ _Avoid_: status bar
 
 **Session Usage row**:
 The last row inside the Frame, under the Prompt and the model rows of layout B. It shows cumulative
-Session Usage, the latest Model Turn's cache hit rate, and Context Tokens.
+Session Usage, the latest Model Turn's cache hit rate, and Context Tokens. A known cost can show
+whether all or some of the requests with a recorded cost were subscription-backed.
 _Avoid_: usage line, status bar
 
 **Queue strip**:

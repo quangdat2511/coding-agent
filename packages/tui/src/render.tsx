@@ -552,13 +552,16 @@ export function mountTui(
     const selectedModel =
       selectedRef === undefined ? undefined : { model: selectedRef, thinkingLevel: selectedLevel };
     const activeModel = model.run?.selection;
+    const requested = model.run?.virtualSelection ?? activeModel;
     const statusRow = (
       label: ModelStatusRow["label"],
       selection: Pick<TuiModel["session"], "thinkingLevel"> & {
         readonly model: NonNullable<TuiModel["session"]["model"]>;
       },
+      router?: TuiModel["session"]["model"],
     ): ModelStatusRow => ({
       label,
+      router: router && modelRef(router),
       reference: modelRef(selection.model),
       level: selection.thinkingLevel ?? "default",
     });
@@ -568,14 +571,19 @@ export function mountTui(
       model.run === undefined
         ? selectedModel === undefined
           ? []
-          : [statusRow("Selected", selectedModel)]
-        : activeModel === undefined
+          : [
+              statusRow("Selected", selectedModel),
+              ...(model.session.lastRun
+                ? [statusRow("Last run", model.session.lastRun, selectedRef)]
+                : []),
+            ]
+        : activeModel === undefined || requested === undefined
           ? []
           : [
-              statusRow("Now", activeModel),
+              statusRow("Now", activeModel, model.run.virtualSelection?.model),
               ...(selectedModel !== undefined &&
-              (!sameModel(activeModel.model, selectedModel.model) ||
-                (activeModel.thinkingLevel ?? null) !== (selectedModel.thinkingLevel ?? null))
+              (!sameModel(requested.model, selectedModel.model) ||
+                (requested.thinkingLevel ?? null) !== (selectedModel.thinkingLevel ?? null))
                 ? [statusRow("Next", selectedModel)]
                 : []),
             ];

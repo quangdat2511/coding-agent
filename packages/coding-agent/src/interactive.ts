@@ -142,7 +142,6 @@ import {
 } from "./skills.ts";
 import {
   openingThinkingLevel,
-  orderedThinkingLevels,
   requestedOpeningLevel,
   supportedThinkingLevels,
   unsupportedThinkingLevel,
@@ -1137,9 +1136,7 @@ export async function runInteractiveWithDirectory(
         check,
         thinkingLevels: ({ provider, id }) => {
           const model = findModel(providerDirectory.reader.snapshot(), provider, id);
-          // The model a Virtual Model picks adjusts the level, so every level can be requested.
-          if (model?.kind === "virtual") return orderedThinkingLevels;
-          return model === undefined
+          return model?.kind !== "physical"
             ? []
             : supportedThinkingLevels(model, providerDirectory.execution.variant(provider));
         },

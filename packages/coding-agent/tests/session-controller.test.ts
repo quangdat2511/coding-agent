@@ -3914,6 +3914,7 @@ describe("cache warming through the Session Controller", () => {
         expect(savedUsages[0]).toMatchObject({
           occurredAt: "2026-12-09T10:00:00.000Z",
           kind: "cache_warm",
+          subscriptionBacked: false,
           provider: "anthropic",
           model: "claude-sonnet-5",
         });
@@ -4574,7 +4575,7 @@ describe("compactions in a Session", () => {
       outcome: "failed",
       compact:
         (usage: UsageTotals): TranscriptCompactor["compact"] =>
-        async () => ({ outcome: "failed", message: "no notes", usage }),
+        async () => ({ outcome: "failed", message: "no notes", usage, subscriptionBacked: true }),
       // Both Model Turns ran.
       inputTokens: 42,
     },
@@ -4584,7 +4585,9 @@ describe("compactions in a Session", () => {
         (usage: UsageTotals): TranscriptCompactor["compact"] =>
         (_request, { signal }) =>
           new Promise((resolve) =>
-            signal.addEventListener("abort", () => resolve({ outcome: "cancelled", usage })),
+            signal.addEventListener("abort", () =>
+              resolve({ outcome: "cancelled", usage, subscriptionBacked: true }),
+            ),
           ),
       inputTokens: 41,
     },
@@ -4612,6 +4615,7 @@ describe("compactions in a Session", () => {
         [outcome],
       );
       expect(started.controller.state().session.usage?.inputTokens).toBe(inputTokens);
+      expect(started.controller.state().session.subscriptionCost).toBe("part sub");
     },
   );
 
