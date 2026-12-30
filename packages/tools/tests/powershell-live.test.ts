@@ -167,6 +167,15 @@ describe.skipIf(notWindows)("Windows PowerShell 5.1 exit handling", () => {
     const success = await run(legacy, stderr);
     expect(success.content).toContain("diagnostic");
     expect(success.content).toEndWith("[exit code: 0]");
+    const failedWithStderr = await run(
+      legacy,
+      "cmd.exe /d /c 'echo diagnostic 1>&2 & exit 3' 2>&1",
+    );
+    expect(failedWithStderr.content).toContain("diagnostic");
+    expect(failedWithStderr.content).toEndWith("[exit code: 1; partial changes may remain]");
+  }, 15_000);
+
+  it("propagates the exact native exit code only when requested", async () => {
     const failure = await run(legacy, "cmd.exe /d /c exit 3");
     expect(failure.content).toEndWith("[exit code: 1; partial changes may remain]");
     const explicit = await run(legacy, "cmd.exe /d /c exit 3; exit $LASTEXITCODE");
