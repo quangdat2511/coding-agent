@@ -1682,8 +1682,15 @@ A file error gives interactive mode one startup notice and ignores the file. Hea
 exits 2 on a file error. A saved login for a disabled flow is skipped with a notice, and other
 configured credential sources can still be used.
 
-After repairing or replacing the file, run `/reload` to use it in the current Session. If the file
-still has a problem, the notice appears again. The Footer shows a red `! provider/model` when
+An interactive Session checks whether the file changed before each Agent Run and before it lists
+models. While the file is unchanged, the check reads only its metadata. When the file changed, for
+example after a sign-in or sign-out in another Session or process, the Session uses the new file
+from that run on. An Agent Run that is already open keeps the credential that it opened with. After
+a sign-out elsewhere, the provider falls back to its environment variable, if one is set.
+`coding-agent run` reads the file once, at startup.
+
+After repairing or replacing the file, you can also run `/reload` to use it in the current Session.
+If the file still has a problem, the notice appears again. The Footer shows a red `! provider/model` when
 authentication fails or the Models File blocks the provider. A missing credential alone shows no
 error marker. If the selected model becomes unavailable, the selection stays in place until you
 choose another with `/model`.

@@ -2918,6 +2918,104 @@ function fakeSwitcher(
 
 const secret = "sk-secret";
 
+// ADR 0025 §9: another Session or process can change the Credentials File between runs.
+it("checks the Credentials File before each Agent Run and tells only of a change", async () => {
+  const checks: number[] = [];
+  const started = start({
+    checkCredentials: async () => {
+      checks.push(started.requests.length);
+      return checks.length === 2
+        ? { changed: true, notice: "Ignored the sign-in for xai." }
+        : { changed: false };
+    },
+  });
+  await runTask(started, "first", "cancel");
+  await runTask(started, "second", "cancel");
+  await runTask(started, "third", "cancel");
+  // Each check ran before its run sent a request.
+  expect(checks).toEqual([0, 1, 2]);
+  expect(notices(started.log())).toEqual(["Ignored the sign-in for xai."]);
+  started.controller.stop();
+});
+
+it("checks the Credentials File before a Follow-up opens its Agent Run", async () => {
+  const checks: number[] = [];
+  const started = start({
+    checkCredentials: async () => {
+      checks.push(started.requests.length);
+      return { changed: false };
+    },
+  });
+  const { controller, log } = started;
+  const first = runIdOf(await controller.act("session.submit", { text: "first", kind: "steer" }));
+  itemIdOf(await controller.act("session.submit", { text: "later", kind: "followUp" }));
+  const approvalId = await approvalOf(log, first);
+  await controller.act("run.resolveApproval", { runId: first, approvalId, decision: "allow" });
+  await waitFor(() => started.requests.length === 2, "the Follow-up's run");
+  const followUp = controller.state().run?.id ?? "";
+  await approvalOf(log, followUp);
+  await controller.act("run.cancel", { runId: followUp });
+  await controller.idle();
+  expect(checks).toEqual([0, 1]);
+  controller.stop();
+});
+
+it("opens the Agent Run with the credentials in use when the check fails", async () => {
+  const started = start({
+    checkCredentials: async () => {
+      throw new Error("the disk is gone");
+    },
+  });
+  await runTask(started, "first", "cancel");
+  expect(started.requests).toHaveLength(1);
+  expect(notices(started.log())).toEqual(["Cannot check credentials.json: the disk is gone"]);
+  started.controller.stop();
+});
+
+it("opens the runs of two Coding Tasks in the order they were submitted", async () => {
+  const slowFirstCheck = Promise.withResolvers<void>();
+  let checks = 0;
+  const started = start({
+    checkCredentials: async () => {
+      checks += 1;
+      // Only the first check waits, so a second check that ran beside it would end first.
+      if (checks === 1) await slowFirstCheck.promise;
+      return { changed: false };
+    },
+  });
+  const { controller } = started;
+  const first = controller.act("session.submit", { text: "first", kind: "steer" });
+  const second = controller.act("session.submit", { text: "second", kind: "steer" });
+  await Promise.resolve();
+  slowFirstCheck.resolve();
+  const runId = runIdOf(await first);
+  expect(itemIdOf(await second)).toBeString();
+  expect(controller.state().run?.id).toBe(runId);
+  await controller.act("run.cancel", { runId });
+  await controller.idle();
+  controller.stop();
+});
+
+it("refuses an Extension turn when another Session opened during the credentials check", async () => {
+  const check = Promise.withResolvers<void>();
+  let waitOnCheck = true;
+  const started = start({
+    sessions: fakeSwitcher().sessions,
+    checkCredentials: async () => {
+      if (waitOnCheck) await check.promise;
+      return { changed: false };
+    },
+  });
+  const { controller } = started;
+  const sent = controller.commandActions.sendUserMessage("from the old Session");
+  waitOnCheck = false;
+  expect(await controller.act("session.new", { discard: 0 })).toMatchObject({ ok: true });
+  check.resolve();
+  expect(await sent).toEqual({ ok: false, code: "transitioning", message: SWITCH_UNDER_WAY });
+  expect(started.requests).toHaveLength(0);
+  controller.stop();
+});
+
 it("opens the resumed Session with its auth notice without appending to the old Session", async () => {
   const provider = createOpenAIProvider();
   const model = provider.getModels()[0];

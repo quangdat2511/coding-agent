@@ -1319,6 +1319,14 @@ export async function openSession(
         effectiveStartup.useCredentialsFile(file);
         return file.status === "loaded" ? file.notice : undefined;
       },
+      // Only metadata is read while the file is unchanged (ADR 0024 §2).
+      checkCredentials: async () => {
+        const file = await readCredentialsFile(home);
+        if (!effectiveStartup.useChangedCredentialsFile(file)) return { changed: false };
+        return file.status === "loaded" && file.notice !== undefined
+          ? { changed: true, notice: file.notice }
+          : { changed: true };
+      },
       skills: finalizedStartupSkills.skills,
       promptTemplates: initialPromptTemplates.templates,
       reloadPromptTemplates: () =>
