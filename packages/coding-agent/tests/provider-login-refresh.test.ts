@@ -1,4 +1,4 @@
-import { expect, it, setSystemTime } from "bun:test";
+import { expect, it, onTestFinished, setSystemTime } from "bun:test";
 import { readdir, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createOAuthLoginRefresh, type ProviderLogin } from "@coding-agent/ai";
@@ -468,6 +468,9 @@ it.each(["login", "logout"] as const)(
 );
 
 it("ignores a rejected Model Turn that used the previous token generation", async () => {
+  onTestFinished(() => {
+    setSystemTime();
+  });
   using server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -502,7 +505,6 @@ it("ignores a rejected Model Turn that used the previous token generation", asyn
             "Bearer rotated-access",
           ]);
         } finally {
-          setSystemTime();
           release.resolve();
           await expect(first).rejects.toMatchObject({ httpStatus: 401 });
         }
