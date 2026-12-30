@@ -173,16 +173,18 @@ export type CompactionStartedEvent = RunEventEnvelope<"compaction_started", Comp
 
 export type CompactionCompletedEvent = RunEventEnvelope<
   "compaction_completed",
-  | {
-      compactionId: string;
-      outcome: "completed";
-      summary: UserMessage;
-      cutPoint: number;
-      usage?: UsageTotals;
-      details?: Readonly<Record<string, JsonValue>>;
-    }
-  | { compactionId: string; outcome: "failed"; failure: { message: string }; usage?: UsageTotals }
-  | { compactionId: string; outcome: "cancelled"; usage?: UsageTotals }
+  { subscriptionBacked?: boolean } & (
+    | {
+        compactionId: string;
+        outcome: "completed";
+        summary: UserMessage;
+        cutPoint: number;
+        usage?: UsageTotals;
+        details?: Readonly<Record<string, JsonValue>>;
+      }
+    | { compactionId: string; outcome: "failed"; failure: { message: string }; usage?: UsageTotals }
+    | { compactionId: string; outcome: "cancelled"; usage?: UsageTotals }
+  )
 >;
 
 export type RunEvent =

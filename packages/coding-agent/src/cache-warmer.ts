@@ -54,6 +54,7 @@ export interface CacheWarmingIdentity {
 
 /** A successful refresh, for the Session file to persist (CDA-330) and `Session Usage` to fold. */
 export interface CacheWarmed {
+  readonly subscriptionBacked?: boolean;
   readonly message: AssistantMessage;
   readonly model: Model;
   readonly extensionOverride: boolean;
@@ -383,7 +384,12 @@ export class CacheWarmer {
         .result();
       if (!this.validateRun(run)) return;
       if (!run.controller.signal.aborted && message.finishReason.reason !== "error") {
-        this.onWarmed?.({ message, model: run.request.model, extensionOverride });
+        this.onWarmed?.({
+          message,
+          model: run.request.model,
+          subscriptionBacked: run.request.subscriptionBacked,
+          extensionOverride,
+        });
       }
     } catch {
       // Cache warming is best effort and must never affect the active Agent Run.

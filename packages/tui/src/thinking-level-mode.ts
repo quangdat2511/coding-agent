@@ -5,6 +5,7 @@ type ActionArgs = TuiActions["thinking.set"]["args"];
 type Level = ActionArgs["level"];
 
 export interface ThinkingLevelState {
+  readonly virtual?: true;
   readonly opening: number;
   readonly modelSelectionRevision?: number;
   readonly levels: readonly Level[];
@@ -16,6 +17,7 @@ export function openThinkingLevelMode(session: TuiSession, opening: number): Thi
   const levels = [null, ...(session.thinkingLevels ?? [])];
   const current = session.thinkingLevel ?? null;
   return {
+    virtual: session.virtual,
     opening,
     modelSelectionRevision: session.modelSelectionRevision,
     levels,
@@ -46,6 +48,7 @@ export function thinkingLevelLayout(
   );
   const first = windowTop(selected, top, slots, levels.length);
   return {
+    virtual: state.virtual,
     heading,
     scope,
     gap,

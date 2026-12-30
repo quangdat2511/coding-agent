@@ -906,6 +906,9 @@ interface ControllerState {
     gitBranch: string | null; // ADR 0017 §5
     // §9.5. Amendment (CDA-516): left out while no model is selected.
     model?: { provider: string; id: string; reasoning?: boolean };
+    virtual?: true; // Amendment (CDA-389)
+    lastRun?: NonNullable<ControllerState["run"]>["selection"]; // Amendment (CDA-389)
+    subscriptionCost?: "sub" | "part sub"; // Amendment (CDA-389)
     modelSelectionRevision?: number; // Amendment (CDA-383)
     thinkingLevel?: ThinkingLevel | null; // requested for the next Agent Run
     thinkingLevels?: readonly ThinkingLevel[]; // Amendment (CDA-383): declared choices
@@ -917,6 +920,7 @@ interface ControllerState {
   // From the run's start until it settles.
   run?: {
     id: string; modelTurn: number; maxModelTurns: number;
+    virtualSelection?: NonNullable<ControllerState["run"]>["selection"]; // Amendment (CDA-389)
     selection: { model: NonNullable<ControllerState["session"]["model"]>; thinkingLevel?: ThinkingLevel };
   }; // Amendment (CDA-383): effective selection fixed at open
   // From the start of a Manual Compaction until its `compaction` entry is published (§12).
@@ -1109,6 +1113,9 @@ export interface TuiModel {
     gitBranch: string | null;
     // §7.2. Amendment (CDA-516): left out while no model is selected.
     model?: { provider: string; id: string; reasoning?: boolean };
+    virtual?: true; // Amendment (CDA-389)
+    lastRun?: NonNullable<TuiModel["run"]>["selection"]; // Amendment (CDA-389)
+    subscriptionCost?: "sub" | "part sub"; // Amendment (CDA-389)
     modelSelectionRevision?: number; // Amendment (CDA-383)
     thinkingLevel?: "off" | "low" | "medium" | "high" | "max" | null; // Amendment (CDA-383)
     thinkingLevels?: readonly ("off" | "low" | "medium" | "high" | "max")[]; // Amendment (CDA-383)
@@ -1119,6 +1126,7 @@ export interface TuiModel {
   };
   run?: {
     id: string; modelTurn: number; maxModelTurns: number;
+    virtualSelection?: NonNullable<TuiModel["run"]>["selection"]; // Amendment (CDA-389)
     selection?: {
       model: NonNullable<TuiModel["session"]["model"]>;
       thinkingLevel?: "off" | "low" | "medium" | "high" | "max";
@@ -1166,6 +1174,10 @@ export interface TuiModel {
   declared choices in order. The Agent Run projection keeps its own effective Thinking Level
   in its selection from the moment it opens. The TUI uses that state without reading the
   Settings File or rechecking model capabilities itself.
+- **Amendment (CDA-389).** The Model selector includes each effective Virtual Model registration.
+  Its section and detail say `virtual`. The detail gives the full reference. The row has no
+  physical provider status and carries null limits, declared levels and Model Cost. Listing and
+  inspecting a Virtual Model never call its router.
 
 #### 8.2 Frame
 
@@ -1197,13 +1209,25 @@ export interface TuiModel {
   `Model: <ref> · thinking <level>`. During a run it reads
   `Next Agent Run uses <ref> · thinking <level>. This run keeps <ref> · <level>.`
   When a model switch adjusts a carried level, the notice adds `Adjusted <from> → <to>.`
+- **Amendment (CDA-389).** For a Virtual Model, `Now: router/auto → provider/id` shows the
+  physical model and effective Thinking Level. Compare the pending selection with the original
+  Virtual Model and requested level captured at open to decide whether to show `Next:`.
+  After settlement, show the route and effective level as `Last run:` below `Selected:` until
+  the selection changes. A change during the run also invalidates that row. Switching Sessions
+  clears it. Resume restores spending independently of this live display.
 - **Amendment (CDA-516).** While no model is selected, one amber row takes the place of `Selected:`:
   `No model selected · /login to sign in, /model to choose`. `Ctrl+T` and `Shift+Tab` give the
   reason in the bottom border instead of changing the Thinking Level.
 - **Amendment (CDA-379).** The Footer's main row shows Session Usage and occupies the last
-  interior row. It shows `↑ ↓ R W CH% $` and Context Tokens. A known cost carries `(sub)` when
-  every Model Turn with a recorded cost is known to be subscription-backed or `(part sub)` when
-  only some are. If any costed turn's subscription status is unknown, show no suffix.
+  interior row. It shows `↑ ↓ R W CH% $` and Context Tokens.
+  **Amendment (CDA-389).** Fold Model Turns, Automatic and Manual Compactions, Cache Warming
+  refreshes and routing calls once each, live and on Resume. Use the physical request's Turn
+  Cost. Incomplete routing accounting or any unknown Turn Cost hides the cumulative cost.
+  Show `(sub)` when all requests with recorded costs were subscription-backed and `(part sub)`
+  when only some were. The optional `subscriptionBacked` on Compaction completions and Cache
+  Warming records comes from the summary or replay binding, as it does for Model Turns and
+  routing calls. Missing evidence on any costed request suppresses both suffixes. Never infer
+  historical status from current credentials.
   Narrow context, drop cache hit rate, then cache writes and reads. If needed, drop context and
   retain cost alone when usage still cannot fit. Truncate remaining text with `…`.
 - Context usage shows `<pct>%/<window> (auto)` when Automatic Compaction is enabled. First
@@ -1311,7 +1335,10 @@ and default already selected, it gives a notice.
 The Built-in Slash Command `/thinking [level|default]` uses the SlashCommandRegistry and Client
 Action of ADR 0014. With no argument it opens the mode. With a Thinking Level or `default` it calls
 the Action even while an Agent Run is active. The mode and command do not write the Settings File.
-Virtual Model choices and route explanations belong to CDA-389.
+
+**Amendment (CDA-389).** A Virtual Model offers `default`, `off`, `low`, `medium`, `high` and
+`max`. The mode explains that the router may override the requested level before the physical
+model's carried Thinking Level adjustment.
 
 #### 8.6 Cancel, Quit and confirmations
 
@@ -1602,6 +1629,10 @@ coding-agent models [--provider <id>] [--search <text>] [--all] [--json]
   `thinkingLevels` lists the supported level names from `off` to `max`, and is empty when none is
   declared. `credentialStatus` has `state`, `source`, `note` and `failure`. No credential, endpoint,
   header or provider wire value is printed.
+- **Amendment (CDA-389).** A registered Virtual Model is available and participates in the
+  same filters and ordering. STATUS, `statusLabel` and `kind` say `virtual`. In JSON,
+  `credentialStatus`, `configuration`, `contextWindow`, `maxOutputTokens`, `thinkingLevels`
+  and `cost` are null. Inspection never routes.
 - Each problem has `id`, `code`, `severity`, `source`, `provider`, `field`, `message` and
   `blocking`. A model's `configuration.blockingProblemIds` names problems of the same document. The
   filters never hide a problem.

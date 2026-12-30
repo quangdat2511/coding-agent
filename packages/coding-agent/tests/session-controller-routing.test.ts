@@ -275,10 +275,17 @@ describe("a Coding Task on a Virtual Model", () => {
     ]);
     const { run, session: shown } = session.controller.state();
     expect(run?.selection).toEqual({ model: FLASH, thinkingLevel: "low" });
-    expect(shown).toMatchObject({ model: ROUTER, thinkingLevel: "high" });
+    expect(run?.virtualSelection).toEqual({ model: ROUTER, thinkingLevel: "high" });
+    expect(shown).toMatchObject({ model: ROUTER, virtual: true, thinkingLevel: "high" });
     await session.settle();
     await session.controller.idle();
 
+    expect(session.controller.state().session.lastRun).toEqual({
+      model: FLASH,
+      thinkingLevel: "low",
+    });
+    await session.controller.act("thinking.set", { level: "max" });
+    expect(session.controller.state().session.lastRun).toBeUndefined();
     // The physical Context Window is the one that the next request is measured against.
     expect(session.controller.state().session.context?.window).toBe(1_000);
     const records = await session.records();
@@ -293,11 +300,15 @@ describe("a Coding Task on a Virtual Model", () => {
     expect(second.request.lastPhysicalModel).toEqual(FLASH);
     second.end(picked());
     await next;
+    await session.controller.act("model.select", FLASH);
+    expect(session.controller.state().run?.virtualSelection?.model).toEqual(ROUTER);
+    await session.controller.act("model.select", ROUTER);
     await session.settle("cancel");
     await session.controller.idle();
+    expect(session.controller.state().session.lastRun).toBeUndefined();
     expect(
       (await session.records()).filter((record) => record === "session_model_selected"),
-    ).toHaveLength(1);
+    ).toHaveLength(3);
   });
 
   it("does not start when no model is picked, keeps the selection and gives the reason", async () => {

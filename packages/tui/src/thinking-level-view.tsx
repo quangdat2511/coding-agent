@@ -40,10 +40,20 @@ export function ThinkingLevelView({
   return (
     <Box flexDirection="column" paddingLeft={indent}>
       {layout.heading && <Text bold>{truncate("Thinking Level", available)}</Text>}
-      {layout.scope && <Text dimColor>{truncate("✓ Set for the next Agent Run", available)}</Text>}
+      {layout.scope && (
+        <Text dimColor>
+          {truncate(
+            layout.virtual
+              ? "Router can override your level. The physical model adjusts it."
+              : "✓ Set for the next Agent Run",
+            available,
+          )}
+        </Text>
+      )}
       {layout.gap && <Text> </Text>}
       {layout.choices.map(({ label, focused, current }) => {
-        const full = DESCRIPTION[label];
+        const full =
+          layout.virtual && label === "default" ? "No level sent to router" : DESCRIPTION[label];
         const description =
           full.length <= detailWidth
             ? full

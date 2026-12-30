@@ -98,38 +98,39 @@ export function accumulateSessionUsage(
   };
 }
 
-function usageIn(entry: SessionLogEntry): UsageTotals | undefined {
+// Session Usage and its subscription label must cover exactly the same requests.
+export function sessionRequestOf(entry: SessionLogEntry):
+  | {
+      readonly usage?: UsageTotals;
+      readonly subscriptionBacked?: boolean;
+      readonly accountingComplete?: boolean;
+    }
+  | undefined {
   switch (entry.type) {
     case "model_turn_completed":
     case "compaction_completed":
-      return entry.data.usage;
+      return entry.data;
     case "compaction":
-      return entry.usage;
     case "usage":
-      return entry.kind === "cache_warm" ? entry.usage : undefined;
+      return entry;
     case "routing_call":
-      return stripRawUsage(entry.usage);
+      return {
+        usage: stripRawUsage(entry.usage),
+        subscriptionBacked: entry.subscriptionBacked,
+        accountingComplete: entry.accountingComplete,
+      };
     default:
       return undefined;
   }
 }
 
-// The Session Usage once `entry` is in the log.
-export function usageWith(
-  previous: SessionUsage | undefined,
-  entry: SessionLogEntry,
-): SessionUsage | undefined {
-  const added = usageIn(entry);
-  if (added === undefined) return previous;
-  return accumulateSessionUsage(
-    previous,
-    added,
-    entry.type !== "routing_call" || entry.accountingComplete,
-  );
-}
-
 export function sessionUsageOf(log: readonly SessionLogEntry[]): SessionUsage | undefined {
-  return log.reduce<SessionUsage | undefined>(usageWith, undefined);
+  return log.reduce<SessionUsage | undefined>((previous, entry) => {
+    const request = sessionRequestOf(entry);
+    return request?.usage === undefined
+      ? previous
+      : accumulateSessionUsage(previous, request.usage, request.accountingComplete);
+  }, undefined);
 }
 
 /**

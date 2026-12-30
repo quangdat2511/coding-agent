@@ -5,7 +5,7 @@ import { fit, oneLine } from "./text.ts";
 import type { TuiSession } from "./types.ts";
 
 export interface ModelStatusRow {
-  readonly label: "Selected" | "Now" | "Next";
+  readonly label: "Selected" | "Now" | "Next" | "Last run";
   readonly reference: string;
   readonly level: NonNullable<TuiSession["thinkingLevel"]> | "default";
 }
