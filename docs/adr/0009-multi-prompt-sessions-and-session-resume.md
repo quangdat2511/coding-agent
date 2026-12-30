@@ -997,6 +997,12 @@ type ControllerUpdate =
 
 Only the crash and rebuild notices come back after a resume (§4.9).
 
+**Amendment (CDA-580).** A notice whose text names a Slash Command or a flag of the TUI, such as
+"run /trust or pass --trust-project", carries a stable `code`, so that another Client can drop or
+reword it ([ADR 0025](./0025-rpc-mode.md) §6). The text stays as the TUI shows it. The codes are in
+`packages/coding-agent/src/notice-codes.ts`. The label of a Model Provider in `model.list` carries
+`code` and a model's refusal `refusalCode` in the same way.
+
 #### 7.3 Actions and replies
 
 - Every Action returns a reply, `{ ok: true, ... }` or `{ ok: false, reason }`: synchronously for
@@ -1005,6 +1011,11 @@ Only the crash and rebuild notices come back after a resume (§4.9).
   State changes still
   arrive as updates; a reply only answers its Action.
 - A reason is a code, with data where needed, and the client words it.
+- **Amendment (CDA-580).** A refusal also carries `message`, a sentence for a person that names no
+  key and no Slash Command, beside the typed reason: `{ ok: false, reason, message }`
+  ([ADR 0025](./0025-rpc-mode.md) §6). A Client without its own words shows it. The TUI keeps its
+  own words. A detail of the reason that names a key or a Slash Command is left out of the sentence.
+  While no model is selected, the sentence names the environment variables of the Model Providers.
 - After `app.quit` or a signal, every Action is refused with `stopping`. `not_queued` is an id that
   was deleted, dequeued, discarded or never issued.
 

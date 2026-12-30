@@ -318,7 +318,11 @@ describe("a Coding Task on a Virtual Model", () => {
     request.calls.completed({ ...routingCall(), outcome: "failed", accountingComplete: false });
     end({ ok: false, cancelled: false, message: KEPT });
 
-    expect(await reply).toEqual({ ok: false, reason: { code: "failed", message: KEPT } });
+    expect(await reply).toEqual({
+      ok: false,
+      reason: { code: "failed", message: KEPT },
+      message: expect.any(String),
+    });
     await session.controller.idle();
     expect(session.requests).toEqual([]);
     expect(session.controller.state().session.model).toMatchObject(ROUTER);
@@ -345,6 +349,7 @@ describe("a Coding Task on a Virtual Model", () => {
     const refusal = {
       ok: false,
       reason: { code: "failed", message: ROUTING_UNDER_WAY },
+      message: expect.any(String),
     } as const;
 
     expect(await session.submit("Another")).toEqual(refusal);
@@ -386,7 +391,11 @@ describe("a Coding Task on a Virtual Model", () => {
     const { controller } = session;
     const reply = session.submit("Fix it");
     const { end } = await session.routed(1);
-    const refusal = { ok: false, reason: { code: "task_starting" } } as const;
+    const refusal = {
+      ok: false,
+      reason: { code: "task_starting" },
+      message: expect.any(String),
+    } as const;
 
     expect(await session.submit("/export")).toEqual(refusal);
     expect(await controller.act("session.export", {})).toEqual(refusal);
@@ -422,7 +431,11 @@ describe("a Coding Task on a Virtual Model", () => {
       );
       expect(shown.join("")).not.toContain("Coding Agent stopped first");
       if (selected === "virtual") {
-        expect(exported).toEqual({ ok: false, reason: { code: "task_starting" } });
+        expect(exported).toEqual({
+          ok: false,
+          reason: { code: "task_starting" },
+          message: expect.any(String),
+        });
         expect(shown).toEqual([]);
         (await session.routed(2)).end(picked());
       }
@@ -497,6 +510,7 @@ describe("a Coding Task on a Virtual Model", () => {
     expect(controller.act("queue.sendNow", { itemId: "queued-2" })).toEqual({
       ok: false,
       reason: { code: "failed", message: ROUTING_UNDER_WAY },
+      message: expect.any(String),
     });
     // The end of an edit starts nothing while the model is being picked.
     controller.act("queue.edit", { itemId: "queued-2" });

@@ -2,6 +2,7 @@ import type { CompactionCompletedEvent, RunEvent, UsageTotals } from "@coding-ag
 import type { Usage, UserMessage } from "@coding-agent/ai";
 import type { StoredExtensionMessage } from "./extensions/messages.ts";
 import type { ExtensionTone } from "./extensions/public.ts";
+import type { NoticeCode } from "./notice-codes.ts";
 
 // A Session notice: a row of the Session view in the Session Controller's own words (ADR 0009
 // §7.2). Notices are published, never stored in the Session file.
@@ -13,6 +14,9 @@ export interface SessionNotice {
   // Optional tone mapped from `ctx.ui.notify(text, level)` (ADR 0011 §5.2). Absent for built-in
   // notices, which draw as warnings.
   readonly tone?: ExtensionTone;
+  // Set when the text names a Slash Command or a flag of the TUI, so that another Client can drop
+  // or reword it (ADR 0025 §6).
+  readonly code?: NoticeCode;
 }
 
 // Read back from the Session file: a live run streams the same text in deltas, which are not stored.

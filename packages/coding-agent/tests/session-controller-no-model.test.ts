@@ -1,9 +1,10 @@
 import { describe, expect, it } from "bun:test";
+import { NO_MODEL_SENTENCE } from "../src/refusal-sentences.ts";
 import { RUN_LIMITS_BY_PROFILE } from "../src/run-config.ts";
 import { createSessionController, NO_MODEL_SELECTED } from "../src/session-controller.ts";
 import type { SessionFile } from "../src/session-file.ts";
 
-const noModel = { ok: false, reason: { code: "no_model" } } as const;
+const noModel = { ok: false, reason: { code: "no_model" }, message: NO_MODEL_SENTENCE } as const;
 
 function setup() {
   const written: PropertyKey[] = [];
@@ -60,6 +61,7 @@ describe("SessionController with no model selected", () => {
     expect(await controller.act("thinking.set", { level: "high" })).toEqual({
       ok: false,
       reason: { code: "failed", message: NO_MODEL_SELECTED },
+      message: NO_MODEL_SENTENCE,
     });
     expect(controller.state().run).toBeUndefined();
     expect(written).toEqual([]);

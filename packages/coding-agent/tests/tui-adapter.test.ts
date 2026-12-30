@@ -527,7 +527,12 @@ describe("attachTui settings", () => {
           scope: "global",
           value: null,
         }),
-      ).toEqual({ ok: false, reason: { code: "read_only" } });
+      ).toEqual({
+        ok: false,
+        reason: { code: "read_only" },
+        // The sentence of the refusal, which the TUI does not read.
+        ...{ message: "This setting is read-only here; edit it in settings.json." },
+      });
     } finally {
       detach();
     }

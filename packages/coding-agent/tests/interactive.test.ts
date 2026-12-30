@@ -1625,6 +1625,7 @@ describe("a Coding Task", () => {
     expect(await submit(run.tui, "first")).toEqual({
       ok: false,
       reason: { code: "failed", message: "the repository is gone" },
+      message: expect.any(String),
     });
     expect(notices(run.tui.latest())).toEqual([]);
     await submit(run.tui, "second");
@@ -1674,6 +1675,7 @@ describe("a Coding Task", () => {
     expect(run.tui.act("app.quit", { discard: 0 })).toEqual({
       ok: false,
       reason: { code: "follow_ups_waiting", count: 2 },
+      message: expect.any(String),
     });
     expect(run.tui.act("app.quit", { discard: 2 })).toEqual({ ok: true });
     expect(await run.exited).toBe(0);
@@ -1778,7 +1780,7 @@ describe("cancelling", () => {
     run.controller.abort("SIGINT");
     const late = await submit(run.tui, "another");
 
-    expect(late).toEqual({ ok: false, reason: { code: "stopping" } });
+    expect(late).toEqual({ ok: false, reason: { code: "stopping" }, message: expect.any(String) });
     expect(await run.exited).toBe(130);
     const atUnmount = run.tui.unmountedWith();
     expect(atUnmount && tasks(atUnmount)).toEqual(["Make the tests pass"]);
@@ -1833,6 +1835,7 @@ describe("quitting", () => {
     expect(run.tui.act("app.quit", { discard: 0 })).toEqual({
       ok: false,
       reason: { code: "run_active" },
+      message: expect.any(String),
     });
     expect(await Promise.race([run.exited, Bun.sleep(20).then(() => "running")])).toBe("running");
     await cancel(run.tui);
@@ -3261,7 +3264,7 @@ describe("switching Sessions with Ctrl+N and Ctrl+R", () => {
           level: "max",
           expectedSelectionRevision: prior.modelSelectionRevision,
         }),
-      ).toEqual({ ok: false, reason: { code: "stale" } });
+      ).toEqual({ ok: false, reason: { code: "stale" }, message: expect.any(String) });
       expect(run.tui.latest().session.thinkingLevel).toBe("low");
       expect(notices(run.tui.latest()).at(-1)).toContain("Adjusted medium → low.");
 
@@ -3330,6 +3333,7 @@ describe("switching Sessions with Ctrl+N and Ctrl+R", () => {
       expect(await run.tui.act("thinking.set", { level: "high" })).toEqual({
         ok: false,
         reason: { code: "compacting" },
+        message: expect.any(String),
       });
       compactGate.resolve();
       await compacting;
@@ -3345,6 +3349,7 @@ describe("switching Sessions with Ctrl+N and Ctrl+R", () => {
       expect(await run.tui.act("thinking.set", { level: null })).toEqual({
         ok: false,
         reason: { code: "stopping" },
+        message: expect.any(String),
       });
     } finally {
       compactGate.resolve();
@@ -3795,7 +3800,11 @@ describe("switching Sessions with Ctrl+N and Ctrl+R", () => {
       } finally {
         await quit(run);
       }
-      expect(await run.tui.cycleModel("next")).toEqual({ ok: false, reason: { code: "stopping" } });
+      expect(await run.tui.cycleModel("next")).toEqual({
+        ok: false,
+        reason: { code: "stopping" },
+        message: expect.any(String),
+      });
     });
 
     it("saves a cycle during a run at once and keeps the active Agent Run's model", async () => {
@@ -4615,7 +4624,11 @@ describe("the model, without --provider and --model", () => {
     expect(run.tui.latest().session.model).toBeUndefined();
     expect(notices(run.tui.latest())).toEqual([]);
     expect(existsSync(join(folder(), `${SESSION_ID}.lock`))).toBe(true);
-    const noModel = { ok: false, reason: { code: "no_model" } } as const;
+    const noModel = {
+      ok: false,
+      reason: { code: "no_model" },
+      message: expect.any(String),
+    } as const;
     expect(await submit(run.tui, "Make the tests pass")).toEqual(noModel);
     expect(await run.tui.act("session.compact", {})).toEqual(noModel);
     expect(await sessionFileNames(folder())).toHaveLength(1);
@@ -4701,6 +4714,7 @@ describe("the model, without --provider and --model", () => {
     expect(await submit(run.tui, "Make the tests pass")).toEqual({
       ok: false,
       reason: { code: "no_model" },
+      message: expect.any(String),
     });
     await quit(run);
     expect(await Bun.file(path).text()).not.toContain('"session_model_selected"');
@@ -7641,6 +7655,7 @@ describe("Extension Model Providers in interactive Sessions", () => {
       expect(missing).toEqual({
         ok: false,
         reason: { code: "failed", message: "company/company-model is not a known model" },
+        message: expect.any(String),
       });
       expect(requestCount).toBe(0);
       expect(run.tui.latest().session.model).toMatchObject({

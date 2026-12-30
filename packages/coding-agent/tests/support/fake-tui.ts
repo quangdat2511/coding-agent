@@ -37,11 +37,12 @@ export interface FakeTui {
   readonly cycleModel: (
     direction: ControllerActions["model.cycle"]["args"]["direction"],
   ) => ControllerActions["model.cycle"]["reply"];
-  // Asks for an Action, as a key would.
+  // Asks for an Action, as a key would. The reply is the controller's, which also carries the
+  // sentence of a refusal that the TUI does not read.
   readonly act: <K extends keyof TuiActions>(
     id: K,
     args: TuiActions[K]["args"],
-  ) => TuiActions[K]["reply"];
+  ) => ControllerActions[K]["reply"];
   readonly latest: () => TuiModel;
   // The model at the moment of unmount, undefined while the TUI is up.
   readonly unmountedWith: () => TuiModel | undefined;
@@ -122,7 +123,8 @@ export function fakeTui(onUpdate?: (model: TuiModel, count: number) => void): Fa
           args: ControllerActions["model.cycle"]["args"],
         ) => ControllerActions["model.cycle"]["reply"]
       )("model.cycle", { direction }),
-    act: (id, args) => handlers().onAction(id, args),
+    act: <K extends keyof TuiActions>(id: K, args: TuiActions[K]["args"]) =>
+      handlers().onAction(id, args) as ControllerActions[K]["reply"],
     latest() {
       if (latest === undefined) throw new Error("the TUI was never mounted");
       return latest;

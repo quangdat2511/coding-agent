@@ -747,7 +747,7 @@ export function toStoredDiscovery(discovery: DiscoveredOAuthMetadata): McpStored
   };
 }
 
-function authRequiredNotice(serverName: string, reason?: string): string {
+export function authRequiredNotice(serverName: string, reason?: string): string {
   if (reason !== undefined && reason.length > 0) {
     return `MCP server "${serverName}" requires authentication (${reason}); run /mcp login ${serverName}`;
   }

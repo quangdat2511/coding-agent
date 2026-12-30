@@ -63,8 +63,12 @@ describe("the Action session.export", () => {
     const reason = { code: "write_failed", errno: "EACCES" } as const;
     const { controller, submit } = start({ exportSession: async () => ({ ok: false, reason }) });
 
-    expect(await controller.act("session.export", {})).toEqual({ ok: false, reason });
-    expect(await submit("/export")).toEqual({ ok: false, reason });
+    expect(await controller.act("session.export", {})).toEqual({
+      ok: false,
+      reason,
+      message: expect.any(String),
+    });
+    expect(await submit("/export")).toEqual({ ok: false, reason, message: expect.any(String) });
   });
 
   it("has nothing to export without an exporter", async () => {
@@ -73,6 +77,7 @@ describe("the Action session.export", () => {
     expect(await controller.act("session.export", {})).toEqual({
       ok: false,
       reason: { code: "nothing_to_export" },
+      message: expect.any(String),
     });
   });
 
@@ -92,7 +97,11 @@ describe("the Action session.export", () => {
         { text: "This Session is no longer saved: ENOSPC: no space left on device, write" },
       ]);
 
-      const refusal = { ok: false, reason: { code: "not_saved" } } as const;
+      const refusal = {
+        ok: false,
+        reason: { code: "not_saved" },
+        message: expect.any(String),
+      } as const;
       expect(await controller.act("session.export", {})).toEqual(refusal);
       expect(await submit("/export page.html")).toEqual(refusal);
       expect(exports).toEqual([]);
@@ -110,6 +119,7 @@ describe("the Action session.export", () => {
     expect(await controller.act("session.export", {})).toEqual({
       ok: false,
       reason: { code: "not_saved" },
+      message: expect.any(String),
     });
     expect(exports).toEqual([]);
   });
@@ -121,6 +131,7 @@ describe("the Action session.export", () => {
     expect(await controller.act("session.export", {})).toEqual({
       ok: false,
       reason: { code: "stopping" },
+      message: expect.any(String),
     });
     expect(exports).toEqual([]);
   });
@@ -176,7 +187,11 @@ describe("/export", () => {
 
     expect(await submit("/export")).toEqual(EXPORTED);
     expect(await controller.act("session.export", {})).toEqual({ ok: true, path: PAGE });
-    expect(await submit("/help")).toEqual({ ok: false, reason: { code: "compacting" } });
+    expect(await submit("/help")).toEqual({
+      ok: false,
+      reason: { code: "compacting" },
+      message: expect.any(String),
+    });
     expect(controller.state().compaction).toBeDefined();
     held.end();
     await controller.idle();
@@ -205,6 +220,7 @@ describe("/export", () => {
     expect(await submit("/export page.html")).toEqual({
       ok: false,
       reason: { code: "compacting" },
+      message: expect.any(String),
     });
     expect(seen).toHaveLength(3);
     held.end();

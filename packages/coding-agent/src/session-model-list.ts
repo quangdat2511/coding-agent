@@ -1,6 +1,7 @@
 import type { ThinkingLevel } from "@coding-agent/ai";
 import type { Redact } from "./diagnostics.ts";
 import { resolveModelReference } from "./model-reference.ts";
+import { type NoticeCode, noticeCodeOf } from "./notice-codes.ts";
 import {
   listAvailableModels,
   modelInventoryOf,
@@ -18,6 +19,8 @@ export interface SessionModelList {
     readonly available: boolean;
     readonly blocked: boolean;
     readonly refusal: string | null;
+    // Set when the refusal names a Slash Command of the TUI (ADR 0025 §6).
+    readonly refusalCode?: NoticeCode;
     readonly current: boolean;
     readonly isDefault: boolean;
     readonly contextWindow: number | null;
@@ -34,6 +37,8 @@ export interface SessionModelList {
     readonly provider: string;
     readonly state: CredentialState;
     readonly label: string;
+    // Set when the label names a Slash Command of the TUI (ADR 0025 §6).
+    readonly code?: NoticeCode;
   }[];
   readonly problems: readonly string[];
 }
@@ -61,13 +66,17 @@ export function projectSessionModelList(
   const providers = new Map(snapshot.providers.map((provider) => [provider.id, provider]));
   return {
     providers: snapshot.providers.map(
-      ({ id, configuration, credentialStatus, credentialLabel }) => ({
-        provider: redact(id),
-        state: credentialStatus.state,
-        label: redact(
-          configuration.usable ? credentialLabel : `blocked (configuration) · ${credentialLabel}`,
-        ),
-      }),
+      ({ id, configuration, credentialStatus, credentialLabel }) => {
+        const code = noticeCodeOf(credentialLabel);
+        return {
+          provider: redact(id),
+          state: credentialStatus.state,
+          label: redact(
+            configuration.usable ? credentialLabel : `blocked (configuration) · ${credentialLabel}`,
+          ),
+          ...(code === undefined ? {} : { code }),
+        };
+      },
     ),
     problems: snapshot.problems.map(({ message }) => redact(message)),
     models: inventory.models.map((model) => {
@@ -80,6 +89,12 @@ export function projectSessionModelList(
       const canSelect = available.has(model) && !identityHidden;
       const { contextWindow, maxOutputTokens, thinkingLevels, cost } =
         model.kind === "physical" ? model : {};
+      const refusal = identityHidden
+        ? "This model's reference is redacted."
+        : canSelect
+          ? null
+          : modelUnavailable(`${model.provider}/${id}`, blocked, provider?.credentialLabel ?? "");
+      const refusalCode = refusal === null ? undefined : noticeCodeOf(refusal);
       return {
         provider: shownProvider,
         id: shownId,
@@ -87,17 +102,8 @@ export function projectSessionModelList(
         name: redact(name),
         available: canSelect,
         blocked,
-        refusal: identityHidden
-          ? "This model's reference is redacted."
-          : canSelect
-            ? null
-            : redact(
-                modelUnavailable(
-                  `${model.provider}/${id}`,
-                  blocked,
-                  provider?.credentialLabel ?? "",
-                ),
-              ),
+        refusal: refusal === null ? null : redact(refusal),
+        ...(refusalCode === undefined ? {} : { refusalCode }),
         current: current?.provider === model.provider && current.id === id,
         isDefault: configured?.ok === true && configured.model === model,
         contextWindow: contextWindow ?? null,

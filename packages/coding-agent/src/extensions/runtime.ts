@@ -488,7 +488,10 @@ function hostBuiltin(
   return { id, replaceable, setup: (api) => builtin.setup(api, host) };
 }
 
-function untrustedRepoNotice(paths: readonly string[], redact: (text: string) => string): string {
+export function untrustedRepoNotice(
+  paths: readonly string[],
+  redact: (text: string) => string,
+): string {
   const joined = paths.map((path) => redact(path)).join(", ");
   return (
     `Repository Extensions skipped (${joined}): this repository is not trusted ` +

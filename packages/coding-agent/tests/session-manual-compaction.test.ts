@@ -173,6 +173,7 @@ describe("session.compact", () => {
     expect(await controller.act("session.compact", {})).toEqual({
       ok: false,
       reason: { code: "run_active" },
+      message: expect.any(String),
     });
     expect(started.summaryModel.sent).toHaveLength(0);
     expect(compactionsIn(started.log)).toEqual([]);
@@ -285,7 +286,11 @@ describe("session.compact", () => {
 
     expect(
       await started.controller.act("session.compact", { focus: `${"ệ🙂".repeat(1_000)}a` }),
-    ).toEqual({ ok: false, reason: { code: "focus_too_long", limit: 2_000 } });
+    ).toEqual({
+      ok: false,
+      reason: { code: "focus_too_long", limit: 2_000 },
+      message: expect.any(String),
+    });
     expect(started.summaryModel.sent).toHaveLength(0);
     expect(started.controller.state().compaction).toBeUndefined();
   });
@@ -308,6 +313,7 @@ describe("session.compact", () => {
     expect(await started.controller.act("session.compact", {})).toEqual({
       ok: false,
       reason: { code: "nothing_to_compact" },
+      message: expect.any(String),
     });
     expect(started.summaryModel.sent).toHaveLength(0);
     expect(started.saved.compactions).toEqual([]);
@@ -321,6 +327,7 @@ describe("session.compact", () => {
     expect(await started.controller.act("session.compact", {})).toEqual({
       ok: false,
       reason: { code: "nothing_to_compact" },
+      message: expect.any(String),
     });
     expect(started.summaryModel.sent).toHaveLength(0);
     expect(started.saved.compactions).toEqual([]);
@@ -337,6 +344,7 @@ describe("session.compact", () => {
     expect(await started.controller.act("session.compact", {})).toEqual({
       ok: false,
       reason: { code: "nothing_to_compact" },
+      message: expect.any(String),
     });
     expect(started.summaryModel.sent).toHaveLength(1);
     expect(started.saved.compactions).toHaveLength(1);
@@ -432,11 +440,13 @@ describe("session.compact", () => {
     expect(await started.controller.act("session.compact", {})).toEqual({
       ok: false,
       reason: { code: "failed", message: NO_COMPACTION },
+      message: expect.any(String),
     });
     started.controller.stop();
     expect(await started.controller.act("session.compact", {})).toEqual({
       ok: false,
       reason: { code: "stopping" },
+      message: expect.any(String),
     });
   });
 });
@@ -450,7 +460,7 @@ describe("compaction.cancel", () => {
 
     expect(
       await started.controller.act("compaction.cancel", { compactionId: "compaction-other" }),
-    ).toEqual({ ok: false, reason: { code: "settled" } });
+    ).toEqual({ ok: false, reason: { code: "settled" }, message: expect.any(String) });
     expect(await started.controller.act("compaction.cancel", { compactionId })).toEqual({
       ok: true,
     });
@@ -463,6 +473,7 @@ describe("compaction.cancel", () => {
     expect(await started.controller.act("compaction.cancel", { compactionId })).toEqual({
       ok: false,
       reason: { code: "settled" },
+      message: expect.any(String),
     });
     await runTask(started, "second");
     expect(started.requests.at(-1)?.transcript?.[0]).toEqual({ role: "user", content: "first" });
@@ -491,7 +502,7 @@ describe("compaction.cancel", () => {
 
     expect(
       await started.controller.act("compaction.cancel", { compactionId: "compaction-1" }),
-    ).toEqual({ ok: false, reason: { code: "stopping" } });
+    ).toEqual({ ok: false, reason: { code: "stopping" }, message: expect.any(String) });
   });
 });
 
@@ -508,7 +519,11 @@ describe("while a Manual Compaction runs", () => {
     await controller.act("run.cancel", { runId });
     await controller.idle();
     await compactionIdOf(started);
-    const compacting = { ok: false, reason: { code: "compacting" } } as const;
+    const compacting = {
+      ok: false,
+      reason: { code: "compacting" },
+      message: expect.any(String),
+    } as const;
 
     expect(await controller.act("session.submit", { text: "more", kind: "steer" })).toEqual(
       compacting,

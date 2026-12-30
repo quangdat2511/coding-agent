@@ -218,6 +218,7 @@ describe("Session Controller trust.decide", () => {
       expect(await controller.act("trust.decide", { choice })).toEqual({
         ok: false,
         reason: { code: "run_active" },
+        message: expect.any(String),
       });
     }
     expect(await savedDecision(store)).toEqual([]);
@@ -238,6 +239,7 @@ describe("Session Controller trust.decide", () => {
     expect(await controller.act("trust.decide", { choice: "trust" })).toEqual({
       ok: false,
       reason: { code: "compacting" },
+      message: expect.any(String),
     });
     expect(await savedDecision(store)).toEqual([]);
     expect(undecided(projectTrust)).toEqual({ decision: "undecided", ask: true });
@@ -255,6 +257,7 @@ describe("Session Controller trust.decide", () => {
     expect(await controller.act("trust.decide", { choice: "trust" })).toEqual({
       ok: false,
       reason: { code: "stopping" },
+      message: expect.any(String),
     });
     expect(undecided(projectTrust)).toEqual({ decision: "undecided", ask: true });
   });
@@ -270,6 +273,7 @@ describe("Session Controller trust.decide", () => {
       expect(await controller.act("trust.decide", { choice })).toEqual({
         ok: false,
         reason: { code: "write_failed", message: problem },
+        message: expect.any(String),
       });
     }
     expect(undecided(projectTrust)).toEqual({ decision: "undecided", ask: true });
@@ -287,6 +291,7 @@ describe("Session Controller trust.decide", () => {
     expect(await controller.act("trust.decide", { choice: "trust" })).toEqual({
       ok: false,
       reason: { code: "write_failed", message: NO_PROJECT_TRUST },
+      message: expect.any(String),
     });
     expect(calls).toEqual([]);
   });
@@ -300,6 +305,7 @@ describe("Session Controller trust.decide", () => {
     expect(await controller.act("session.submit", { text: "hi", kind: "steer" })).toEqual({
       ok: false,
       reason: { code: "reloading" },
+      message: expect.any(String),
     });
     held.release();
     expect(await decided).toEqual({ ok: true, reload: RELOADED });
@@ -315,10 +321,12 @@ describe("Session Controller trust.decide", () => {
     expect(await controller.act("extensions.reload", {})).toEqual({
       ok: false,
       reason: { code: "failed", message: RELOAD_UNDER_WAY },
+      message: expect.any(String),
     });
     expect(await controller.act("session.new", { discard: 0 })).toEqual({
       ok: false,
       reason: { code: "failed", message: SWITCH_UNDER_WAY },
+      message: expect.any(String),
     });
 
     held.release();
@@ -377,7 +385,7 @@ describe("Session Controller trust.decide", () => {
     // The choice is kept, and the reload after it is refused, since the controller stops.
     expect(await decided).toEqual({
       ok: true,
-      reload: { ok: false, reason: { code: "stopping" } },
+      reload: { ok: false, reason: { code: "stopping" }, message: expect.any(String) },
     });
   });
 
@@ -477,16 +485,24 @@ describe("Session Controller trust.decide", () => {
     const decided = controller.act("trust.decide", { choice: "trust" });
     controller.stop();
 
-    expect(await decided).toEqual({ ok: false, reason: { code: "stopping" } });
+    expect(await decided).toEqual({
+      ok: false,
+      reason: { code: "stopping" },
+      message: expect.any(String),
+    });
     expect(await savedDecision(store)).toEqual([]);
     held.resolve();
-    expect(await reloading).toEqual({ ok: false, reason: { code: "stopping" } });
+    expect(await reloading).toEqual({
+      ok: false,
+      reason: { code: "stopping" },
+      message: expect.any(String),
+    });
   });
 
   it("keeps the choice and warns when the reload after it fails", async () => {
     const store = newStore();
     const projectTrust = await resolvedTrust(store);
-    const { controller, notices } = start({
+    const { controller, log, notices } = start({
       projectTrust,
       reloadResult: { ok: false, message: "the Extension Runner could not start" },
     });
@@ -496,6 +512,7 @@ describe("Session Controller trust.decide", () => {
       reload: {
         ok: false,
         reason: { code: "failed", message: "the Extension Runner could not start" },
+        message: "The Extensions could not be reloaded: the Extension Runner could not start.",
       },
     });
     expect(await savedDecision(store)).toEqual(["trusted"]);
@@ -503,5 +520,9 @@ describe("Session Controller trust.decide", () => {
       text: "The trust choice is made, but the reload after it did not finish: the Extension Runner could not start. Run /reload to apply it.",
       tone: "warning",
     });
+    // It names `/reload`, so it carries a code that another Client can drop or reword it by.
+    expect(log()).toContainEqual(
+      expect.objectContaining({ type: "session_notice", code: "trust_reload_incomplete" }),
+    );
   });
 });

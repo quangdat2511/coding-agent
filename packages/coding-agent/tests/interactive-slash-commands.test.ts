@@ -644,7 +644,11 @@ describe("interactive Built-in Slash Commands", () => {
     await awaitApproval(run.tui);
 
     for (const text of ["/new", "/resume", "/compact", "/reload", "/login", "/logout", "/quit"]) {
-      expect(await submit(run.tui, text)).toEqual({ ok: false, reason: { code: "run_active" } });
+      expect(await submit(run.tui, text)).toEqual({
+        ok: false,
+        reason: { code: "run_active" },
+        message: expect.any(String),
+      });
     }
     expect(await submit(run.tui, "/help")).toEqual({ ok: true, handled: true });
 
@@ -690,6 +694,7 @@ describe("interactive Built-in Slash Commands", () => {
     expect(await submit(run.tui, "/export")).toEqual({
       ok: false,
       reason: { code: "nothing_to_export" },
+      message: expect.any(String),
     });
 
     await submit(run.tui, "first task");
@@ -697,6 +702,7 @@ describe("interactive Built-in Slash Commands", () => {
     expect(await submit(run.tui, "/export notes.txt")).toEqual({
       ok: false,
       reason: { code: "invalid_path" },
+      message: expect.any(String),
     });
     const id = sessionId(run.tui);
     const defaultPath = join(repoRoot, `coding-agent-session-${id}.html`);
