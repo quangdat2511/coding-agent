@@ -1,3 +1,6 @@
+import { basename } from "node:path";
+import { findPowerShell, processShellHost } from "../src/shell.ts";
+
 // Why a test cannot run as written on this host. Each test that checks one says so with skipIf.
 const onWindows = process.platform === "win32";
 
@@ -21,3 +24,11 @@ export const noPosixSignals = onWindows;
 // Real-binary grep integration tests skip when ripgrep is not installed on PATH; CI installs
 // pinned rg 16.0.0 before running the suite.
 export const noRipgrep = Bun.which("rg") === null;
+// Only Windows supports the PowerShell tool. CI must run the version assertion even if
+// discovery falls back to Windows PowerShell 5.1.
+export const notWindows = !onWindows;
+function hasPwsh(): boolean {
+  const found = findPowerShell(processShellHost());
+  return found.ok && basename(found.shell).toLowerCase() === "pwsh.exe";
+}
+export const noPwsh = notWindows || (process.env.CI !== "true" && !hasPwsh());
