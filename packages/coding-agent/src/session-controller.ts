@@ -25,11 +25,14 @@ import {
   virtualRunModelOf,
 } from "./agent-run-factory.ts";
 import {
+  type BugReportWriteRefusal,
   type BugReportWriteResult,
+  type DebugWriteRefusal,
   type DebugWriteResult,
   type DiagnosticCounts,
   type SessionSummary,
   summarizeSessionLog,
+  type TuiStateSnapshot,
 } from "./bug-report.ts";
 import { BUILD_INFO } from "./build-info.ts";
 import { CacheWarmer, type CacheWarmingOptions, type CacheWarmingStatus } from "./cache-warmer.ts";
@@ -386,14 +389,16 @@ type ExtensionsReloadReply = Reply<
   ExtensionReloadSummary,
   RunActive | RoutingActive | Compacting | Stopping | Failed
 >;
-export type DebugWriteRefusal = { readonly code: "write_failed"; readonly errno?: string };
-export type BugReportRefusal =
-  | { readonly code: "invalid_path" }
-  | { readonly code: "file_exists" }
-  | { readonly code: "write_failed"; readonly errno?: string };
-export type WriteDebugLogHandler = (session: SessionSummary) => Promise<DebugWriteResult>;
+
+export type { DebugWriteRefusal };
+export type BugReportRefusal = BugReportWriteRefusal;
+export type WriteDebugLogHandler = (
+  session: SessionSummary,
+  tui: TuiStateSnapshot,
+) => Promise<DebugWriteResult>;
 export type WriteBugReportHandler = (
   session: SessionSummary,
+  tui: TuiStateSnapshot,
   path?: string,
 ) => Promise<BugReportWriteResult>;
 export type ExportRefusal =
@@ -2810,9 +2815,9 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (reloading) return refused("reloading");
     const found = text === undefined ? undefined : slashCommands.lookup(text);
     const command = found?.kind === "builtin" ? found.name : undefined;
-    const isDiagnosticCommand =
+    const isAllowedDuringCompaction =
       command === "export" || command === "debug" || command === "bug-report";
-    if (compaction !== undefined && !isDiagnosticCommand) return refused("compacting");
+    if (compaction !== undefined && !isAllowedDuringCompaction) return refused("compacting");
     if (signingIn()) return refused("signing_in");
     if (pendingStart !== undefined) {
       const taken = pendingStart.kind === "routing" ? DURING_ROUTING : DURING_MCP_WAIT;
@@ -4228,12 +4233,35 @@ export function createSessionController(options: SessionControllerOptions): Sess
     return summarizeSessionLog(session.id, log, model);
   }
 
+  function currentTuiState(): TuiStateSnapshot {
+    const activeOverlay =
+      options.logins?.dialog() !== undefined
+        ? "login"
+        : (options.extensionUi?.state().pendingDialogs.length ?? 0) > 0
+          ? "extension_dialog"
+          : "none";
+    const activeRunState =
+      active !== undefined
+        ? "running"
+        : compaction !== undefined
+          ? "compacting"
+          : routing !== undefined
+            ? "routing"
+            : "idle";
+    return {
+      sessionViewEntryCount: log.length,
+      activeOverlay,
+      inputMode: queue.editing() === undefined ? "prompt" : "queue_edit",
+      activeRunState,
+    };
+  }
+
   async function writeDebugLogAction(
     _args: ControllerActions["debug.write"]["args"],
   ): ControllerActions["debug.write"]["reply"] {
     if (stopping) return refused("stopping");
     if (options.writeDebugLog === undefined) return { ok: false, reason: { code: "write_failed" } };
-    const written = await options.writeDebugLog(currentSessionSummary());
+    const written = await options.writeDebugLog(currentSessionSummary(), currentTuiState());
     return written.ok ? { ok: true, path: redact(written.path), counts: written.counts } : written;
   }
 
@@ -4243,7 +4271,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (stopping) return refused("stopping");
     if (options.writeBugReport === undefined)
       return { ok: false, reason: { code: "write_failed" } };
-    const written = await options.writeBugReport(currentSessionSummary(), path);
+    const written = await options.writeBugReport(currentSessionSummary(), currentTuiState(), path);
     return written.ok ? { ok: true, path: redact(written.path) } : written;
   }
 

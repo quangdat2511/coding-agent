@@ -83,8 +83,10 @@ import {
   commandStillRunning,
   debugLogWritten,
   describeApprovalRefusal,
+  describeBugReportRefusal,
   describeCancelRefusal,
   describeCompactionCancelRefusal,
+  describeDebugWriteRefusal,
   describeDeleteRefusal,
   describeDequeueRefusal,
   describeDialogRefusal,
@@ -1602,7 +1604,23 @@ export function mountTui(
           return;
         }
         restoreSubmittedText(text);
-        showNotice(describeSubmitRefusal(answer.reason));
+        const command = text.trimStart().split(/\s+/, 1)[0];
+        if (
+          command === "/debug" &&
+          (answer.reason.code === "write_failed" || answer.reason.code === "stopping")
+        ) {
+          showNotice(describeDebugWriteRefusal(answer.reason));
+        } else if (
+          command === "/bug-report" &&
+          (answer.reason.code === "invalid_path" ||
+            answer.reason.code === "file_exists" ||
+            answer.reason.code === "write_failed" ||
+            answer.reason.code === "stopping")
+        ) {
+          showNotice(describeBugReportRefusal(answer.reason));
+        } else {
+          showNotice(describeSubmitRefusal(answer.reason));
+        }
       },
       (error: unknown) => {
         if (unmounted !== undefined) {

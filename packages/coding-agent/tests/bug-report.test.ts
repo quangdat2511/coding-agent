@@ -397,12 +397,20 @@ describe("SessionController debug.write and bugReport.write", () => {
         maxConsecutiveRecoverableFailures: 2,
         cancellationGraceMs: 1_000,
       },
-      writeDebugLog: async (summary) => ({
-        ok: true,
-        path: `/tmp/${summary.sessionId}-debug.json`,
-        counts: { errors: 1, collisions: 2, warnings: 3 },
-      }),
-      writeBugReport: async (summary, path) => ({
+      writeDebugLog: async (summary, tui) => {
+        expect(tui).toEqual({
+          sessionViewEntryCount: 0,
+          activeOverlay: "none",
+          inputMode: "prompt",
+          activeRunState: "idle",
+        });
+        return {
+          ok: true,
+          path: `/tmp/${summary.sessionId}-debug.json`,
+          counts: { errors: 1, collisions: 2, warnings: 3 },
+        };
+      },
+      writeBugReport: async (summary, _tui, path) => ({
         ok: true,
         path: path ?? `/tmp/${summary.sessionId}-report.md`,
       }),
@@ -472,14 +480,15 @@ describe("runStandaloneBugReport", () => {
     // Damaged models file should degrade gracefully.
     writeFileSync(join(home, "models.json"), "{broken json");
 
-    // Crash log containing credential secret.
+    // Crash log containing credential secret and non-allow-listed fields.
     mkdirSync(join(home, "logs"), { recursive: true });
     writeFileSync(
       join(home, "logs", "crash-20261229T000000000Z-1-1234.json"),
       JSON.stringify({
         schemaVersion: 1,
         timestamp: "2026-12-29T00:00:00.000Z",
-        error: { name: "Error", message: "leak sk-cred-file-secret" },
+        runtime: { version: "0.1.0", unexpectedField: "DROP_ME_RUNTIME" },
+        error: { name: "Error", message: "leak sk-cred-file-secret", secretProp: "DROP_ME_ERR" },
       }),
     );
 
@@ -489,7 +498,11 @@ describe("runStandaloneBugReport", () => {
     const code = await runStandaloneBugReport({
       args: { output: outPath, repoRoot },
       cwd,
-      env: { CODING_AGENT_HOME: home },
+      env: {
+        CODING_AGENT_HOME: home,
+        CODING_AGENT_PROFILE: "default",
+        CODING_AGENT_SECRET_TOKEN: "SHOULD_DROP",
+      },
       initialCredentials: [],
       stdout: (t) => stdout.push(t),
       stderr: (t) => stderr.push(t),
@@ -501,6 +514,11 @@ describe("runStandaloneBugReport", () => {
     expect(readFileSync(credsPath, "utf8")).toBe(credsBefore);
     const md = readFileSync(outPath, "utf8");
     expect(md).not.toContain("sk-cred-file-secret");
+    expect(md).not.toContain("DROP_ME_RUNTIME");
+    expect(md).not.toContain("DROP_ME_ERR");
+    expect(md).toContain("CODING_AGENT_PROFILE");
+    expect(md).not.toContain("CODING_AGENT_SECRET_TOKEN");
+    expect(md).not.toContain("SHOULD_DROP");
     expect(md).toContain(
       "Extension, Skill, MCP, and AI diagnostics are available only from /bug-report",
     );

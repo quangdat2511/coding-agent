@@ -281,26 +281,42 @@ function validateBugReportPath(
   return { ok: true, path: resolved };
 }
 
-function terminalInfo(env: Readonly<Record<string, string | undefined>>, clean: Redact) {
-  const { TERM, TERM_PROGRAM, COLORTERM, NO_COLOR, CI, SHELL, CODING_AGENT_OFFLINE } = env;
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+const SECRET_ENV_NAME = /KEY|TOKEN|SECRET|PASSWORD|PASSWD|AUTH|COOKIE|CREDENTIAL/i;
+
+function filterAllowedEnv(
+  env: Readonly<Record<string, string | undefined>>,
+  clean: Redact,
+): Record<string, string> {
   const allowedEnv: Record<string, string> = {};
   const add = (key: string, value: string | undefined) => {
     if (value !== undefined) allowedEnv[key] = clean(value).slice(0, 256);
   };
-  add("TERM", TERM);
-  add("TERM_PROGRAM", TERM_PROGRAM);
-  add("COLORTERM", COLORTERM);
-  add("NO_COLOR", NO_COLOR);
-  add("CI", CI);
-  add("SHELL", SHELL === undefined ? undefined : basename(SHELL));
-  add("CODING_AGENT_OFFLINE", CODING_AGENT_OFFLINE);
+  add("TERM", env.TERM);
+  add("TERM_PROGRAM", env.TERM_PROGRAM);
+  add("COLORTERM", env.COLORTERM);
+  add("NO_COLOR", env.NO_COLOR);
+  add("CI", env.CI);
+  add("SHELL", env.SHELL === undefined ? undefined : basename(env.SHELL));
+  for (const [key, value] of Object.entries(env)) {
+    if (key.startsWith("CODING_AGENT_") && !SECRET_ENV_NAME.test(key)) {
+      add(key, value);
+    }
+  }
+  return allowedEnv;
+}
+
+function terminalInfo(env: Readonly<Record<string, string | undefined>>, clean: Redact) {
   return {
     stdinIsTTY: Boolean(process.stdin.isTTY),
     stdoutIsTTY: Boolean(process.stdout.isTTY),
     stderrIsTTY: Boolean(process.stderr.isTTY),
     ...(process.stdout.columns === undefined ? {} : { columns: process.stdout.columns }),
     ...(process.stdout.rows === undefined ? {} : { rows: process.stdout.rows }),
-    env: allowedEnv,
+    env: filterAllowedEnv(env, clean),
   };
 }
 
@@ -471,28 +487,110 @@ interface CrashLogSection {
   readonly payload?: Record<string, unknown>;
 }
 
+function pickAllowedFields(
+  source: Record<string, unknown>,
+  keys: readonly string[],
+  clean: Redact,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const key of keys) {
+    if (source[key] !== undefined) out[key] = sanitizeJsonValue(source[key], clean);
+  }
+  return out;
+}
+
+function allowListCrashError(
+  raw: unknown,
+  clean: Redact,
+  depth = 0,
+  seen = new Set<unknown>(),
+): Record<string, unknown> {
+  if (depth > 5 || !isRecord(raw) || seen.has(raw)) return { message: "[truncated]" };
+  seen.add(raw);
+  const out: Record<string, unknown> = {};
+  for (const key of ["name", "message", "code", "errno", "syscall", "status"]) {
+    const val = raw[key];
+    if (typeof val === "string") {
+      out[key] = clean(val).slice(0, key === "message" ? 2048 : 256);
+    } else if (typeof val === "number" && (key === "code" || key === "errno" || key === "status")) {
+      out[key] = val;
+    }
+  }
+  if (typeof raw.stack === "string") {
+    const lines = clean(raw.stack).split("\n", 65);
+    if (lines.length > 64) lines.splice(63, 2, "[truncated]");
+    out.stack = lines.join("\n").slice(0, 12000);
+  }
+  if (raw.cause !== undefined) out.cause = allowListCrashError(raw.cause, clean, depth + 1, seen);
+  if (Array.isArray(raw.aggregateErrors)) {
+    out.aggregateErrors = raw.aggregateErrors
+      .slice(0, 5)
+      .map((item) => allowListCrashError(item, clean, depth + 1, seen));
+  }
+  return out;
+}
+
 function allowListCrashPayload(
   raw: Record<string, unknown>,
   clean: Redact,
   stripRepoName: boolean,
 ): Record<string, unknown> {
-  const result: Record<string, unknown> = { schemaVersion: 1 };
-  for (const key of ["timestamp", "trigger", "origin", "exitCode"]) {
-    if (raw[key] !== undefined) result[key] = sanitizeJsonValue(raw[key], clean);
+  const result: Record<string, unknown> = {
+    schemaVersion: 1,
+    ...pickAllowedFields(raw, ["timestamp", "trigger", "origin", "exitCode"], clean),
+  };
+  if (isRecord(raw.runtime)) {
+    const rtKeys = [
+      "version",
+      "commit",
+      "bunVersion",
+      "platform",
+      "arch",
+      "pid",
+      "isCompiledBinary",
+      "entryMode",
+      "subcommand",
+      "sessionId",
+      ...(stripRepoName ? [] : ["repoRootBasename"]),
+    ];
+    const rt = pickAllowedFields(raw.runtime, rtKeys, clean);
+    if (isRecord(raw.runtime.flags)) {
+      rt.flags = pickAllowedFields(raw.runtime.flags, ["profile", "approvalPolicy"], clean);
+    }
+    result.runtime = rt;
   }
-  if (raw.runtime !== null && typeof raw.runtime === "object" && !Array.isArray(raw.runtime)) {
-    const rt = { ...(raw.runtime as Record<string, unknown>) };
-    if (stripRepoName) delete rt.repoRootBasename;
-    result.runtime = sanitizeJsonValue(rt, clean);
+  if (isRecord(raw.terminal)) {
+    const term = pickAllowedFields(
+      raw.terminal,
+      ["stdinIsTTY", "stdoutIsTTY", "stderrIsTTY", "columns", "rows"],
+      clean,
+    );
+    if (isRecord(raw.terminal.env)) {
+      const envStrings: Record<string, string | undefined> = {};
+      for (const [k, v] of Object.entries(raw.terminal.env)) {
+        if (typeof v === "string") envStrings[k] = v;
+      }
+      term.env = filterAllowedEnv(envStrings, clean);
+    }
+    result.terminal = term;
   }
-  if (raw.terminal !== null && typeof raw.terminal === "object" && !Array.isArray(raw.terminal)) {
-    result.terminal = sanitizeJsonValue(raw.terminal, clean);
+  if (isRecord(raw.error)) {
+    result.error = allowListCrashError(raw.error, clean);
   }
-  if (raw.error !== null && typeof raw.error === "object" && !Array.isArray(raw.error)) {
-    result.error = sanitizeJsonValue(raw.error, clean);
-  }
-  if (raw.tui !== null && typeof raw.tui === "object" && !Array.isArray(raw.tui)) {
-    result.tui = sanitizeJsonValue(raw.tui, clean);
+  if (isRecord(raw.tui)) {
+    result.tui = pickAllowedFields(
+      raw.tui,
+      [
+        "mounted",
+        "terminalRestored",
+        "terminalDead",
+        "sessionViewCount",
+        "activeOverlay",
+        "inputMode",
+        "activeRunState",
+      ],
+      clean,
+    );
   }
   return result;
 }
@@ -615,6 +713,28 @@ export function summarizeSessionLog(
   };
 }
 
+function shrinkToByteLimit(
+  entries: readonly unknown[],
+  baseOmitted: number,
+  maxBytes: number,
+  render: (kept: readonly unknown[], omitted: number) => string,
+): string | undefined {
+  let kept = entries;
+  let output = render(kept, baseOmitted);
+  while (Buffer.byteLength(output, "utf8") > maxBytes && kept.length > 0) {
+    const drop = Math.max(1, Math.ceil(kept.length / 4));
+    kept = kept.slice(0, kept.length - drop);
+    output = render(kept, baseOmitted + (entries.length - kept.length));
+  }
+  if (Buffer.byteLength(output, "utf8") > maxBytes) {
+    output = render([], baseOmitted + entries.length);
+  }
+  return Buffer.byteLength(output, "utf8") > maxBytes ? undefined : output;
+}
+
+const STANDALONE_INVALID_PATH = "The Bug Report path must name a file that ends in .md";
+const STANDALONE_FILE_EXISTS = "The Bug Report file already exists";
+
 function retainNewestDebugLogs(directory: string): void {
   try {
     const logs = readdirSync(directory)
@@ -661,7 +781,6 @@ export async function writeDebugLog(options: WriteDebugLogOptions): Promise<Debu
             : { activeTracePath: clean(options.telemetry.activeTracePath) }),
         };
 
-  let omittedDiagnostics = 0;
   const buildJson = (kept: readonly unknown[], omitted: number): string => {
     const payload = {
       schemaVersion: 1,
@@ -685,18 +804,8 @@ export async function writeDebugLog(options: WriteDebugLogOptions): Promise<Debu
     return JSON.stringify(payload, null, 2);
   };
 
-  let kept = allSorted;
-  let json = buildJson(kept, omittedDiagnostics);
-  while (Buffer.byteLength(json, "utf8") > DEBUG_LOG_MAX_BYTES && kept.length > 0) {
-    const drop = Math.max(1, Math.ceil(kept.length / 4));
-    kept = kept.slice(0, kept.length - drop);
-    omittedDiagnostics = allSorted.length - kept.length;
-    json = buildJson(kept, omittedDiagnostics);
-  }
-  if (Buffer.byteLength(json, "utf8") > DEBUG_LOG_MAX_BYTES) {
-    json = buildJson([], allSorted.length);
-  }
-  if (Buffer.byteLength(json, "utf8") > DEBUG_LOG_MAX_BYTES) {
+  const json = shrinkToByteLimit(allSorted, 0, DEBUG_LOG_MAX_BYTES, buildJson);
+  if (json === undefined) {
     return { ok: false, reason: { code: "write_failed", errno: "E2BIG" } };
   }
 
@@ -943,19 +1052,8 @@ export async function writeBugReport(
         : { redactionWarnings: options.redactionWarnings.map(clean) }),
     });
 
-  let kept = entries;
-  let omittedCount = baseOmitted;
-  let markdown = renderWith(kept, omittedCount);
-  while (Buffer.byteLength(markdown, "utf8") > BUG_REPORT_MAX_BYTES && kept.length > 0) {
-    const drop = Math.max(1, Math.ceil(kept.length / 4));
-    kept = kept.slice(0, kept.length - drop);
-    omittedCount = baseOmitted + (entries.length - kept.length);
-    markdown = renderWith(kept, omittedCount);
-  }
-  if (Buffer.byteLength(markdown, "utf8") > BUG_REPORT_MAX_BYTES) {
-    markdown = renderWith([], nonInfoSorted.length);
-  }
-  if (Buffer.byteLength(markdown, "utf8") > BUG_REPORT_MAX_BYTES) {
+  const markdown = shrinkToByteLimit(entries, baseOmitted, BUG_REPORT_MAX_BYTES, renderWith);
+  if (markdown === undefined) {
     return { ok: false, reason: { code: "write_failed", errno: "E2BIG" } };
   }
 
@@ -1039,11 +1137,11 @@ export async function runStandaloneBugReport(
   // Validate --output before reading anything expensive or reporting success.
   const target = validateBugReportPath(args.output, cwd, options.now?.() ?? new Date());
   if (!target.ok) {
-    return fail(2, "The bug report path must name a file that ends in .md");
+    return fail(2, STANDALONE_INVALID_PATH);
   }
   try {
     statSync(target.path);
-    return fail(2, "The bug report file already exists");
+    return fail(2, STANDALONE_FILE_EXISTS);
   } catch (error) {
     if (errnoOf(error) !== "ENOENT") {
       // Let exclusive create handle other filesystem errors when writing.
@@ -1220,13 +1318,13 @@ export async function runStandaloneBugReport(
   }
   switch (written.reason.code) {
     case "invalid_path":
-      return fail(2, "The bug report path must name a file that ends in .md");
+      return fail(2, STANDALONE_INVALID_PATH);
     case "file_exists":
-      return fail(2, "The bug report file already exists");
+      return fail(2, STANDALONE_FILE_EXISTS);
     case "write_failed":
       return fail(
         1,
-        `The bug report could not be written${written.reason.errno === undefined ? "" : ` (${written.reason.errno})`}`,
+        `The Bug Report could not be written${written.reason.errno === undefined ? "" : ` (${written.reason.errno})`}`,
       );
   }
 }

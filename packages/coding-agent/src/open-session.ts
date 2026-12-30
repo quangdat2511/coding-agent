@@ -1,3 +1,4 @@
+import {writeBugReport, writeDebugLog} from "./bug-report.ts";
 import { homedir } from "node:os";
 import { resolveCacheRetention, type ThinkingLevel } from "@coding-agent/ai";
 import type { TelemetryContext } from "@coding-agent/ai/telemetry";
@@ -1335,6 +1336,41 @@ export async function openSession(
         buildInfo: BUILD_INFO,
         now: systemClock.now,
       }),
+      writeDebugLog: (sessionSummary, tui) =>
+        writeDebugLog({
+          home,
+          repoRoot: settings.repoRoot,
+          env: safeEnv,
+          redact,
+          entryPoint: "tui:/debug",
+          diagnostics: diagnosticStore.snapshot(),
+          settings: {
+            snapshot: settingsManager.getSnapshot(),
+            globalRaw: settingsManager.getGlobalRaw(),
+            repoRaw: settingsManager.getRepoRaw(),
+          },
+          tui,
+          session: sessionSummary,
+          telemetry: { localTraceEnabled: false },
+        }),
+      writeBugReport: (sessionSummary, tui, outputPath) =>
+        writeBugReport({
+          home,
+          repoRoot: settings.repoRoot,
+          cwd: options.cwd,
+          ...(outputPath === undefined ? {} : { outputPath }),
+          env: safeEnv,
+          redact,
+          entryPoint: "tui:/bug-report",
+          diagnostics: diagnosticStore.snapshot(),
+          settings: {
+            snapshot: settingsManager.getSnapshot(),
+            globalRaw: settingsManager.getGlobalRaw(),
+            repoRaw: settingsManager.getRepoRaw(),
+          },
+          tui,
+          session: sessionSummary,
+        }),
       extensionUi,
       ...(keybindings === undefined
         ? {}

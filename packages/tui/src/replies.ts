@@ -551,7 +551,7 @@ export function debugLogWritten(
 }
 
 export const bugReportWritten = (path: string): string =>
-  `Bug report written to ${path}. Review it before sharing.`;
+  `Bug Report written to ${path}. Review it before sharing.`;
 
 export function describeDebugWriteRefusal(reason: Refusal<"debug.write">): string {
   switch (reason.code) {
@@ -569,11 +569,11 @@ export function describeDebugWriteRefusal(reason: Refusal<"debug.write">): strin
 export function describeBugReportRefusal(reason: Refusal<"bugReport.write">): string {
   switch (reason.code) {
     case "invalid_path":
-      return "The bug report path must name a file that ends in .md.";
+      return "The Bug Report path must name a file that ends in .md.";
     case "file_exists":
       return "That file already exists; choose another path.";
     case "write_failed":
-      return `The bug report could not be written${inParentheses(reason.errno)}.`;
+      return `The Bug Report could not be written${inParentheses(reason.errno)}.`;
     case "stopping":
       return STOPPING;
     default: {
