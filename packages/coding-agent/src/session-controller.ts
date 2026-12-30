@@ -2941,16 +2941,19 @@ export function createSessionController(options: SessionControllerOptions): Sess
             promptTemplates,
           );
           if (options.diagnostics !== undefined) {
-            const keptKeybindings = options.diagnostics.store
+            // Prompt Templates and Keybindings are only reloaded after a successful rebuild.
+            const retainedDiagnostics = options.diagnostics.store
               .snapshot()
-              .resourceDiagnostics.filter((item) => item.subsystem === "keybindings");
+              .resourceDiagnostics.filter(
+                (item) => item.subsystem === "keybindings" || item.subsystem === "prompt",
+              );
             publishResourceDiagnostics(
               [
                 ...reloadSettingsDiagnostics,
                 ...(result.diagnostics ?? []),
                 ...registryNotices.map((notice) => fromSlashCommandNotice(notice, "reload")),
               ],
-              [...(result.silentDiagnostics ?? []), ...keptKeybindings],
+              [...(result.silentDiagnostics ?? []), ...retainedDiagnostics],
             );
           } else {
             for (const item of result.notices ?? []) {

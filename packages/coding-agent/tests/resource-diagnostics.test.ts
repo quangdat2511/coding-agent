@@ -1015,7 +1015,7 @@ describe("SessionController reload diagnostics regressions (PR #354 feedback)", 
     ]);
   });
 
-  it("uses reloadSettings notices and preserves file and shortcut diagnostics on failed reload with skills", async () => {
+  it("uses reloadSettings notices and preserves prompt and keybinding diagnostics on failed reload with skills", async () => {
     const store = createDiagnosticStore();
     const notices: string[] = [];
     const controller = createSessionController({
@@ -1044,6 +1044,13 @@ describe("SessionController reload diagnostics regressions (PR #354 feedback)", 
         "startup",
       ),
     );
+    store.recordResourceDiagnostic({
+      phase: "startup",
+      severity: "warning",
+      subsystem: "prompt",
+      code: "collision",
+      message: "Prompt Template /review is hidden",
+    });
     store.recordResourceDiagnostic(
       fromKeybindingsFileNotice(
         "Ignored keybindings.json: is not valid JSON",
@@ -1091,6 +1098,11 @@ describe("SessionController reload diagnostics regressions (PR #354 feedback)", 
         code: "builtin",
         message:
           'Extension shortcut "ext.demo.run" (ctrl+c) conflicts with built-in binding "run.cancel"; built-in binding won.',
+      },
+      {
+        subsystem: "prompt",
+        code: "collision",
+        message: "Prompt Template /review is hidden",
       },
       {
         subsystem: "keybindings",
