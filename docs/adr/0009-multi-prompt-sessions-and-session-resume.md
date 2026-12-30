@@ -409,6 +409,13 @@ Note.
 - Resume rebuilds the prompt, appends a new `system_prompt` and adds a Session notice only when
   Coding Agent's `version`, its `commit` or the tool names differ, or when the file has no
   `system_prompt`. A run from source has `commit: null`, and `null` equals `null`.
+- **Amendment (CDA-531).** Newer Claude models bind each thinking block to the system prompt and the
+  tools it was produced with, and refuse it with HTTP 400 after either changes. So each time a
+  Session with messages gets a new `system_prompt` (`/reload`, a tool registry change or Resume),
+  the Reasoning Blocks of Claude models before it are emptied in the Transcript. Resume applies the
+  same rule to the entries before the latest stored `system_prompt`, which repairs Sessions saved
+  before this change. The Session file keeps the blocks. A tool whose description or parameters
+  change while the system prompt text and the tool names stay the same is not detected.
 
 #### 4.8 After a crash
 

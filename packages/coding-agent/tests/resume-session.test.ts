@@ -653,6 +653,50 @@ describe("the resumed Session's system prompt", () => {
   });
 });
 
+describe("the resumed Session's Claude reasoning", () => {
+  const thoughtful = (runId: string, minute: string) =>
+    runLines(runId, "Fix it", minute, {
+      reasoning: [
+        { type: "reasoning", text: "", signature: `signed-in-${runId}`, api: "messages" },
+      ],
+    });
+  const signatures = ({ transcript = [] }: OpenedSession) =>
+    transcript.flatMap(({ content }) =>
+      typeof content === "string"
+        ? []
+        : content.flatMap((block) => (block.type === "reasoning" ? [block.signature] : [])),
+    );
+  const HEAD = [headerLine(SAVED_SESSION_ID, root), promptLine()];
+
+  it("is kept while the system prompt stays the same", async () => {
+    await save([...HEAD, ...thoughtful("run-1", "11:00")]);
+
+    expect(signatures((await resumed()).session)).toEqual(["signed-in-run-1"]);
+  });
+
+  it("is emptied up to the latest stored system prompt", async () => {
+    await save([
+      ...HEAD,
+      ...thoughtful("run-1", "11:00"),
+      promptLine({ text: "Rebuilt by /reload." }),
+      ...thoughtful("run-2", "12:00"),
+    ]);
+
+    expect(signatures((await resumed()).session)).toEqual([undefined, "signed-in-run-2"]);
+  });
+
+  it("is emptied when the resume rebuilds the system prompt, and again at the next one", async () => {
+    await save([...HEAD, ...thoughtful("run-1", "11:00")]);
+    const builtNow = { ...BUILT_NOW, toolNames: ["read", "bash", "grep"] };
+
+    const { session, lock } = await resumed({ builtNow });
+    lock.release();
+
+    expect(signatures(session)).toEqual([undefined]);
+    expect(signatures((await resumed({ builtNow })).session)).toEqual([undefined]);
+  });
+});
+
 describe("a refused resume", () => {
   const refused = async (options: Partial<ResumeSessionOptions> = {}) => {
     const result = await resume(options);

@@ -1,3 +1,4 @@
+import { withoutBoundReasoning } from "@coding-agent/agent-core";
 import { shownBuild } from "./build-info.ts";
 import { systemClock } from "./clock-and-ids.ts";
 import { messageOf, type Redact } from "./diagnostics.ts";
@@ -123,6 +124,11 @@ function rebuildReason(
   return sameTools ? undefined : "the tools changed";
 }
 
+const withoutBoundReasoningIn = (entry: SavedLogEntry): SavedLogEntry =>
+  entry.type === "assistant_message_completed"
+    ? { ...entry, data: { ...entry.data, message: withoutBoundReasoning(entry.data.message) } }
+    : entry;
+
 function lastRunWasCutOff(log: readonly SavedLogEntry[]): boolean {
   const last = log.findLast((entry) => entry.type === "run_started")?.runId;
   return log.some((entry) => entry.type === "interrupted" && entry.runId === last);
@@ -149,7 +155,14 @@ function readSaved(
     const run = interruptedRunOf(runId, carriedTranscriptOf(saved.log, runId), runEvents);
     return { run, entry: interruptedEntryOf(run, runEvents) };
   });
-  const log = [...saved.log, ...interrupted.map(({ entry }) => entry)];
+  const reason = rebuildReason(saved.systemPrompt, builtNow);
+  const kept = reason === undefined ? saved.systemPrompt : undefined;
+  const boundEntries = kept === undefined ? saved.log.length : saved.entriesBeforePrompt;
+  const log = [
+    ...saved.log.slice(0, boundEntries).map(withoutBoundReasoningIn),
+    ...saved.log.slice(boundEntries),
+    ...interrupted.map(({ entry }) => entry),
+  ];
   const folded = transcriptOf(log);
   if (!folded.ok) return refused({ code: "damaged" });
   const session = {
@@ -161,8 +174,6 @@ function readSaved(
     extensionEntries: saved.extensionEntries,
     ...(saved.selection === undefined ? {} : { savedSelection: saved.selection }),
   };
-  const reason = rebuildReason(saved.systemPrompt, builtNow);
-  const kept = reason === undefined ? saved.systemPrompt : undefined;
   const systemPrompt = kept?.text ?? builtNow.systemPrompt;
   const toolNames = kept?.tools ?? builtNow.toolNames;
   const notices = [

@@ -1,4 +1,4 @@
-import type { Message } from "@coding-agent/ai";
+import type { AssistantMessage, Message } from "@coding-agent/ai";
 import { findTranscriptProblem } from "./carried-transcript.ts";
 import { snapshotDetails } from "./details.ts";
 import { isRecord } from "./guards.ts";
@@ -34,8 +34,10 @@ export const keepFromOf = (transcript: readonly Message[]): number =>
 
 const OPENROUTER_CLAUDE = /^~?anthropic\//;
 
-// Claude refuses a thinking block once the messages before it change, so none may be sent back.
-function withoutBoundReasoning(message: Message): Message {
+// Claude refuses a thinking block once anything sent before it changes, so none may be sent back.
+export function withoutBoundReasoning(message: AssistantMessage): AssistantMessage;
+export function withoutBoundReasoning(message: Message): Message;
+export function withoutBoundReasoning(message: Message): Message {
   if (message.role !== "assistant") return message;
   const viaOpenRouter = OPENROUTER_CLAUDE.test(message.model);
   return {
@@ -67,7 +69,7 @@ export function applyCompaction(
   const keptDetails = snapshotDetails(() => details);
   return {
     ok: true,
-    transcript: compacted.map(withoutBoundReasoning),
+    transcript: compacted.map((message) => withoutBoundReasoning(message)),
     ...(keptDetails === undefined ? {} : { details: keptDetails }),
   };
 }

@@ -2,6 +2,7 @@ import { mkdir, readdir, writeFile } from "node:fs/promises";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import type { RunEventType } from "@coding-agent/agent-core";
+import type { ReasoningBlock } from "@coding-agent/ai";
 import type { SessionFileOptions } from "../../src/session-file.ts";
 import { type LockRecord, nodeHostProbes } from "../../src/session-lock.ts";
 import { sessionFileName } from "../../src/sessions-folder.ts";
@@ -100,14 +101,17 @@ export function runLines(
   runId: string,
   objective: string,
   minute: string,
-  { model = { id: "scripted-1", name: "Scripted", provider: "scripted" } } = {},
+  {
+    model = { id: "scripted-1", name: "Scripted", provider: "scripted" },
+    reasoning = [] as readonly ReasoningBlock[],
+  } = {},
 ): string[] {
   const modelTurnId = "turn-1";
   const messageId = "message-1";
   const usage = { inputTokens: 1, outputTokens: 1 };
   const message = {
     role: "assistant",
-    content: [{ type: "text", text: "Done." }],
+    content: [...reasoning, { type: "text", text: "Done." }],
     model: model.id,
     finishReason: { reason: "end_turn", rawReason: "end_turn" },
     usage,
