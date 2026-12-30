@@ -109,7 +109,7 @@ export type ToolCallQueuedEvent = RunEventEnvelope<
 
 export type ApprovalRequestedEvent = RunEventEnvelope<
   "approval_requested",
-  PendingApproval & { toolCallId: string }
+  Omit<PendingApproval, "input" | "paths" | "change"> & { toolCallId: string }
 >;
 
 export type ApprovalResolvedEvent = RunEventEnvelope<

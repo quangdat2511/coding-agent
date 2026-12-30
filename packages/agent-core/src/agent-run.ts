@@ -90,9 +90,11 @@ type PreflightPassed = Extract<PreflightOutcome, { ok: true }>;
 
 type Approval = NonNullable<NonNullable<ToolResult["metadata"]>["approval"]>;
 
-type ApprovalDecision =
-  | { readonly decision: "allow"; readonly reason?: string }
-  | { readonly decision: "deny"; readonly reason?: string };
+interface ApprovalDecision {
+  readonly decision: "allow" | "deny";
+  readonly reason?: string;
+  readonly decidedBy: ApprovalDecider;
+}
 
 interface PendingApprovalResolver {
   readonly approvalId: string;
@@ -115,13 +117,18 @@ const normalizeReason = (reason?: string): string | undefined => {
   return trimmed.length > 0 ? trimmed : undefined;
 };
 
-const denialResult = ({ id, name }: QueuedToolCall, rawReason?: string): ToolResult => {
+const denialResult = (
+  { id, name }: QueuedToolCall,
+  rawReason: string | undefined,
+  decidedBy: ApprovalDecider,
+): ToolResult => {
   const reason = normalizeReason(rawReason);
-  const message = reason ?? "approval denied by user";
+  const denied = `approval denied by ${decidedBy}`;
+  const message = reason ?? denied;
   return {
     toolCallId: id,
     toolName: name,
-    content: reason === undefined ? message : `approval denied by user: ${reason}`,
+    content: reason === undefined ? message : `${denied}: ${reason}`,
     isError: true,
     error: {
       code: "APPROVAL_DENIED",
@@ -131,7 +138,7 @@ const denialResult = ({ id, name }: QueuedToolCall, rawReason?: string): ToolRes
       durationMs: 0,
       approval: {
         status: "denied",
-        decidedBy: "user",
+        decidedBy,
         ...(reason === undefined ? {} : { reason }),
       },
     },
@@ -512,6 +519,7 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
       pendingApproval = undefined;
       resolve({
         decision: "deny",
+        decidedBy: isCancel ? "user" : "policy",
         ...(isCancel ? { reason: "cancelled" } : { reason: mode.failure.message }),
       });
     }
@@ -826,13 +834,13 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
     draft: AssistantMessageDraft,
     toolCall: QueuedToolCall,
     queuedToolCalls: readonly QueuedToolCall[],
-    summary: string,
+    { summary, input, paths, change }: PreflightPassed["prepared"],
   ): Promise<ApprovalDecision> {
     guard.pause();
     const breach = guard.checkBeforeToolExecution(state.counters);
     if (breach !== undefined) {
       breachLimit(breach);
-      return { decision: "deny", reason: "run limit reached" };
+      return { decision: "deny", reason: "run limit reached", decidedBy: "policy" };
     }
     const approvalId = config.ids.next("approval");
     const resolver = Promise.withResolvers<ApprovalDecision>();
@@ -843,7 +851,16 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
         modelTurn,
         toolCall,
         queuedToolCalls,
-        approval: { approvalId, summary, policy: config.approvalPolicy },
+        // The prepared call stays out of approval_requested, so no event and no Session file
+        // holds it.
+        approval: {
+          approvalId,
+          summary,
+          policy: config.approvalPolicy,
+          input,
+          paths,
+          ...(change === undefined ? {} : { change }),
+        },
       },
       {
         type: "approval_requested",
@@ -940,18 +957,18 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
           draft,
           toolCall,
           remaining,
-          preflight.prepared.summary,
+          preflight.prepared,
         );
         if (isCancellingOrTerminal()) {
           return undefined;
         }
         if (decision.decision === "deny") {
-          result = denialResult(toolCall, decision.reason);
+          result = denialResult(toolCall, decision.reason, decision.decidedBy);
           outcome = "denied";
         } else {
           const approval: Approval = {
             status: "allowed",
-            decidedBy: "user",
+            decidedBy: decision.decidedBy,
             ...(decision.reason === undefined ? {} : { reason: decision.reason }),
           };
           const executed = await executeUnlessStopped(
@@ -994,9 +1011,14 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
           counters: {
             ...state.counters,
             toolCalls: state.counters.toolCalls + (countedAtExecutionStart ? 0 : 1),
-            consecutiveRecoverableFailures: result.isError
-              ? state.counters.consecutiveRecoverableFailures + 1
-              : 0,
+            // A denial is not a failure: it neither raises nor resets the counter (ADR 0025 §4.1).
+            // maxModelTurns and maxToolCalls still bound a model that keeps asking.
+            consecutiveRecoverableFailures:
+              outcome === "denied"
+                ? state.counters.consecutiveRecoverableFailures
+                : result.isError
+                  ? state.counters.consecutiveRecoverableFailures + 1
+                  : 0,
           },
           partialChangesPossible:
             state.partialChangesPossible || (outcome === "failed" && mutating),
@@ -1649,6 +1671,7 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
       );
     }
     const reason = normalizeReason(command.reason);
+    const decidedBy: ApprovalDecider = command.decidedBy ?? "user";
     const nextState =
       state.phase === "awaiting_approval"
         ? command.decision === "deny" && state.queuedToolCalls.length === 0
@@ -1667,7 +1690,7 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
         approvalId: pendingApproval.approvalId,
         toolCallId: pendingApproval.toolCallId,
         status: command.decision === "allow" ? "allowed" : "denied",
-        decidedBy: "user" as ApprovalDecider,
+        decidedBy,
         ...(reason === undefined ? {} : { reason }),
       },
     });
@@ -1676,14 +1699,22 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
     try {
       guard.resume();
     } catch (error) {
-      resolve({ decision: command.decision, ...(reason === undefined ? {} : { reason }) });
+      resolve({
+        decision: command.decision,
+        decidedBy,
+        ...(reason === undefined ? {} : { reason }),
+      });
       closeActiveWork({
         kind: "failed",
         failure: { code: "INTERNAL_ERROR", message: messageOf(error) },
       });
       return { accepted: true, sequence };
     }
-    resolve({ decision: command.decision, ...(reason === undefined ? {} : { reason }) });
+    resolve({
+      decision: command.decision,
+      decidedBy,
+      ...(reason === undefined ? {} : { reason }),
+    });
     return { accepted: true, sequence };
   }
 

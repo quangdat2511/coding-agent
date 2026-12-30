@@ -6,6 +6,7 @@ import {
   type ExecutableTool,
   type ModelPort,
   openAgentRun,
+  type ProposedChange,
   type RepoPath,
   type RunCommand,
   type ToolRegistry,
@@ -68,25 +69,31 @@ function textTurn(usage: Usage, text: string): ModelStream {
   );
 }
 
-// Turn 1 asks to run `bun test`, which needs an Approval; turn 2 answers with `answer`.
+// Turn 1 asks to run each of `commands`, which needs an Approval each; turn 2 answers with
+// `answer`.
 function scriptedModel(
   answer: string,
   usage: Usage,
   identity: ModelPort["identity"] = { id: "scripted", name: "Scripted", provider: "scripted" },
+  commands: readonly string[] = ["bun test"],
 ): ModelPort {
-  const call: ToolCallBlock = {
-    type: "tool_call",
-    toolCallId: "provider-call",
-    name: "bash",
-    arguments: JSON.stringify({ command: "bun test" }),
-  };
-  const first = message(usage, [call], "tool_call");
+  const calls = commands.map(
+    (command, index): ToolCallBlock => ({
+      type: "tool_call",
+      toolCallId: index === 0 ? "provider-call" : `provider-call-${index + 1}`,
+      name: "bash",
+      arguments: JSON.stringify({ command }),
+    }),
+  );
+  const first = message(usage, calls, "tool_call");
   const turns = [
     turn(
       [
         { type: "stream_start" },
-        { type: "content_block_start", index: 0, block: call },
-        { type: "content_block_stop", index: 0 },
+        ...calls.flatMap((block, index): ModelStreamEvent[] => [
+          { type: "content_block_start", index, block },
+          { type: "content_block_stop", index },
+        ]),
         { type: "turn_end", message: first },
       ],
       first,
@@ -109,6 +116,8 @@ function scriptedModel(
     },
   };
 }
+
+type BashInput = Parameters<ExecutableTool<typeof BashParams>["prepare"]>[0];
 
 const fakeBash: ExecutableTool<typeof BashParams> = {
   name: "bash",
@@ -144,6 +153,13 @@ export interface ScriptedAgentOptions {
   readonly compactor?: TranscriptCompactor;
   // Put before every id the Agent Runs issue, so the runs of two agents never share one.
   readonly idPrefix?: string;
+  // The text before and after that the fake `bash` proposes with its Approval.
+  readonly change?: ProposedChange;
+  // The commands that the first Model Turn asks to run, one Tool Call each. Left out, `bun test`.
+  readonly commands?: readonly string[];
+  // Turns the input that the fake `bash` prepares, as an Extension's tool can. Left out, the
+  // validated input.
+  readonly preparedInput?: (input: BashInput) => BashInput;
 }
 
 // The prepared Session's model, which only the naming request and the summary request of a Manual
@@ -179,14 +195,32 @@ export function scriptedAgent({
   sessionName,
   compactor,
   idPrefix = "",
+  change,
+  commands,
+  preparedInput,
 }: ScriptedAgentOptions = {}) {
   let ids = 0;
   // The policy `prepare` was given; `open` alone runs under "ask", as the interactive path does.
   let approvalPolicy: ApprovalPolicy = "ask";
   const repoRoot = "/repo" as RepoPath;
+  const bash: ExecutableTool<typeof BashParams> =
+    change === undefined && preparedInput === undefined
+      ? fakeBash
+      : {
+          ...fakeBash,
+          prepare: async (input) => ({
+            ok: true,
+            prepared: {
+              input: preparedInput === undefined ? input : preparedInput(input),
+              paths: [],
+              summary: `Run ${input.command}`,
+              ...(change === undefined ? {} : { change }),
+            },
+          }),
+        };
   const tools: ToolRegistry = {
-    get: (name) => (name === "bash" ? (fakeBash as ExecutableTool) : undefined),
-    list: () => [fakeBash as ExecutableTool],
+    get: (name) => (name === "bash" ? (bash as ExecutableTool) : undefined),
+    list: () => [bash as ExecutableTool],
   };
   const open = (
     request: AgentRunRequest,
@@ -194,7 +228,7 @@ export function scriptedAgent({
   ): ReturnType<OpenAgentRun> => {
     requests?.push(request);
     const opened = openAgentRun({
-      model: scriptedModel(answer, usage, identity),
+      model: scriptedModel(answer, usage, identity, commands),
       systemPrompt: request.systemPrompt,
       ...(request.transcript === undefined ? {} : { transcript: request.transcript }),
       ...(request.steers === undefined ? {} : { steers: request.steers }),

@@ -655,7 +655,13 @@ describe("agent state", () => {
       modelTurn,
       toolCall,
       queuedToolCalls: [],
-      approval: { approvalId: "approval-1", summary: "write a.ts", policy: "ask" },
+      approval: {
+        approvalId: "approval-1",
+        summary: "write a.ts",
+        policy: "ask",
+        input: { path: "a.ts" },
+        paths: [],
+      },
     },
     { ...common, phase: "executing_tool", modelTurn, toolCall, queuedToolCalls: [] },
     {
@@ -757,7 +763,13 @@ describe("agent state", () => {
       modelTurn,
       assistantMessage: { messageId: "message-1", blocks: [] },
       // @ts-expect-error streaming_model has no approval
-      approval: { approvalId: "approval-1", summary: "write a.ts", policy: "ask" },
+      approval: {
+        approvalId: "approval-1",
+        summary: "write a.ts",
+        policy: "ask",
+        input: { path: "a.ts" },
+        paths: [],
+      },
     };
 
     expect(impossible.phase).toBe("streaming_model");

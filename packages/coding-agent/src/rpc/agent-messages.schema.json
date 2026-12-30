@@ -2579,6 +2579,9 @@
             },
             "virtualSelection": {
               "$ref": "#/definitions/RunModelSelection"
+            },
+            "approval": {
+              "$ref": "#/definitions/OpenApproval"
             }
           },
           "required": ["id", "modelTurn", "maxModelTurns", "selection"]
@@ -2696,6 +2699,48 @@
         }
       },
       "required": ["tokens", "estimated"]
+    },
+    "OpenApproval": {
+      "type": "object",
+      "properties": {
+        "approvalId": {
+          "type": "string"
+        },
+        "toolCallId": {
+          "type": "string"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "toolName": {
+          "type": "string"
+        },
+        "arguments": {
+          "$ref": "#/definitions/JsonValue"
+        },
+        "paths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "change": {
+          "$ref": "#/definitions/ProposedChange"
+        }
+      },
+      "required": ["approvalId", "toolCallId", "summary", "toolName", "arguments", "paths"]
+    },
+    "ProposedChange": {
+      "type": "object",
+      "properties": {
+        "before": {
+          "type": "string"
+        },
+        "after": {
+          "type": "string"
+        }
+      },
+      "required": ["before", "after"]
     },
     "QueuedKind": {
       "type": "string",
