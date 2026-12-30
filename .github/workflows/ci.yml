@@ -63,6 +63,8 @@ jobs:
       - name: Check import boundaries
         run: bun run check:import-boundaries
       - run: bun run check:telemetry-schema
+      - name: Check that the RPC schema matches the types
+        run: bun run check:rpc-schema
 
       - name: Typecheck
         run: bun run typecheck

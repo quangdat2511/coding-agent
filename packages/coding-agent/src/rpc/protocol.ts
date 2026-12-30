@@ -1,0 +1,182 @@
+import type {
+  AssistantMessageCompletedEvent,
+  CancelledResult,
+  FailedResult,
+  RunEventEnvelope,
+  RunSettledEvent,
+  SucceededResult,
+  UsageTotals,
+} from "@coding-agent/agent-core";
+import type { AssistantMessage, ReasoningBlock, TextBlock, ToolCallBlock } from "@coding-agent/ai";
+import type { ControllerActions, ControllerState, SubmitOutcome } from "../session-controller.ts";
+import type { SessionLogEntry, SessionRoutingCall } from "../session-log.ts";
+import type { SlashCommandEntry } from "../slash-commands.ts";
+
+export const RPC_PROTOCOL_VERSION = 1;
+
+type ExposedActions = Pick<
+  ControllerActions,
+  | "session.submit"
+  | "session.compact"
+  | "session.export"
+  | "compaction.cancel"
+  | "run.cancel"
+  | "run.resolveApproval"
+  | "dialog.resolve"
+  | "trust.decide"
+  | "model.list"
+  | "model.select"
+  | "thinking.set"
+  | "queue.sendNow"
+  | "queue.delete"
+  | "queue.dequeue"
+  | "extensions.reload"
+>;
+
+export type RpcAction = keyof ExposedActions;
+export type RpcMethod = "initialize" | RpcAction;
+export type RpcId = string | number;
+
+export interface InitializeParams {
+  /** @asType integer */
+  readonly protocolVersion: number;
+  readonly client: { readonly name: string; readonly version: string };
+  readonly dialogs: boolean;
+  readonly history?: boolean;
+  readonly parentId?: string;
+}
+
+export interface InitializeResult {
+  readonly protocolVersion: typeof RPC_PROTOCOL_VERSION;
+  readonly agent: { readonly version: string };
+  readonly state: RpcState;
+  readonly commands: readonly SlashCommandEntry[];
+}
+
+export type InitializeRefusal =
+  | { readonly code: "unsupported_version"; readonly supported: readonly number[] }
+  | { readonly code: "already_initialized" };
+
+type NotInitialized = { readonly code: "not_initialized" };
+
+type ActionReply<A extends RpcAction> = Awaited<ExposedActions[A]["reply"]>;
+type SuccessOf<R> = R extends { readonly ok: true } ? Omit<R, "ok"> : never;
+type RefusalOf<R> = R extends { readonly ok: false; readonly reason: infer Reason }
+  ? Reason
+  : never;
+
+export type RpcParams = { readonly initialize: InitializeParams } & {
+  readonly [A in RpcAction]: ExposedActions[A]["args"];
+};
+
+export type RpcResults = {
+  readonly initialize: InitializeResult;
+  readonly "session.submit": SubmitOutcome;
+} & {
+  readonly [A in Exclude<RpcAction, "session.submit">]: SuccessOf<ActionReply<A>>;
+};
+
+export type RpcRefusals = { readonly initialize: InitializeRefusal } & {
+  readonly [A in RpcAction]: NotInitialized | RefusalOf<ActionReply<A>>;
+};
+
+interface RequestHead<M extends RpcMethod> {
+  readonly jsonrpc: "2.0";
+  readonly id: RpcId;
+  readonly method: M;
+}
+
+type OptionalParamsAction =
+  | "session.compact"
+  | "session.export"
+  | "model.list"
+  | "queue.dequeue"
+  | "extensions.reload";
+
+export type RpcRequest =
+  | {
+      [M in Exclude<keyof RpcParams, OptionalParamsAction>]: RequestHead<M> & {
+        readonly params: RpcParams[M];
+      };
+    }[Exclude<keyof RpcParams, OptionalParamsAction>]
+  | {
+      [M in OptionalParamsAction]: RequestHead<M> & { readonly params?: RpcParams[M] };
+    }[OptionalParamsAction];
+
+export interface RpcSuccess {
+  readonly jsonrpc: "2.0";
+  readonly id: RpcId;
+  readonly result: object;
+}
+
+export interface RpcRefusalError {
+  readonly code: 1;
+  readonly message: string;
+  readonly data: { readonly code: string };
+}
+
+export type RpcFailure =
+  | {
+      readonly jsonrpc: "2.0";
+      readonly id: RpcId;
+      readonly error:
+        | RpcRefusalError
+        | { readonly code: -32601; readonly message: string }
+        | {
+            readonly code: -32602;
+            readonly message: string;
+            readonly data: { readonly field: string };
+          };
+    }
+  | {
+      readonly jsonrpc: "2.0";
+      readonly id: null;
+      readonly error: { readonly code: -32700 | -32600; readonly message: string };
+    };
+
+export type RpcState = Omit<
+  ControllerState,
+  "slashCommands" | "shortcuts" | "keybindings" | "keyTableRevision" | "loginDialog"
+>;
+
+export interface RpcAssistantMessage extends Omit<AssistantMessage, "content" | "usage"> {
+  readonly content: readonly (
+    | TextBlock
+    | Omit<ToolCallBlock, "signature">
+    | Omit<ReasoningBlock, "signature">
+  )[];
+  readonly usage?: UsageTotals;
+}
+
+type RpcAgentResult =
+  | (Omit<SucceededResult, "finalMessage"> & { readonly finalMessage: RpcAssistantMessage })
+  | (Omit<FailedResult, "finalMessage"> & { readonly finalMessage?: RpcAssistantMessage })
+  | (Omit<CancelledResult, "finalMessage"> & { readonly finalMessage?: RpcAssistantMessage });
+
+export type RpcLogEntry =
+  | Exclude<
+      SessionLogEntry,
+      { readonly type: "assistant_message_completed" | "run_settled" | "routing_call" }
+    >
+  | RunEventEnvelope<
+      "assistant_message_completed",
+      Omit<AssistantMessageCompletedEvent["data"], "message"> & { message: RpcAssistantMessage }
+    >
+  | RunEventEnvelope<
+      "run_settled",
+      Omit<RunSettledEvent["data"], "result"> & { result: RpcAgentResult }
+    >
+  | (Omit<SessionRoutingCall, "usage"> & { readonly usage?: UsageTotals });
+
+export type RpcUpdate =
+  | { readonly type: "appended"; readonly entry: RpcLogEntry }
+  | { readonly type: "state"; readonly state: RpcState }
+  | { readonly type: "commands"; readonly commands: readonly SlashCommandEntry[] };
+
+export interface RpcNotification {
+  readonly jsonrpc: "2.0";
+  readonly method: "session.update";
+  readonly params: RpcUpdate;
+}
+
+export type RpcAgentMessage = RpcSuccess | RpcFailure | RpcNotification;
