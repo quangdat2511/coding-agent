@@ -1152,6 +1152,10 @@ In `coding-agent run`, `ctx.hasUI` is `false`: dialogs answer at once with nothi
 asks `confirm` blocks, `notify` goes to standard error, and working messages, statuses, widgets,
 shortcuts, and renderers do nothing.
 
+`ctx.hasUI` says only whether the Client can answer dialogs. It is always `true` in the Full-screen
+TUI. A Client that cannot answer gets each dialog's no-answer value at once, and its `input` hooks
+and Extension Commands still run. Only `coding-agent run` never runs them.
+
 ### Extension state and reload
 
 `appendEntry(customType, data)` writes JSON that only the same Extension reads back. It is never

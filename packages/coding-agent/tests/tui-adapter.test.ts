@@ -539,8 +539,8 @@ describe("attachTui settings", () => {
   });
 });
 
-// ADR 0020 §7.1: the adapter copies Project Trust into `TuiModel.projectTrust` and forwards the
-// Trust dialog's choice. It decides nothing.
+// ADR 0020 §7.1, ADR 0025 §4.3: the adapter copies the Project Trust of the controller's state into
+// `TuiModel.projectTrust` and forwards the Trust dialog's choice. It decides nothing.
 describe("attachTui Project Trust", () => {
   const DECIDED_AT = "2026-12-21T07:40:00.000Z";
 
@@ -565,10 +565,9 @@ describe("attachTui Project Trust", () => {
     return projectTrust;
   }
 
-  function attached(
-    controller: ReturnType<typeof createSessionController>,
-    projectTrust?: Awaited<ReturnType<typeof resolvedTrust>>,
-  ) {
+  const redact = (text: string) => text.replaceAll("sk-pasted", "[redacted]");
+
+  function attached(controller: ReturnType<typeof createSessionController>) {
     let mounted: TuiModel | undefined;
     let latest: TuiModel | undefined;
     let handlers: TuiHandlers | undefined;
@@ -586,10 +585,7 @@ describe("attachTui Project Trust", () => {
           async unmount() {},
         };
       },
-      {
-        redact: (text) => text.replaceAll("sk-pasted", "[redacted]"),
-        ...(projectTrust === undefined ? {} : { projectTrust }),
-      },
+      { redact },
     );
     return {
       detach,
@@ -611,6 +607,7 @@ describe("attachTui Project Trust", () => {
       openRun: fakes.openRun,
       sessions: switcher,
       projectTrust,
+      redact,
       reloadSettings: async () => {
         await projectTrust.refresh();
         return [];
@@ -626,11 +623,11 @@ describe("attachTui Project Trust", () => {
         }),
       },
     });
-    const tui = attached(controller, projectTrust);
+    const tui = attached(controller);
 
     try {
       // With `ask` set, the TUI mounts with the Trust dialog showing. A resource with no path is
-      // not listed, and paths pass through `redact`.
+      // not listed, and the controller redacts the paths.
       expect(tui.mounted()?.projectTrust).toEqual({
         repoRoot: "/repo",
         state: { decision: "undecided", source: "none" },
@@ -684,7 +681,7 @@ describe("attachTui Project Trust", () => {
       openRun: unusedOpenRun,
       projectTrust,
     });
-    const tui = attached(controller, projectTrust);
+    const tui = attached(controller);
     try {
       expect(await tui.act("trust.decide", { choice: "later" })).toEqual({ ok: true });
       expect(tui.latest()?.projectTrust).toMatchObject({

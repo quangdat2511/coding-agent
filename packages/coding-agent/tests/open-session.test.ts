@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, setDefaultTimeout } from "bun:test";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -70,6 +70,7 @@ const open = ({ args, ...overrides }: Overrides = {}) =>
       approvalPolicy: "ask",
       ...args,
     },
+    hasUI: true,
     cwd: repoRoot,
     env: {
       CODING_AGENT_HOME: agentHome,
@@ -255,6 +256,104 @@ describe("a Session without a TUI", () => {
     expect(session.controller.state().keybindings).toEqual({ "session.new": ["alt+m"] });
     expect(reloads).toBe(1);
     await session.close();
+  });
+});
+
+// ADR 0025 §4.2, §4.3: the Client says whether it answers Extension Dialogs, and the Project Trust
+// question is in the state for every Client.
+describe("a Client that cannot answer Extension Dialogs", () => {
+  it("gives each dialog its no-answer value at once, and still runs input hooks and Extension Commands", async () => {
+    const probe = join(agentHome, "probe.json");
+    const extension = await extensionFile(
+      `  const seen = [];`,
+      `  const write = () => writeFileSync(${JSON.stringify(probe)}, JSON.stringify(seen));`,
+      "  api.on('input', (event, ctx) => {",
+      "    seen.push('input hasUI=' + ctx.hasUI);",
+      "    write();",
+      "  });",
+      "  api.registerCommand('probe', {",
+      "    description: 'Asks a dialog',",
+      "    handler: async (_args, ctx) => {",
+      "      const answer = await ctx.ui.confirm('Deploy?');",
+      "      seen.push('command hasUI=' + ctx.hasUI + ' confirm=' + answer);",
+      "      write();",
+      "    },",
+      "  });",
+    );
+    // The real factory: only it runs an Extension's setup.
+    const session = await opened({
+      hasUI: false,
+      prepareAgentRuns: undefined,
+      args: { extensions: [extension] },
+    });
+    const seen = (): string[] => (existsSync(probe) ? JSON.parse(readFileSync(probe, "utf8")) : []);
+
+    try {
+      expect(await submit(session.controller, "/probe")).toMatchObject({ ok: true, handled: true });
+      await waitFor(
+        () => seen().some((line) => line.startsWith("command")),
+        "the Extension Command",
+      );
+
+      expect(seen()).toEqual(["input hasUI=false", "command hasUI=false confirm=false"]);
+      expect(session.controller.state().pendingDialogs).toBeUndefined();
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("holds the Project Trust question in the state until trust.decide answers it", async () => {
+    const extensions = join(repoRoot, ".coding-agent", "extensions");
+    await mkdir(extensions, { recursive: true });
+    await writeFile(join(extensions, "deploy.ts"), "export default () => {};\n");
+    const session = await opened({ hasUI: false });
+
+    try {
+      // No flag, no saved decision and `defaultProjectTrust` "ask": nothing decided, so the
+      // repository stays untrusted until someone answers (ADR 0020 §2).
+      expect(session.controller.state().projectTrust).toMatchObject({
+        decision: "undecided",
+        source: "none",
+        ask: true,
+        resources: [
+          {
+            id: "extensions",
+            label: "Repository Extensions",
+            paths: [join(extensions, "deploy.ts")],
+          },
+        ],
+      });
+      expect(session.projectTrust.isTrusted("extensions")).toBe(false);
+
+      expect(
+        await session.controller.act("trust.decide", { choice: "trust_session" }),
+      ).toMatchObject({ ok: true });
+
+      expect(session.controller.state().projectTrust).toMatchObject({
+        decision: "trusted",
+        source: "session",
+        ask: false,
+      });
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("follows the flags before anything else", async () => {
+    const extensions = join(repoRoot, ".coding-agent", "extensions");
+    await mkdir(extensions, { recursive: true });
+    await writeFile(join(extensions, "deploy.ts"), "export default () => {};\n");
+    const session = await opened({ hasUI: false, args: { noTrustProject: true } });
+
+    try {
+      expect(session.controller.state().projectTrust).toMatchObject({
+        decision: "untrusted",
+        source: "flag",
+        ask: false,
+      });
+    } finally {
+      await session.close();
+    }
   });
 });
 

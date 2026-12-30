@@ -139,7 +139,12 @@ import {
   orderedThinkingLevels,
   unsupportedThinkingLevel,
 } from "./thinking-level.ts";
-import type { ProjectTrust, ProjectTrustChoice } from "./trust/project-trust.ts";
+import type {
+  ProjectTrust,
+  ProjectTrustChoice,
+  ProjectTrustDecision,
+  ProjectTrustSource,
+} from "./trust/project-trust.ts";
 import { type SessionUsage, sessionRequestOf, stripRawUsage, usageWith } from "./turn-cost.ts";
 import { ROUTING_CANCELLED, type VirtualModelRouter } from "./virtual-model-routing.ts";
 
@@ -252,6 +257,27 @@ export interface ControllerState {
   // Skills, Prompt Templates), rebuilt on startup and after every Extension Reload (ADR 0014 §1.3,
   // ADR 0015 §4.3).
   readonly slashCommands: readonly SlashCommandEntry[];
+  // The Project Trust of the process (ADR 0020 §5), left out when the controller has none. Its
+  // `ask` is the question that every Client answers with `trust.decide` (ADR 0025 §4.3, §5.8).
+  readonly projectTrust?: ControllerProjectTrust;
+}
+
+// The Project Trust as the state shows it, with the Repository Root and the paths redacted.
+export interface ControllerProjectTrust {
+  readonly repoRoot: string;
+  readonly decision: ProjectTrustDecision;
+  readonly source: ProjectTrustSource;
+  // ISO 8601, present for a saved decision.
+  readonly decidedAt?: string;
+  // True while the question is open: nothing decided the root (ADR 0020 §2), the root holds a
+  // Gated Resource that no per-resource flag allows, and nobody chose "later".
+  readonly ask: boolean;
+  // The Gated Resources found under the root, which the question is about.
+  readonly resources: readonly {
+    readonly id: string;
+    readonly label: string;
+    readonly paths: readonly string[];
+  }[];
 }
 
 // An Approval that waits for run.resolveApproval, redacted like the rest of the state.
@@ -888,9 +914,10 @@ export type SessionControllerOptions = SessionSelection & {
   // anything but "all", the mode is "one-at-a-time".
   readonly getSteeringMode?: () => PromptQueueMode;
   readonly getFollowUpMode?: () => PromptQueueMode;
-  // Takes the choices of the Trust dialog (ADR 0020 §7.1). Left out, `trust.decide` is refused with
+  // Takes the choices of `trust.decide` (ADR 0020 §7.1) and is published in the state, again at each
+  // change. Left out, the state has no `projectTrust` and `trust.decide` is refused with
   // `write_failed`.
-  readonly projectTrust?: Pick<ProjectTrust, "decide">;
+  readonly projectTrust?: Pick<ProjectTrust, "repoRoot" | "state" | "subscribe" | "decide">;
   // Central DiagnosticStore and startup/reload diagnostic presentation hooks (ADR 0022 §§5, 7).
   readonly diagnostics?: {
     readonly store: DiagnosticStore;
@@ -1598,6 +1625,27 @@ export function createSessionController(options: SessionControllerOptions): Sess
         : { keybindings }),
       ...(keyTableRevision === 0 ? {} : { keyTableRevision }),
       slashCommands: redactValue(slashCommands.entries, redact),
+      ...(options.projectTrust === undefined
+        ? {}
+        : { projectTrust: projectTrustState(options.projectTrust) }),
+    };
+  }
+
+  function projectTrustState(
+    projectTrust: Pick<ProjectTrust, "repoRoot" | "state">,
+  ): ControllerProjectTrust {
+    const { decision, source, decidedAt, ask, resources } = projectTrust.state();
+    return {
+      repoRoot: redact(projectTrust.repoRoot),
+      decision,
+      source,
+      ...(decidedAt === undefined ? {} : { decidedAt }),
+      ask,
+      resources: resources.map(({ id, label, paths }) => ({
+        id,
+        label,
+        paths: paths.map(redact),
+      })),
     };
   }
 
@@ -1893,6 +1941,11 @@ export function createSessionController(options: SessionControllerOptions): Sess
 
   // A change of what Extensions show, or of the dialogs they wait on, is a new state.
   options.extensionUi?.subscribe(publishState);
+
+  // So is a change of Project Trust: a choice, a `/reload` that reads it again (ADR 0020 §5).
+  const unsubscribeTrust = options.projectTrust?.subscribe(() => {
+    if (!stopping) publishState();
+  });
 
   // Sends the naming request beside the run, not inside it, so it counts against no Run Limit and
   // emits no Run Event. A failure, the timeout, an empty answer or a Quit first adds nothing, and
@@ -3070,6 +3123,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     }
     stopping = true;
     unsubscribeDirectory?.();
+    unsubscribeTrust?.();
     pendingStart?.abort.abort();
     // A normal Quit ends the Session without `stop()`; warming must not outlive the lock.
     cacheWarmer.dispose();
@@ -4316,6 +4370,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     stop(reason) {
       stopping = true;
       unsubscribeDirectory?.();
+      unsubscribeTrust?.();
       // A `trust.decide` that waits for a switch or a reload is refused with `stopping` at once.
       underWayEnded();
       cacheWarmer.dispose();

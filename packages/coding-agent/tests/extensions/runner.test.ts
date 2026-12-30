@@ -2148,6 +2148,84 @@ describe("ExtensionRunner — Extension Commands (ADR 0014 §3)", () => {
     expect(called).toBe(false);
   });
 
+  // ADR 0025 §4.2: `hasUI` says only whether the Client answers dialogs. Outside `coding-agent run`,
+  // input hooks and Extension Commands run whatever it says.
+  it("dispatches input hooks, commands and completions with hasUI false outside Headless mode", async () => {
+    const calls: string[] = [];
+    let seenHasUI: boolean | undefined;
+    const runner = createExtensionRunner({
+      sessionId: "sess-no-dialogs",
+      repoRoot: REPO_ROOT,
+      hasUI: false,
+      headless: false,
+      ui: createStubUI(),
+      cancelRun: async () => false,
+    });
+
+    const tx = runner.beginExtensionLoad("ext-program", "user");
+    tx.api.on("input", (_event, ctx) => {
+      seenHasUI = ctx.hasUI;
+      calls.push("input");
+      return { action: "transform", text: "rewritten" };
+    });
+    tx.api.registerCommand("run-me", {
+      description: "Runs for a Client without dialogs",
+      getArgumentCompletions: () => {
+        calls.push("completions");
+        return [{ value: "x" }];
+      },
+      handler: (_args, ctx) => {
+        calls.push(`command hasUI=${ctx.hasUI}`);
+      },
+    });
+    tx.commit();
+
+    expect(await runner.dispatchInput({ text: "original", kind: "task" })).toEqual({
+      action: "continue",
+      text: "rewritten",
+      transformed: true,
+    });
+    expect(seenHasUI).toBe(false);
+    expect(await runner.getCommandArgumentCompletions("ext-program", "run-me", "")).toEqual([
+      { value: "x" },
+    ]);
+    await runner.dispatchCommand("ext-program", "run-me", "args");
+    expect(calls).toEqual(["input", "completions", "command hasUI=false"]);
+  });
+
+  it("never dispatches input hooks or commands in Headless mode, even with hasUI true", async () => {
+    let called = false;
+    const runner = createExtensionRunner({
+      sessionId: "sess-headless-ui",
+      repoRoot: REPO_ROOT,
+      hasUI: true,
+      headless: true,
+      ui: createStubUI(),
+      cancelRun: async () => false,
+    });
+
+    const tx = runner.beginExtensionLoad("ext-headless", "user");
+    tx.api.on("input", () => {
+      called = true;
+      return { action: "transform", text: "rewritten" };
+    });
+    tx.api.registerCommand("run-me", {
+      description: "Should not run in headless",
+      handler: () => {
+        called = true;
+      },
+    });
+    tx.commit();
+
+    expect(await runner.dispatchInput({ text: "original", kind: "task" })).toEqual({
+      action: "continue",
+      text: "original",
+      transformed: false,
+    });
+    await runner.dispatchCommand("ext-headless", "run-me", "args");
+    expect(called).toBe(false);
+  });
+
   it("does not emit an error Session notice when an uncaught waitForIdle() rejects due to reload abort", async () => {
     const notices: ExtensionNotice[] = [];
     const diagnostics: ExtensionDiagnostic[] = [];

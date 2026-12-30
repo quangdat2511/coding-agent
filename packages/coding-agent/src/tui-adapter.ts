@@ -3,8 +3,12 @@ import type { TuiBoundary } from "./crash-boundary.ts";
 import type { ExtensionToolRenderers } from "./extensions/tools.ts";
 import { KEYBINDINGS_FILE_NAME } from "./keybindings-file.ts";
 import { createSessionViewProjector, type ProjectionDiagnostic } from "./projection.ts";
-import type { ControllerState, ControllerUpdate, SessionController } from "./session-controller.ts";
-import type { ProjectTrust } from "./trust/project-trust.ts";
+import type {
+  ControllerProjectTrust,
+  ControllerState,
+  ControllerUpdate,
+  SessionController,
+} from "./session-controller.ts";
 
 // The TUI adapter (ADR 0009 §7.1 and §7.2): it projects the Session Controller's updates into
 // TuiModel and passes the TUI's Actions through unchanged. It decides nothing.
@@ -37,9 +41,6 @@ export interface AttachOptions {
   readonly cacheWarmingNotices?: () => boolean;
   // Fetches dynamic argument completions for an Extension Command (ADR 0014 §3.3, §5.6).
   readonly requestArgumentCompletions?: RequestArgumentCompletions;
-  // The Project Trust of the process, mirrored into `TuiModel.projectTrust` for the Trust dialog
-  // (ADR 0020 §7.1). Left out, the TUI has no Trust dialog and `/trust` opens nothing.
-  readonly projectTrust?: Pick<ProjectTrust, "repoRoot" | "state" | "subscribe">;
   // Diagnostic sinks feeding `DiagnosticStore` (ADR 0022 §5.3).
   readonly onProjectionDiagnostic?: (diagnostic: ProjectionDiagnostic) => void;
   readonly onShortcutConflict?: (conflict: ShortcutConflict) => void;
@@ -72,6 +73,7 @@ function withState(model: TuiModel, state: ControllerState): TuiModel {
     keybindings: _shownKeybindings,
     keyTableRevision: _shownKeyTableRevision,
     slashCommands: _shownSlashCommands,
+    projectTrust: _shownProjectTrust,
     ...rest
   } = model;
   return {
@@ -89,22 +91,24 @@ function withState(model: TuiModel, state: ControllerState): TuiModel {
     ...(state.keybindings === undefined ? {} : { keybindings: state.keybindings }),
     ...(state.keyTableRevision === undefined ? {} : { keyTableRevision: state.keyTableRevision }),
     slashCommands: state.slashCommands,
+    // The Trust dialog reads the question from the state (ADR 0020 §7.1, ADR 0025 §4.3). Left out,
+    // the TUI has no Trust dialog and `/trust` opens nothing.
+    ...(state.projectTrust === undefined
+      ? {}
+      : { projectTrust: projectTrustModel(state.projectTrust) }),
   };
 }
 
 type TuiProjectTrust = NonNullable<TuiModel["projectTrust"]>;
 
-// The Trust dialog's copy of the Project Trust state: the decision, the Gated Resources found and
-// whether to ask. The paths go through `redact`, as every other text the TUI shows.
-function projectTrustModel(
-  projectTrust: Pick<ProjectTrust, "repoRoot" | "state">,
-  redact: (text: string) => string,
-): TuiProjectTrust {
-  const { decision, source, decidedAt, ask, resources } = projectTrust.state();
+// The Trust dialog's copy of the Project Trust in the state: the decision, the Gated Resources
+// found and whether to ask. The controller redacted the paths already.
+function projectTrustModel(trust: ControllerProjectTrust): TuiProjectTrust {
+  const { repoRoot, decision, source, decidedAt, ask, resources } = trust;
   return {
-    repoRoot: redact(projectTrust.repoRoot),
+    repoRoot,
     state: { decision, source, ...(decidedAt === undefined ? {} : { decidedAt }) },
-    resources: resources.map(({ label, paths }) => ({ label, paths: paths.map(redact) })),
+    resources: resources.map(({ label, paths }) => ({ label, paths })),
     ask,
   };
 }
@@ -175,13 +179,9 @@ export function attachTui(
   render: RenderTui,
   options: AttachOptions = {},
 ): AttachedTui {
-  const redact = options.redact ?? ((text: string) => text);
-  const trust = options.projectTrust;
-  // Kept across Session switches: Project Trust belongs to the process, not to a Session.
-  const withTrust = (next: TuiModel): TuiModel =>
-    trust === undefined ? next : { ...next, projectTrust: projectTrustModel(trust, redact) };
-  // With `ask` set, the TUI mounts with the Trust dialog showing (ADR 0020 §7.2).
-  let model = withTrust(emptyModel(controller.state()));
+  // With `ask` set in the state's Project Trust, the TUI mounts with the Trust dialog showing
+  // (ADR 0020 §7.2).
+  let model = emptyModel(controller.state());
 
   const boundary = options.boundary;
   function draw(): void {
@@ -218,7 +218,7 @@ export function attachTui(
     switch (update.type) {
       case "opened":
         // A new or resumed Session is drawn again from an empty model.
-        model = view.redraw(update.log, withTrust(emptyModel(update.state)));
+        model = view.redraw(update.log, emptyModel(update.state));
         break;
       case "appended":
         model = view.project(update.entry, model);
@@ -264,17 +264,10 @@ export function attachTui(
       : { onRequestArgumentCompletions: options.requestArgumentCompletions }),
   });
   boundary?.register((options) => handle.emergencyTeardown(options));
-  const detachController = controller.subscribe(receive);
-  // Project Trust tells its listeners after each resolve and each choice, also in the middle of a
-  // `/reload`, so the Trust dialog asks as soon as a new Gated Resource needs a decision.
-  const detachTrust = trust?.subscribe(() => {
-    model = withTrust(model);
-    draw();
-  });
-  const detach = () => {
-    detachTrust?.();
-    detachController();
-  };
+  // The controller publishes a new state after each resolve and each choice of Project Trust, also
+  // in the middle of a `/reload`, so the Trust dialog asks as soon as a new Gated Resource needs a
+  // decision.
+  const detach = controller.subscribe(receive);
   if (!boundary) return { handle, detach };
   return {
     detach,

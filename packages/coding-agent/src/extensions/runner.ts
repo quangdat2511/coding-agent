@@ -126,7 +126,13 @@ export interface CreateExtensionRunnerOptions {
   readonly telemetry?: TelemetryContext;
   readonly sessionId: string;
   readonly repoRoot: RepoPath;
+  // Backs `ctx.hasUI`: whether the Client can answer Extension Dialogs (ADR 0025 §4.2). It switches
+  // off nothing else.
   readonly hasUI: boolean;
+  // True only under `coding-agent run`, where `input` hooks, Extension Commands, their argument
+  // completions and Extension Shortcuts never run (ADR 0011 §4.1, ADR 0014 §3.6). Defaults to
+  // `!hasUI`, so a runner that says nothing keeps the behavior from before ADR 0025.
+  readonly headless?: boolean;
   readonly ui: ExtensionUIContext;
   /** Optional per-extension UI provider (ADR 0011 §5.2, §5.5); falls back to `ui`. */
   getUI?(extensionId: string): ExtensionUIContext;
@@ -193,7 +199,7 @@ export interface ExtensionRunner {
   transitionShutdown(reason: "new" | "resume"): Promise<void>;
   /**
    * Dispatches `input` hooks sequentially in load then registration order.
-   * Seam ordering (ADR 0011 §4.1, §7): runs only in Interactive mode (`hasUI: true`), BEFORE
+   * Seam ordering (ADR 0011 §4.1, §7): runs in every mode but Headless (`headless: false`), BEFORE
    * future `#8` slash-command parsing so extensions can transform or handle raw input first.
    */
   dispatchInput(event: InputEvent): Promise<InputDispatchOutcome>;
@@ -660,6 +666,7 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
   const runnerAbortController = new AbortController();
 
   const redact = options.redact ?? ((text: string) => text);
+  const headless = options.headless ?? !options.hasUI;
   const sessionStartTimeoutMs = options.sessionStartTimeoutMs ?? DEFAULT_SESSION_START_TIMEOUT_MS;
   const sessionShutdownTimeoutMs =
     options.sessionShutdownTimeoutMs ?? DEFAULT_SESSION_SHUTDOWN_TIMEOUT_MS;
@@ -1456,7 +1463,7 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
     },
     async dispatchInput(event: InputEvent): Promise<InputDispatchOutcome> {
       // Headless runs never execute `input` hooks (ADR 0011 §4.1).
-      if (invalidated || shutdownPromise !== undefined || !options.hasUI) {
+      if (invalidated || shutdownPromise !== undefined || headless) {
         return { action: "continue", text: event.text, transformed: false };
       }
       const canSetWorkingMessage = captureWorkingMessageGuard();
@@ -1827,8 +1834,8 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
       return result;
     },
     async dispatchShortcut(command: string): Promise<void> {
-      // Shortcuts are unused in Headless mode (`hasUI: false`, ADR 0011 §5.5).
-      if (invalidated || shutdownPromise !== undefined || !options.hasUI) return;
+      // Shortcuts are unused in Headless mode (ADR 0011 §5.5).
+      if (invalidated || shutdownPromise !== undefined || headless) return;
       const parsed = parseShortcutCommand(command);
       if (parsed === undefined) return;
       const ext = extensionsById.get(parsed.extensionId);
@@ -1884,7 +1891,7 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
       argumentPrefix: string,
       signal?: AbortSignal,
     ): Promise<readonly ExtensionCommandCompletionItem[] | null> {
-      if (invalidated || shutdownPromise !== undefined || !options.hasUI || signal?.aborted) {
+      if (invalidated || shutdownPromise !== undefined || headless || signal?.aborted) {
         return null;
       }
       const command = extensionsById.get(extensionId)?.commands.get(name);
@@ -1952,8 +1959,8 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
       invokedName?: string,
       signal?: AbortSignal,
     ): Promise<ExtensionCommandOutcome> {
-      // Extension Commands are never dispatched in Headless mode (`hasUI: false`, ADR 0014 §3.6).
-      if (invalidated || shutdownPromise !== undefined || !options.hasUI) {
+      // Extension Commands are never dispatched in Headless mode (ADR 0014 §3.6, ADR 0025 §4.2).
+      if (invalidated || shutdownPromise !== undefined || headless) {
         return Promise.resolve(COMMAND_ENDED);
       }
       const command = extensionsById.get(extensionId)?.commands.get(name);
