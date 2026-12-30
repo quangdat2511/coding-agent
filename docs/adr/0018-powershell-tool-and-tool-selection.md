@@ -296,6 +296,15 @@ default, and the Verification Runner always uses Bash).
   - `.github/workflows/ci.yml` needs no changes; platform-touching PRs require at least one manual
     `workflow_dispatch` CI run covering `macos-26` before merge.
 
+### 12. Amendments
+
+On 2026-12-30, [Wayfinder: Stage 6 Group 1, RPC mode, SDK and ACP](https://datn-fit-hcmus.atlassian.net/browse/CDA-543) ([ADR 0025](./0025-rpc-mode.md), [ADR 0026](./0026-one-shot-mode.md), [ADR 0028](./0028-acp-agent.md)) amended this record:
+
+- **`--tools` outside the TUI** (§6): RPC mode, one-shot mode and the ACP agent take it with the
+  rules of the interactive CLI, and they read `defaultTools`. Under the ACP agent it counts for
+  every thread. `coding-agent run` keeps its own rules. `--allow` of one-shot mode says which tools
+  may run without a person, not which tools exist. See ADR 0025 §7.1, ADR 0026 §3 and ADR 0028 §1.
+
 ## Considered options
 
 - **Cross-platform `pwsh` on Linux/macOS**: rejected to match Pi `v1.10.0` and keep Linux/macOS and

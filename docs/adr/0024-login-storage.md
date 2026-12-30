@@ -61,6 +61,17 @@ The #14 slice retains the `CDA-409` projection responsibilities delivered by dow
 - Startup and reload notices for Credentials File errors and invalid entries.
 - `/reload` re-check of the Credentials File through the revision cache.
 
+### 7. Amendments
+
+On 2026-12-30, [Wayfinder: Stage 6 Group 1, RPC mode, SDK and ACP](https://datn-fit-hcmus.atlassian.net/browse/CDA-543) ([ADR 0025](./0025-rpc-mode.md), [ADR 0028](./0028-acp-agent.md)) amended this record:
+
+- **When a Session reads the file again** (§2, §6): every Session, the TUI included, checks the
+  revision before each Agent Run and before it lists models, not only on `/reload`. See ADR 0025 §9.
+- **`coding-agent auth login [provider]` and `coding-agent auth logout [provider]`** (§5): the steps
+  and the Model Providers of `/login` and `/logout` as plain terminal prompts. They need a terminal,
+  have no flag for a key and select no model. `coding-agent acp --login` runs the same sign-in. See
+  ADR 0025 §9 and ADR 0028 §10.
+
 ## Consequences
 
 - Existing `CDA-374`/`CDA-377`/`CDA-381` OAuth flows and locking continue to work unchanged.

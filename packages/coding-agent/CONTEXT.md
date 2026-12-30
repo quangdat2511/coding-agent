@@ -96,8 +96,9 @@ _Avoid_: Model alias, router model, auto model
 ### Settings
 
 **Settings File**:
-A JSON file of Coding Agent settings, at either the global or repository tier. Interactive Sessions
-may write to it and re-read it on reload; headless runs treat it as global-only and read-only.
+A JSON file of Coding Agent settings, at either the global or repository tier. The Full-screen TUI
+may write to it and every Session re-reads it on reload; headless runs treat it as global-only and
+read-only.
 _Avoid_: Config file, preferences, project settings
 
 **Global Settings File**:
@@ -201,16 +202,19 @@ _Avoid_: Queued message, next prompt
 
 **Session Controller**:
 The part of Coding Agent that owns the current Session, its Prompt Queue and its active Agent Run,
-and carries out Actions for any client, checking every condition itself.
+and carries out Actions for any Client, checking every condition itself.
 _Avoid_: Core, session manager, host
 
 **Action**:
-A named request a client makes to the Session Controller, with JSON arguments, answered by a reply
+A named request a Client makes to the Session Controller, with JSON arguments, answered by a reply
 that either carries the result or refuses with a reason.
 _Avoid_: Command (an Agent Run's commands), event
 
 **Client**:
-What drives the Session Controller for a person; in stage 1, only the Full-screen TUI.
+What drives one Session Controller, for a person or for a program: the Full-screen TUI, One-shot
+mode, or a program that speaks to RPC mode, such as the SDK and the ACP agent. Each Session
+Controller has exactly one. The program that a person writes code in is always "the editor",
+although the Agent Client Protocol calls it a client.
 _Avoid_: Frontend, host
 
 **Client Action**:
@@ -219,12 +223,32 @@ opening the Session picker or confirming Follow-up discard) so the Client perfor
 effect without duplicating command dispatch.
 _Avoid_: UI event, side effect, callback
 
+### Driving Coding Agent from a program
+
+**RPC mode**:
+`coding-agent rpc`: one process that holds one Session and lets a program drive it with JSON-RPC
+over standard input and output.
+_Avoid_: Server mode, headless mode (`coding-agent run`), daemon
+
+**One-shot mode**:
+`coding-agent -p`: runs one prompt from the shell in a saved Session, prints the answer, and exits.
+_Avoid_: Print mode, headless mode (`coding-agent run`), batch mode
+
+**SDK**:
+The TypeScript library that a program imports to start Coding Agent and drive one Session. It is a
+Client that speaks to RPC mode in a child process.
+_Avoid_: Client library, Extension SDK (what an Extension is written against is the Extension API)
+
+**ACP agent**:
+`coding-agent acp`: speaks the Agent Client Protocol to an editor and drives one Session for each
+thread through the SDK.
+_Avoid_: Editor plugin, editor extension, ACP server
+
 ### Slash Commands
 
 **Slash Command**:
-A `/<name>` invocation entered in the Prompt during an interactive Session, resolved in strict
-precedence across Built-in Slash Commands, Extension Commands, Skills (`/skill:<name>`), and
-Prompt Templates.
+A `/<name>` invocation at the start of a prompt in any Session, resolved in strict precedence across
+Built-in Slash Commands, Extension Commands, Skills (`/skill:<name>`), and Prompt Templates.
 _Avoid_: Command, macro, bang command
 
 **Built-in Slash Command**:
@@ -389,7 +413,8 @@ _Avoid_: `mcp.json`, MCP settings, server manifest
 
 **MCP Server**:
 An external server speaking the Model Context Protocol that `builtin:mcp` connects to over `stdio`
-or `Streamable HTTP` to provide tools and MCP Resources to a Session.
+or `Streamable HTTP` to provide tools and MCP Resources to a Session. It is declared in an MCP
+Configuration File, or given by the Client when the Session opens.
 _Avoid_: MCP plugin, MCP provider, external extension
 
 **MCP Auth Store**:
@@ -452,13 +477,13 @@ _Avoid_: Phone-home, analytics, usage tracking
 **Provider Attribution**:
 Optional client-identifying HTTP headers attached to Model Provider requests (such as OpenRouter
 `HTTP-Referer`, `X-OpenRouter-Title`, and `X-OpenRouter-Categories`) when `enableInstallTelemetry`
-is enabled in interactive mode, distinct from functional provider session headers such as
+is enabled, never in headless runs, distinct from functional provider session headers such as
 `x-opencode-session`.
 _Avoid_: Provider telemetry, tracking headers, session headers
 
 **Local Telemetry Trace**:
 An optional, locally stored, redacted JSONL file of settled Telemetry Spans written only when opted
-in interactively, distinct from a Debug Log, Crash Log, and Session file.
+in, never in headless runs, distinct from a Debug Log, Crash Log, and Session file.
 _Avoid_: Trace dump, OTLP export, debug log, session log
 
 ### Evaluation

@@ -516,6 +516,28 @@ On 2026-12-27, [Wayfinder: Stage 6 Group 3, Crash logs, diagnostics and Telemetr
   before writing `0o600` files; and any future Install Telemetry endpoint payload is restricted to
   non-sensitive runtime metadata (`version`, `platform`, `arch`, `runtime`).
 
+On 2026-12-30, [Wayfinder: Stage 6 Group 1, RPC mode, SDK and ACP](https://datn-fit-hcmus.atlassian.net/browse/CDA-543) ([ADR 0025](./0025-rpc-mode.md), [ADR 0026](./0026-one-shot-mode.md)) amended this record:
+
+- **Who answers under `"ask"`** (§4): the Client of the Session answers, by asking a person or by a
+  rule of its own. RPC mode, the SDK, the ACP agent and one-shot mode use `"ask"` only.
+  `"auto-approve"` stays with `coding-agent run`. When nobody can answer, the answer is a deny, and
+  the message for the model says why. `approval.decidedBy` is `"policy"` when a rule answered. There
+  is still no "always allow". See ADR 0025 §4.1 and ADR 0026 §3.
+- **`metadata.exitCode`** (§6): `ToolResult.metadata` gains the optional `exitCode: number`, the
+  exit code of a `bash` or `powershell` command. It is not in `details`, which only a successful
+  Tool Result has. See ADR 0025 §6.
+- **Starting Coding Agent itself** (§8): one launch path passes the original environment on,
+  provider credentials included. It is used only by the ACP agent and the SDK, to start a Coding
+  Agent child for a Session. Rule 1 holds for every other child. The new process removes the
+  credentials and protects itself as at any start, and `coding-agent acp` protects its own process
+  too. See ADR 0025 §1.
+- **The residual under `"ask"`** (§8): it covers a program that starts Coding Agent with a
+  credential in its environment. Where a rule answers instead of a person, nobody reads each `bash`
+  command, and whoever set the rule accepts that an allowed command can read the credential. See
+  ADR 0025 §4.1 and ADR 0026 §3.
+- **More redacted values** (§8): the add-only redactor learns header values, and `env` values with a
+  secret-looking name, of the MCP Servers that a Client gives. See ADR 0025 §8.
+
 ### 8. Credential Isolation for Tool and Verification Processes
 
 Coding Agent authenticates to Model Providers with credentials that can come from built-in environment variables, environment variables declared in the Models File, or other configured credential sources. `bash` (§3), `grep`, `find`, managed-binary extraction and version probes ([ADR 0010](./0010-managed-binary-acquisition-for-grep-and-find.md)), and the Verification Runner ([ADR 0003](./0003-mvp-context-planning-verification-and-session-memory.md) §3) start child processes on the model's behalf. Under the `"auto-approve"` policy (§4) with network access these children run unattended, so one that obtains a credential can send it anywhere; even under `"ask"`, a credential copied into a Tool Result enters the transcript, the Run Event log, and any exported trajectory. The credential reaches Coding Agent only because a launching process placed it in the environment Coding Agent inherits, so how the launcher holds it is part of the problem and cannot be fully solved inside Coding Agent. What this section can require therefore depends on the Approval Policy, and the guarantee is stated per policy below rather than as one absolute.

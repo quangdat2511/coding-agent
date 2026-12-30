@@ -655,6 +655,21 @@ Sections appear in this order:
   `/debug` and `/bug-report` Built-in Slash Commands in ADR 0014; non-blocking internal
   `builtin:mcp` diagnostic snapshot seam and `<CODING_AGENT_HOME>/logs/` alignment in ADR 0021.
 
+### 11. Amendments
+
+On 2026-12-30, [Wayfinder: Stage 6 Group 1, RPC mode, SDK and ACP](https://datn-fit-hcmus.atlassian.net/browse/CDA-543) ([ADR 0025](./0025-rpc-mode.md), [ADR 0026](./0026-one-shot-mode.md), [ADR 0028](./0028-acp-agent.md)) amended this record:
+
+- **Exit codes** (§1.1): RPC mode, one-shot mode and the ACP agent use the same closed set. See
+  ADR 0025 §7.2 and ADR 0026 §6.
+- **A reader that closed** (§1.2): the new commands count as non-TUI commands. On Linux, a closed
+  reader of the private descriptor of ADR 0025 §7.3 shows as `ESPIPE` (from source) or `ECONNRESET`
+  (compiled) instead of `EPIPE`. All three exit 0, after the run is cancelled.
+- **Signals and the 8 s limit** (§1.3): both also hold for RPC mode and one-shot mode, and for the
+  end of standard input in RPC mode. The ACP agent has 10 s, because its children need up to 8. See
+  ADR 0025 §7.2, ADR 0026 §6 and ADR 0028 §1.
+- **`entryMode`** (§4.2): gains `"rpc"`, `"acp"` and `"one-shot"`. `"headless"` keeps meaning
+  `coding-agent run`. See ADR 0025 §7.4.
+
 ## Considered Options
 
 - **Unredacted `/debug` dumping rendered TUI rows and messages (Pi's approach)**: leaks prompts,

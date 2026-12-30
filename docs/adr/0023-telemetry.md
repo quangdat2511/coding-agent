@@ -624,6 +624,17 @@ export interface TelemetrySpan extends TelemetryContext {
   `headlessRelevant: false`, `applies: "next_run"`, `CODING_AGENT_TELEMETRY` /
   `CODING_AGENT_TELEMETRY_TRACE`, omitted from `ExtensionSettingsSnapshot`).
 
+### 10. Amendments
+
+On 2026-12-30, [Wayfinder: Stage 6 Group 1, RPC mode, SDK and ACP](https://datn-fit-hcmus.atlassian.net/browse/CDA-543) ([ADR 0025](./0025-rpc-mode.md), [ADR 0027](./0027-sdk.md)) amended this record:
+
+- **Telemetry outside the TUI** (§5.2, §6.1, §6.2, §6.3): what this record calls interactive holds
+  for RPC mode, the SDK, the ACP agent and one-shot mode too. Only `coding-agent run` stays isolated
+  (§6.4). See ADR 0025 §7.5.
+- **No seam in the SDK** (§5.1, §6.4): the SDK has no `telemetry` option, because it talks to a
+  child process and callbacks cannot reach it. A program sets `CODING_AGENT_TELEMETRY_FILE` in the
+  environment of the child instead. The internal options stay for tests. See ADR 0027 §6.
+
 ## Considered Options
 
 - **Creating a 6th workspace package (`@coding-agent/telemetry`)**: would force a second `tsc`

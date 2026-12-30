@@ -102,11 +102,11 @@ A model request to invoke one controlled agent capability.
 _Avoid_: Function call, command
 
 **Approval**:
-The recorded decision that allows or rejects a proposed mutating action before it executes, made by a human under the `ask` Approval Policy or by the policy itself under `auto-approve`.
+The recorded decision that allows or rejects a proposed mutating action before it executes, made by the Client under the `ask` Approval Policy (by asking a person or by a rule of its own) or by the policy itself under `auto-approve`.
 _Avoid_: Confirmation, permission flag
 
 **Approval Policy**:
-The rule set determining whether a proposed mutating action requires human review or executes automatically.
+The rule set determining whether a proposed mutating action waits for the Client's answer or executes automatically.
 _Avoid_: Permission mode, security level, bypass flag
 
 **Schema Validation**:

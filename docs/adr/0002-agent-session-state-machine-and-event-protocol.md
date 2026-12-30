@@ -812,6 +812,22 @@ On 2026-12-18, [CDA-452](https://datn-fit-hcmus.atlassian.net/browse/CDA-452)
 - **Order before a Model Turn** (§3, §6, the CDA-290 amendment): step 4 calls `takeAll` when the
   source has it, and `steer_taken` in each order repeats once per Steer taken.
 
+On 2026-12-30, [Wayfinder: Stage 6 Group 1, RPC mode, SDK and ACP](https://datn-fit-hcmus.atlassian.net/browse/CDA-543) ([ADR 0025](./0025-rpc-mode.md), [ADR 0029](./0029-live-reasoning.md)) amended this record:
+
+- **Live reasoning** (§3, §6, Amendment CDA-363): readable reasoning is displayable.
+  `assistant_content_delta` gains `kind: "reasoning"`, in every Session but not in
+  `coding-agent run`. When an Assistant Message is cancelled or fails, its reasoning stays separate
+  from its text. Encrypted, redacted and empty Reasoning Blocks still emit nothing. See ADR 0029 §3.
+- **A denial is not a failure** (§3, §4): the Tool Result of a denied Approval neither raises nor
+  resets the counter of consecutive recoverable failures, whoever denied. `maxModelTurns` and
+  `maxToolCalls` still bound a model that keeps asking. See ADR 0025 §4.1.
+- **Size of the output so far** (§6): beside the latest tail, the `tool_execution_progress` of a
+  command says how much output it has written so far. See ADR 0025 §6.
+- **Schema version** (§7): Run Events now cross a process boundary, over RPC and in `-p --json`. The
+  version of the RPC protocol is their schema version there, and within a version we only add. There
+  is still no version for each event. The Session file and `events.jsonl` keep their own. See
+  ADR 0025 §§5.5, 5.7.
+
 ## Consequences
 
 - TUI, headless evaluation, and tests consume the same ordered protocol without knowing provider
