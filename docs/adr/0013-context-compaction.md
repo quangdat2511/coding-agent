@@ -112,6 +112,7 @@ Each part of the decision is recorded once:
 | Headless runs, `events.jsonl`, `run.json`, headless cost and the Harbor adapter | ADR 0005 §1, 2026-12-08 amendment |
 | The Extension seam and the `RunEvent` union of the public contract | ADR 0011 §9, 2026-12-08 amendment |
 | The threshold, Context Tokens, the Context Window, the settings, the Cut Point, the summary request and `details` | this record |
+| Tool Result Pruning: the candidates, the order, the Pruning Goal, the replacement texts and `applyPruning` | this record, §18 (CDA-560) |
 
 ### 2. The Compaction Threshold
 
@@ -675,6 +676,7 @@ Changed from Pi:
   Kept Messages.
 - A Manual Compaction during an Agent Run is refused. Pi cancels the run and compacts.
 - No Extension hook, and no `ctx.compact`.
+- Tool Result Pruning before the summary request (§18). Pi has no such step.
 
 Names: `shouldCompact`, `compact` and the `compaction` record share their names with Pi's functions
 and entry, as `docs/research/pi-compaction.md` reports them. Their shapes differ, and the names are
@@ -768,6 +770,446 @@ On 2026-12-29, [CDA-558](https://datn-fit-hcmus.atlassian.net/browse/CDA-558) am
   Reserve. `run.json` and the Effective Settings that an Extension reads also carry
   `thresholdPercent`. ADR 0005 and ADR 0016 got the same change.
 
+On 2026-12-29, [CDA-560](https://datn-fit-hcmus.atlassian.net/browse/CDA-560) amended this record.
+§18 gives the whole decision. The other sections change as follows, and their text stays as it is:
+
+- **Two forms of compaction** (§1): an Automatic Compaction with reason `threshold` first tries
+  Tool Result Pruning (§18). It sends a summary request only when pruning cannot reach the Pruning
+  Goal. Overflow Recovery and Manual Compaction never prune.
+- **Context Tokens** (§3): a prune counts as a compaction for the measure. The usage of an
+  Assistant Message produced before the latest prune is never used (§18.8).
+- **Settings** (§5): the `compaction` key gains `toolResultPruning`, and a new environment variable
+  overrides it (§18.10). §5 keeps its text, because CDA-558 amends it at the same time.
+- **The thrash guard** (§6): a prune neither adds to the count of the guard nor resets it. A
+  `threshold` compaction right after a prune always sends the summary request (§18.9).
+- **The Cut Point** (§8): the Cut Point of §8 also bounds the Protected Messages of a prune
+  (§18.3).
+- **The Session file and headless runs** (§11, §12): a prune is stored as a Run Event, as an
+  Automatic Compaction is. The TUI and headless runs show and count it (§18.7, §18.11).
+
+### 18. Tool Result Pruning
+
+The advisor meeting of 2026-12-28 asked Coding Agent to clean the middle of the Transcript by its
+own rules before it asks the model for a summary. Failed Tool Results go first. Long successful
+Tool Results are shortened next. This section decides that step.
+
+#### 18.1 Terms
+
+- **Tool Result Pruning** (or a prune): replacing the content of chosen Tool Results that the model
+  already answered with shorter text, inside one compaction. The Tool Call and its `tool_result`
+  block stay, so every Tool Call keeps a Tool Result.
+- **Pruned Tool Result**: a Tool Result whose content a prune replaced.
+- **Protected Messages**: the messages that a prune never changes (§18.3).
+- **Pruning Goal**: the Context Tokens that a prune must reach to replace the summary request
+  (§18.4).
+- So a Compaction now has two forms. A summary compaction replaces the messages before the Cut
+  Point with one Compaction Summary, as §8 to §10 say. A prune replaces the content of Tool
+  Results and keeps every message. The glossary of `packages/agent-core/CONTEXT.md` lists "pruning"
+  under _Avoid_ for Compaction, because it meant a summary compaction there. The glossary update is
+  left to `/domain-modeling`, and these four terms are not in a glossary yet.
+
+#### 18.2 When pruning runs
+
+- Pruning runs only inside the `compact` call of the `TranscriptCompactor` port with reason
+  `threshold`. So it runs only when `shouldCompact` returns true, and never on an ordinary Model
+  Turn. `shouldCompact` does not change.
+- The port first plans a prune (§18.4). If the planned prune reaches the Pruning Goal, the port
+  returns the outcome `pruned` and sends no summary request. Otherwise the port drops the plan and
+  runs the summary compaction of §8 to §10 on the unchanged Transcript, as today.
+- One `compact` call returns one outcome. The Transcript never gets a prune and a summary from the
+  same compaction. The summary replaces the messages before the Cut Point, and every candidate of a
+  prune lies before the Cut Point (§18.3). So a prune before a summary frees nothing for later
+  requests, and it costs a second cache break. The summary request already cuts each Tool Result to
+  2,000 characters (§9).
+- A prune calls no model. It costs no tokens, and it takes milliseconds.
+
+#### 18.3 What a prune never changes
+
+A prune changes the `content` of `tool_result` blocks. Its only other change is to empty the
+Claude Reasoning Blocks that §18.5 describes, which can reach every Assistant Message after the
+earliest Pruned Tool Result, the Protected Messages included. Apart from that, these are never
+changed:
+
+- The system prompt, the Tool Declarations and the Skill Catalog. They are not in the Transcript.
+- Every message that is not a Tool Result: Person Messages (the prompts of Coding Tasks and the
+  Steers, as [CDA-559](https://datn-fit-hcmus.atlassian.net/browse/CDA-559) defines them), Assistant
+  Messages, Outcome Notes, Verification feedback, Extension Messages and the Compaction Summary.
+- Every Tool Call, its name and its arguments. Anthropic's `clear_tool_inputs` option, which also
+  clears the arguments, was not taken.
+- The `isError` flag and the `toolCallId` of a `tool_result` block.
+- The Tool Results of `read_skill`. They hold the Skill instructions that the model follows. Coding
+  Agent finds them from the Tool Call with the same `toolCallId` in the Assistant Message before
+  them, never from the result's text.
+- The Tool Result of a denied Approval. Agent Core writes it with `isError: true` and the content
+  `approval denied by user: {reason}` (`denialResult` in `agent-run.ts`). The reason is text that
+  the person typed, like a Person Message, and a long one would fall in the Failed class of §18.4.
+  A `tool_result` block has no field that marks a denial. So the port keeps every `isError: true`
+  Tool Result whose content starts with `approval denied by user`, and a test holds that text equal
+  to the text of `denialResult`. A tool error that starts with the same text is kept too, which only
+  leaves it unpruned.
+- The Protected Messages: every message from the Protected Start on. The Protected Start is the
+  smaller of two indexes:
+  1. the Cut Point that §8 would choose for this Transcript. So the Kept Messages of a summary
+     compaction are never pruned.
+  2. the index of the second-newest Assistant Message, or of the newest one when the Transcript
+     holds only one. So the Tool Results of the two newest Model Turns are never pruned, however
+     large they are.
+
+The Tool Results after `keepFrom` answer the newest Assistant Message, so rule 2 also covers them.
+OpenCode protects the newest two user turns in the same way.
+
+#### 18.4 Which Tool Results a prune changes, and in what order
+
+A Tool Result before the Protected Start is a candidate in one of two classes:
+
+| Class | Condition | Replacement (§18.5) |
+| --- | --- | --- |
+| Failed | `isError: true` and content longer than 1,000 characters | a placeholder that keeps the first and the last line |
+| Long | `isError: false` and content longer than 4,000 characters | the first 1,500 and the last 500 characters, with a marker |
+
+- A Tool Result in neither class is never pruned. A short error, such as a Closing Tool Result or
+  `File not found`, frees too little to pay for a cache break.
+- Order: every failed candidate first, oldest first. Then every long candidate, oldest first.
+  Oldest means a lower message index, then an earlier block in the message.
+- The Pruning Goal is 80% of the Compaction Threshold, rounded down. With a threshold of 150,000,
+  the goal is 120,000.
+- The planner walks the candidates in that order. After each one it subtracts the tokens freed
+  from Context Tokens. A Tool Result frees the estimate of §3 of its message before the change,
+  minus the estimate after the change. The walk stops at the first candidate that brings Context
+  Tokens to the Pruning Goal or below. The prune holds every candidate up to that one.
+- If the walk ends above the Pruning Goal, the port drops the plan and runs the summary
+  compaction. A prune that frees less than 20% of the threshold buys only a few Model Turns. The
+  next compaction then breaks the cache again and sends the summary request anyway. Anthropic's
+  `clear_at_least` option exists for the same reason.
+- A Pruned Tool Result is never pruned again, because its replacement is below the limit of its
+  class. A failed placeholder holds at most about 520 characters, and a long replacement holds
+  about 2,100. So Coding Agent needs no record of the Pruned Tool Results, and it never parses
+  their text.
+- The constants 1,000, 4,000, 1,500, 500 and 80% are not settings. They live in
+  `packages/coding-agent/src/compaction/` beside the other constants of §9.
+
+#### 18.5 What replaces a Pruned Tool Result
+
+A failed Tool Result becomes this text. The first line and the last line are the first and the last
+non-empty lines of the content, each cut to its first 200 characters. When the content has only one
+non-empty line, that line shows once.
+
+```text
+[This tool error was pruned to save context. It held {N} characters. Its first and last lines follow.]
+{first line}
+{last line}
+```
+
+The error message is usually the first line. `bash` and `powershell` end their output with a status
+line, such as `[exit code: 1; partial changes may remain]`, so the last line keeps the verdict.
+
+A long Tool Result keeps its first 1,500 and its last 500 characters, as §9 cuts a Tool Result for
+the summary request. This marker goes between them, where `{N}` is the number of characters left
+out:
+
+```text
+{first 1,500 characters}
+[... {N} characters of this tool output were pruned to save context. ...]
+{last 500 characters}
+```
+
+- The texts tell the model what happened, so the system prompt gains no paragraph. The system
+  prompt stays the same for the prompt cache and for recorded runs.
+- The texts do not ask the model to run the tool again. The Long class also holds the Tool Results
+  of `bash`, `powershell` and MCP tools, and running such a tool again can change something, for
+  example a migration or a deploy.
+- Characters are counted as §9 counts them.
+- The port cuts each replacement from the content after the Session's redaction (`Redact`), not
+  from the original. The redactor replaces only whole credential values, so a cut inside a
+  credential would leave a fragment that it cannot find, and the Session file and `events.jsonl`
+  would store it. The model then reads `[redacted]` in place of a credential in the replacement.
+- These two texts are model-facing wording. They are recorded here, and ADR 0009 §2 keeps its
+  text, because CDA-559 amends it at the same time (ADR 0009 §12, the 2026-12-29 amendment).
+
+Reasoning Blocks after a prune:
+
+- A prune also empties the Claude Reasoning Blocks of every Assistant Message after the earliest
+  Pruned Tool Result. It uses `withoutBoundReasoning`, the function of §8 (the CDA-531 amendment).
+  A block on the `messages` API variant, and a block of an OpenRouter model whose id starts with
+  `anthropic/` or `~anthropic/`, becomes `{ type: "reasoning", text: "", redacted: true }` with its
+  `api`. The other blocks stay.
+- Reason: a Reasoning Block describes exactly the messages before it. Anthropic models with
+  preserved thinking check this prefix through the block's signature. A request that sends a block
+  whose prefix changed fails with HTTP 400 on Claude Opus 5.6, Sonnet 5.6 and Fable 5.2, and can
+  fail on the 5.5 models
+  ([prefix checks](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks)).
+  Leaving out the newest blocks and keeping the older ones is allowed.
+- The block is emptied in place, not removed. A reply that held only reasoning then still has one
+  block, so it stays a valid message. A removed block would leave `content: []`. The Anthropic
+  adapter refuses such a message, and the Gemini and Chat Completions adapters would send an empty
+  message. The three adapters handle a message that holds only an emptied block, as they do
+  after a summary compaction.
+- The Reasoning Blocks of other models are kept, as §8 keeps them after a summary compaction. The
+  prefix check is a rule of Claude models. OpenCode Go, OpenRouter and the Custom Provider send the
+  reasoning of other models back (`roundTripReasoning: true`).
+- The Reasoning Blocks before the earliest Pruned Tool Result keep a prefix that did not change, so
+  they stay.
+- Agent Core empties them as part of the prune (§18.6), so the Transcript, the Session file fold
+  and every Model Provider see the same messages.
+
+#### 18.6 The contract in Agent Core
+
+`CompactionOutcome` gains one outcome. ADR 0004 §10 records the types in its 2026-12-29 amendment:
+
+```typescript
+export type CompactionOutcome =
+  | { outcome: "compacted"; /* unchanged */ }
+  | {
+      outcome: "pruned";
+      prunedToolResults: readonly PrunedToolResult[];
+      details?: Readonly<Record<string, JsonValue>>;
+    }
+  | { outcome: "failed"; /* unchanged */ }
+  | { outcome: "cancelled"; /* unchanged */ };
+
+export interface PrunedToolResult {
+  index: number; // the message in request.transcript that holds the tool_result block
+  providerToolCallId: string; // the block's toolCallId, which the provider assigned
+  content: string; // the new content
+}
+```
+
+- `pruned` has no `usage`, because a prune calls no model.
+- A Tool Result is named by its message index and its `providerToolCallId`, the `toolCallId` of
+  its block. The index alone cannot name one block of a message that answers several Tool Calls.
+  The id alone is not unique in a Transcript, because I3 makes only unanswered ids unique.
+- The field is not called `toolCallId`. In a Run Event, that name holds Agent Core's own Tool Call
+  id, so `redactStoredValue` does not redact it. The id in a `tool_result` block comes from the
+  provider and is redacted. With a credential `x`, a block could be stored as `call_[redacted]7`
+  while an entry named `toolCallId` kept `call_x7`. Then rule 3 would fail and the resume would be
+  refused as damaged. `providerToolCallId` is redacted like the block, so the two ids stay equal.
+- Agent Core exports a new pure function, `applyPruning(transcript, keepFrom, outcome)`, beside
+  `applyCompaction`. It returns the same `AppliedCompaction` type. It accepts a `pruned` outcome
+  only with all these rules:
+  1. `prunedToolResults` holds at least one entry.
+  2. Each `index` is a whole number with `0 <= index < keepFrom`.
+  3. The message at `index` is a user message with exactly one `tool_result` block whose
+     `toolCallId` is the entry's `providerToolCallId`.
+  4. No two entries name the same block.
+  5. Each `content` is a non-empty string. The port makes it shorter than the old content, but
+     Agent Core does not compare the lengths, because the folds of §18.7 read redacted text.
+  6. The new Transcript passes check I3.
+- `applyPruning` replaces the `content` of each named block and keeps every other field. Then it
+  applies `withoutBoundReasoning` to every Assistant Message after the smallest `index` (§18.5).
+  So a prune never changes the number of messages or the number of blocks in a message.
+  `details` follows the rule of Tool Result `details`.
+- A second function was chosen over one `applyCompaction` with a union argument. The two outcomes
+  share no rule, and each caller knows which outcome it holds. The three callers of
+  `applyCompaction` call `applyPruning` the same way: Agent Core inside an Agent Run, the fold of
+  `transcriptFromRunEvents`, and the fold of the Session file.
+- `compaction_completed` gains the variant
+  `{ compactionId; outcome: "pruned"; prunedToolResults; details? }`. The union stays at 22 Run
+  Event types, and the phase `compacting` covers a prune. ADR 0002 §8 records the event and the
+  invariants in its 2026-12-29 amendment.
+- Agent Core handles a refused `pruned` outcome like a refused `compacted` one: the compaction
+  fails. With reason `threshold`, Agent Core does not call `shouldCompact` again in that Agent Run.
+- Agent Core accepts `pruned` for every reason, because it holds no compaction policy. Coding
+  Agent's port returns it only for `threshold`.
+
+#### 18.7 Session file and resume
+
+- An Automatic Compaction that prunes is stored as its two Run Events, as any Automatic
+  Compaction is. `compaction_completed` holds `prunedToolResults` and `details`.
+- A Manual Compaction never prunes (§18.9), so no `compaction` record holds `pruned` today. The
+  reader still accepts `pruned` in a `compaction` record, so a later manual prune needs no new
+  version.
+- Versions: a `compaction_completed` line or a `compaction` record with outcome `pruned` carries
+  `schemaVersion: 4`, from a new constant of its own, such as `PRUNED_LINE_VERSION`.
+  `compaction_started` keeps version 2, because it does not know the outcome yet. The reader's
+  `SCHEMA_VERSION` becomes 4, and it accepts versions 1 to 4 in one file. Every writer that uses
+  `SCHEMA_VERSION` today keeps version 3, for example the Extension Message line of
+  `session-controller.ts`. Otherwise a Session with no prune would also carry version 4 lines.
+- An older build reads at most version 3. It meets a version 4 line, lists the Session as newer and
+  refuses its resume (ADR 0009 §4.2). An older reader that skipped the line would send the original
+  Tool Results again, and its check of `outcome` would read the line as malformed. A Session that
+  never pruned stays readable by an older build.
+- The fold: `transcriptOf(log)` and `interruptedRunOf` apply a `pruned` outcome with
+  `applyPruning(transcript, keepFromOf(transcript), data)`, at its place in file order. A prune that
+  cannot be applied makes the resume refused as damaged, as for a summary compaction. The Session
+  file holds redacted text, and redaction can shorten a Tool Result more than its replacement. So
+  rule 5 of §18.6 asks only for a non-empty string, and the fold of a valid file always passes it.
+- The fold still returns the latest compaction for the summary path: the `details` and the length
+  after the latest summary compaction. A prune does not change it, so the next summary still finds
+  its `<previous_summary>` and its file lists. Message 0 is a Compaction Summary only when such a
+  compaction exists.
+- The fold also returns where the messages after the latest compaction of either form begin. After
+  a prune, that is the length of the Transcript at the prune. §3 measures from there (§18.8).
+- A crash between `compaction_started` and `compaction_completed` changes nothing, as today.
+- Session Usage adds nothing for a prune, because it has no `usage`.
+- The Session view keeps every Tool Call row with its original output. A prune changes only what
+  the model sees, and the Session view is the person's record (ADR 0009 §12, the 2026-12-08
+  amendment).
+
+#### 18.8 Context Tokens after a prune
+
+- The usage of the latest Assistant Message describes a request that still held the original Tool
+  Results. So after a prune, §3 uses no usage from before the prune. Context Tokens are the
+  estimate of the whole Transcript plus the system prompt and the Tool Declarations, until a later
+  Model Turn reports usage.
+- `details` of a prune:
+
+```typescript
+{
+  prunedFailed: number; // failed Tool Results replaced by the placeholder
+  prunedLong: number; // long Tool Results shortened
+  contextTokensBefore: number; // Context Tokens, measured as §3 says
+  contextTokensAfter: number; // contextTokensBefore minus the tokens freed (§18.4)
+}
+```
+
+- `contextTokensAfter` subtracts the freed estimate from the measure before. The planner decides on
+  this number, so the TUI and the evaluation show the number that the decision used. A summary
+  compaction computes its `contextTokensAfter` as an estimate of the whole new Transcript (§10).
+- A summary `details` and a prune `details` share no field name except the two token counts. The
+  summary path reads only the `details` of completed summary compactions.
+
+#### 18.9 The thrash guard, Overflow Recovery and Manual Compaction
+
+- Today the guard of §6 stops the threshold after two `threshold` compactions in a row, however
+  much the second one frees (`consecutive >= THRASH_GUARD_LIMIT` in `compactor.ts`). A prune can
+  stop just below the Pruning Goal, so one Model Turn that reads a few large files can bring the
+  next summary compaction. If the prune counted, that summary would turn the threshold off for the
+  rest of the Agent Run, even when it succeeds.
+- So a `pruned` outcome does not add to the count of the guard, and it does not reset the count.
+  The Model Turns between two compactions are still counted from the latest compaction of either
+  form. After a prune with no compaction just before it, one summary compaction makes the count
+  one, so the next compaction is still allowed.
+- A `threshold` compaction right after a prune, before the next Model Turn with no compaction,
+  never prunes: it sends the summary request. The estimate of §3 can undercount, so the Model Turn
+  after a prune can be above the threshold again. A new candidate can exist then, because the
+  Protected Start moved forward. Prunes do not count, so prunes in a row could repeat with no
+  summary at all.
+- The guard still bounds the repeats. A prune and then two summary compactions in a row stop the
+  threshold, as two summary compactions in a row do today. A summary, a prune and a summary in
+  three Model Turns in a row also stop it, because the prune does not reset the count. After the
+  guard stops, no prune runs either.
+- Overflow Recovery never prunes. It runs once per Model Turn, so it uses the step that reduces the
+  request most. After a Context Overflow, Context Tokens are too low (§10), so the Pruning Goal
+  check cannot be trusted.
+- A Manual Compaction never prunes. The person asks for a summary, often with focus text, and
+  `/compact` keeps that meaning. A separate command for a manual prune can come later.
+- With `compaction.enabled: false`, no port exists, so no prune runs either.
+
+#### 18.10 The setting
+
+- The `compaction` key of the Settings File gains `toolResultPruning`, a JSON boolean, `true` by
+  default. With `false`, the port never plans a prune and compacts as before this section.
+- The environment variable `CODING_AGENT_COMPACTION_PRUNING` overrides it. It takes `true`, `1`,
+  `false` or `0`, with case ignored, and a blank value counts as unset, as
+  `CODING_AGENT_COMPACTION` does.
+- The key follows every rule of §5: it is global only, an invalid value gives a startup notice on
+  the TUI path and exit code 2 in headless, and the precedence is the variable, then the file, then
+  the default. In `COMPACTION_SECTION` it has `globalOnly: true` and `headlessRelevant: true`, like
+  the other compaction keys, so `/settings` shows it.
+- Reason: a TerminalBench container has no Settings File, so the variable is the only way for an
+  evaluation job to compare runs with and without pruning. The name does not match Harbor's pattern
+  of sensitive names (ADR 0005 §10, the 2026-12-08 amendment), so the job's `config.json` keeps the
+  value.
+
+#### 18.11 The TUI and headless runs
+
+The TUI:
+
+- A prune is one compaction row, where it happened, with the status `pruned`:
+
+  ```text
+  compaction [pruned, automatic] 152k → 111k tokens · 3 failed and 2 long tool results
+  ```
+
+- The token change comes from `details.contextTokensBefore` and `contextTokensAfter`, with
+  `formatTokens`. The counts come from `prunedFailed` and `prunedLong`, and a count of zero is left
+  out, as in `· 4 long tool results`. A row without `details` shows only the header.
+- The row has no cost, because a prune has no usage, and no notes, so Ctrl+O does not change it.
+- A running prune shows `compaction [running, automatic]`, as today, because the Agent Run does not
+  know the outcome before `compaction_completed`.
+- `ControllerState.context` is updated after a prune, with `estimated: true` until a later Model
+  Turn reports usage (ADR 0009 §12, the 2026-12-08 amendment).
+- No Session notice reports a prune.
+
+Headless runs (ADR 0005 §10, the 2026-12-29 amendment):
+
+- `events.jsonl` writes the two Run Events like every compaction, with `prunedToolResults` and
+  `details` whole. It keeps `schemaVersion: 2`, because a new outcome value is not a misread under
+  its rule: an older adapter reads it as a compaction that is not `completed`.
+- `run.json` gains `compaction.toolResultPruning`, the value bound into the port.
+- Standard error prints no line for a prune, as for a compaction.
+- `costUsd` does not change, because a prune has no usage.
+- The Harbor adapter makes one ATIF `agent` step for each pruned `compaction_completed`, with the
+  message `""` and no `metrics`. `extra.compaction` holds `reason`, `outcome`, `prunedFailed`,
+  `prunedLong`, `contextTokensBefore` and `contextTokensAfter`. The trial metadata gains `prunes`,
+  the number of pruned outcomes. `compactions` still counts completed summary compactions only.
+
+RPC mode and `-p --json` ([ADR 0025](./0025-rpc-mode.md) §5.5, §5.10):
+
+- They send a pruned `compaction_completed` as they send every Run Event. The new outcome is an
+  addition, so the version of the RPC protocol does not change, and a program ignores what it does
+  not know. The committed JSON Schema is generated again with the new types.
+
+#### 18.12 The prompt cache
+
+- A provider reads the prompt cache only for the part of a request that matches an earlier
+  request from its start. A prune changes the earliest Pruned Tool Result, so the next request
+  reads the cache up to that message and writes it again from there. Anthropic bills that write at
+  1.25 times the input price, and OpenAI bills those tokens once at the uncached price
+  (`docs/research/provider-prompt-cache.md`).
+- A summary compaction changes message 0, so the next request reads only the system prompt and the
+  Tool Declarations from the cache. A prune keeps the cached part before its earliest Pruned Tool
+  Result, and it sends no summary request. So a prune costs less than a summary compaction.
+- A prune on every Model Turn, as OpenCode runs after each prompt, would break the cache each time
+  a Tool Result leaves the Protected Messages. A prune only when a compaction is due breaks the
+  cache at most once per compaction, where a summary would break it anyway.
+- The Pruning Goal makes each break free at least 20% of the threshold. So the next compaction is
+  at least that many tokens of new messages away.
+- Emptying the later Claude Reasoning Blocks (§18.5) costs no extra cache, because the cache
+  already breaks at the earliest Pruned Tool Result.
+- Cache Warming (ADR 0012) re-sends the prefix of the previous request. After a prune, as after a
+  summary compaction, that prefix is stale until the next Model Turn. The open question of the
+  Consequences section covers both forms.
+
+#### 18.13 Comparison with Pi, OpenCode and Claude Code
+
+`docs/research/compaction-in-other-agents.md` gives the sources in its CDA-560 section.
+
+| Agent | Prunes Tool Results | When | What it replaces | What it protects |
+| --- | --- | --- | --- | --- |
+| Pi (`00ba0b0`) | No. The summary request cuts each Tool Result to 2,000 characters | never | nothing | everything |
+| OpenCode v1 (`8c94e90`) | Yes, successful outputs only, when `compaction.prune` is set | after each finished prompt loop, in the background | the whole output, with `[Old tool result content cleared]` | the newest two user turns, the newest 40,000 tokens of tool output, the `skill` tool. It prunes only when it frees more than 20,000 tokens |
+| OpenCode (`959af89`) | No. `packages/opencode` was removed, and the new core has no prune step | never | nothing | everything |
+| Claude Code | The docs describe none. They describe removing older images and PDFs only | not documented | not documented | not documented |
+| Anthropic API `clear_tool_uses_20250919` | Yes, on the server, oldest first | each request above `trigger`, 100,000 input tokens by default | the result, with placeholder text | the newest 3 tool uses, `exclude_tools`, and a `clear_at_least` minimum |
+| Coding Agent | Yes, failed first, then long ones, oldest first | only when a compaction is due, with reason `threshold` | a failed result keeps its first and last lines, a long result keeps 2,000 characters | the Protected Messages, `read_skill`, denied Approvals, and the Pruning Goal |
+
+- Taken from OpenCode: a protected tail of the newest turns, a protected Skill tool, a minimum gain
+  before a prune, and a stored record of the prune.
+- Taken from the Anthropic API: oldest first, the Tool Call kept, placeholder text, and the minimum
+  gain as the price of a cache break.
+- Changed: failed Tool Results go first. OpenCode never prunes them, and the Anthropic API does not
+  tell them apart. A long result is shortened, not cleared, so its start and its verdict stay. A
+  prune runs only when a compaction is due, never on every prompt or every request.
+- Anthropic's server-side clearing was not used. It works with one Model Provider only, and the
+  Transcript and the Session file would not show what the model saw. ADR 0011's rule that the model
+  sees the recorded Transcript would then break.
+
+#### 18.14 Example
+
+A Context Window of 200,000 with an output cap of 32,000 and a threshold of 75% (CDA-558) gives a
+Compaction Threshold of 150,000 and a Pruning Goal of 120,000.
+
+1. Context Tokens reach 152,300 before a Model Turn, so `shouldCompact` returns true.
+2. Before the Protected Start, the Transcript holds three failed `bash` test runs of about 30,000
+   characters each, and two `read` results of about 40,000 characters each.
+3. The three failed runs free about 7,400 tokens each. Context Tokens fall to about 130,100, still
+   above the goal.
+4. The first `read` result frees about 9,500 tokens, to about 120,600. The second frees about
+   9,500 more, to about 111,200, which reaches the goal.
+5. The port returns `pruned` with five entries, and sends no summary request. The TUI shows
+   `compaction [pruned, automatic] 152k → 111k tokens · 3 failed and 2 long tool results`.
+
 ## Considered options
 
 - **Compaction logic in Agent Core**: rejected. Agent Core stays I/O-free (ADR 0004 §3), and the
@@ -792,6 +1234,20 @@ On 2026-12-29, [CDA-558](https://datn-fit-hcmus.atlassian.net/browse/CDA-558) am
   `shouldCompact` after a failed threshold compaction". It can be added later without breaking
   anything.
 - **Compaction off under `--profile terminalbench`**: rejected (§12).
+- **A prune on every Model Turn, as OpenCode prunes after each prompt**: rejected (§18.12). Each
+  prune breaks the prompt cache from its earliest Pruned Tool Result on.
+- **A prune followed by a summary in the same compaction**: rejected (§18.2). Every candidate lies
+  before the Cut Point, so the summary replaces it anyway.
+- **A prune that stops at the Compaction Threshold**: rejected (§18.4). It buys too few Model Turns
+  for its cache break.
+- **Clearing a long successful Tool Result completely, as OpenCode does**: rejected (§18.5). The
+  start and the verdict at the end stay useful, and the summary request keeps the same 2,000
+  characters.
+- **A record of the Pruned Tool Results, to skip them later**: rejected (§18.4). The size limits
+  of the classes already make a Pruned Tool Result no candidate.
+- **Pruning in Overflow Recovery and in Manual Compaction**: rejected (§18.9).
+- **Anthropic's server-side `clear_tool_uses_20250919`**: rejected (§18.13). It serves one Model
+  Provider only, and the Session file would not show what the model saw.
 
 ## Consequences
 
@@ -812,3 +1268,8 @@ On 2026-12-29, [CDA-558](https://datn-fit-hcmus.atlassian.net/browse/CDA-558) am
   Window on the model.
 - Cache Warming ([CDA-284](https://datn-fit-hcmus.atlassian.net/browse/CDA-284)) re-sends a request
   prefix that a compaction changes. How warming behaves right after a compaction is still open.
+- Tool Result Pruning (§18) often avoids the summary request: it calls no model, keeps every
+  message, and keeps the cached part before its earliest Pruned Tool Result. A Session file that
+  holds a prune carries `schemaVersion: 4` lines, so an older build refuses its resume. The model
+  loses the middle of old outputs and the Claude Reasoning Blocks after the earliest Pruned Tool
+  Result.

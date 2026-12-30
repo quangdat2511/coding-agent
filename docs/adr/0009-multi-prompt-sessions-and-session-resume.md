@@ -2253,6 +2253,43 @@ On 2026-12-27, [Wayfinder: Stage 6 Group 3, Crash logs, diagnostics and Telemetr
   Extensions, starting child processes, using the network, or taking a Session lock, exiting `0`,
   `1`, or `2`. See ADR 0022 §8.3.
 
+On 2026-12-29, [CDA-560](https://datn-fit-hcmus.atlassian.net/browse/CDA-560), recorded in
+[ADR 0013](./0013-context-compaction.md) §18, amended this record. An Automatic Compaction can
+prune Tool Results instead of sending a summary request. The sections below keep their text, and
+this entry changes them:
+
+- **Model-facing wording** (§2): ADR 0013 §18.5 gives the two replacement texts of a Pruned Tool
+  Result. §2 keeps its text, because CDA-559 amends it at the same time.
+- **Versions** (§4.2, the CDA-372 amendment): a `compaction_completed` `event` line or a
+  `compaction` record with outcome `pruned` carries `schemaVersion: 4`. Every other compaction line
+  keeps version 2. The pruned line takes its version from a constant of its own. Every writer that
+  uses `SCHEMA_VERSION` today, such as the Extension Message line, keeps version 3. The reader's
+  `SCHEMA_VERSION` becomes 4, and it accepts versions 1 to 4 in one file. A build that reads only version 3 lists a Session with a prune as newer and refuses its
+  resume. A Session that never pruned stays readable by that build.
+- **Deriving the Transcript** (§4.6, the 2026-12-08 amendment): the fold applies a `pruned` outcome
+  with `applyPruning` at its place in file order, in `transcriptOf` and in `interruptedRunOf`. A
+  prune that cannot be applied makes the resume refused as damaged. The latest compaction that the
+  fold returns stays the latest summary compaction. The fold also returns where the messages after
+  the latest compaction of either form begin, and Context Tokens are measured from there
+  (ADR 0013 §18.8).
+- **Manual Compaction** (§7.3): `session.compact` never prunes. The reader accepts `pruned` in a
+  `compaction` record, so a later manual prune needs no new version.
+- **Redraw** (§4.9): a prune adds one compaction row where it happened. Every Tool Call row keeps
+  its original output, because the Session view is the person's record.
+- **State** (§7.2): `ControllerState.context` is updated after a prune, with `estimated: true`
+  until a later Model Turn reports usage. No Session notice reports a prune.
+- **Compaction rows** (§8.1, §8.2): the status word `pruned` joins `running`, `completed`,
+  `failed` and `cancelled`. A pruned row shows the token change and the two counts, and no cost and
+  no notes:
+
+  ```text
+  compaction [pruned, automatic] 152k → 111k tokens · 3 failed and 2 long tool results
+  ```
+
+  A count of zero is left out. A row without `details` shows only the header. Ctrl+O does not
+  change a pruned row.
+- **Session Usage** (the CDA-130 item above): a prune adds nothing, because it has no `usage`.
+
 On 2026-12-30, [Wayfinder: Stage 6 Group 1, RPC mode, SDK and ACP](https://datn-fit-hcmus.atlassian.net/browse/CDA-543) ([ADR 0025](./0025-rpc-mode.md), [ADR 0026](./0026-one-shot-mode.md), [ADR 0028](./0028-acp-agent.md), [ADR 0029](./0029-live-reasoning.md)) amended this record:
 
 - **Clients** (§7.1): the TUI is no longer the only one. One-shot mode and every program that speaks

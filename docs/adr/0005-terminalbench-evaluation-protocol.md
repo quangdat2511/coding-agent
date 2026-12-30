@@ -997,6 +997,26 @@ On 2026-12-29, [CDA-558](https://datn-fit-hcmus.atlassian.net/browse/CDA-558) ([
   `thresholdPercent` with the other bound compaction values. No environment variable overrides
   `thresholdPercent`, so a TerminalBench job cannot change it today.
 
+On 2026-12-29, [CDA-560](https://datn-fit-hcmus.atlassian.net/browse/CDA-560), recorded in
+[ADR 0013](./0013-context-compaction.md) §18.11, amended this record. Headless runs prune Tool
+Results under both Evaluation Profiles, as interactive runs do.
+
+- **Files** (§4): `events.jsonl` writes a pruned `compaction_completed` like every compaction, with
+  `prunedToolResults` and `details` whole, and keeps `schemaVersion: 2`. A new outcome value is not
+  a misread under the version rule of the 2026-12-08 amendment. `run.json` gains
+  `compaction.toolResultPruning`. Standard error prints no line for a prune, and `costUsd` does not
+  change, because a prune has no usage.
+- **Settings** (§3, §5): `compaction.toolResultPruning` and `CODING_AGENT_COMPACTION_PRUNING`
+  follow the exit-code-2 rules of the compaction settings. `--profile terminalbench` still changes
+  only `RunLimits`.
+- **Adapter** (§6): each pruned `compaction_completed` becomes one ATIF `agent` step with the message
+  `""` and no `metrics`. `extra.compaction` holds `reason`, `outcome`, `prunedFailed`, `prunedLong`,
+  `contextTokensBefore` and `contextTokensAfter`. The trial metadata gains `prunes`, the number of
+  pruned outcomes. `compactions` still counts completed summary compactions only.
+- **Execution** (§7): a job that compares runs with and without pruning adds
+  `--ae CODING_AGENT_COMPACTION_PRUNING=false`. The name does not match Harbor's pattern of
+  sensitive names, so `config.json` keeps the literal value.
+
 On 2026-12-30, [Wayfinder: Stage 6 Group 1, RPC mode, SDK and ACP](https://datn-fit-hcmus.atlassian.net/browse/CDA-543) ([ADR 0025](./0025-rpc-mode.md), [ADR 0029](./0029-live-reasoning.md)) amended this record:
 
 - **`coding-agent run` does not change** (§3, §4, §5): it keeps its own composition,

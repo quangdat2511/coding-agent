@@ -813,6 +813,47 @@ On 2026-12-18, [CDA-452](https://datn-fit-hcmus.atlassian.net/browse/CDA-452)
 - **Order before a Model Turn** (§3, §6, the CDA-290 amendment): step 4 calls `takeAll` when the
   source has it, and `steer_taken` in each order repeats once per Steer taken.
 
+On 2026-12-29, [CDA-560](https://datn-fit-hcmus.atlassian.net/browse/CDA-560), recorded in
+[ADR 0013](./0013-context-compaction.md) §18, amended this record. A compaction can now prune Tool
+Results instead of replacing the start of the Transcript. ADR 0004 §10 gives the types, and Coding
+Agent holds every pruning rule.
+
+- **Compaction in an Agent Run** (§1, §3, the CDA-290 amendment): the port can return a `pruned`
+  outcome. It names Tool Results that the model already answered and gives each one shorter
+  content. Agent Core checks the outcome with `applyPruning` and replaces only that content. It
+  also empties the Claude Reasoning Blocks of every Assistant Message after the earliest Pruned
+  Tool Result with `withoutBoundReasoning`, because their prefix changed. Reasoning Blocks of other
+  models stay.
+- **Acceptance** (§3): Agent Core accepts a `pruned` outcome only with the six rules of ADR 0013
+  §18.6. Any other `pruned` result counts as a failed compaction, as for `compacted`.
+- **Run Events** (§6): `compaction_completed` gains one variant. The union keeps 22 types, and
+  each `compaction_started` still has exactly one `compaction_completed`.
+
+  ```typescript
+  compaction_completed:
+    | { /* the three variants of the CDA-290 amendment, unchanged */ }
+    | {
+        compactionId: string;
+        outcome: "pruned";
+        prunedToolResults: { index: number; providerToolCallId: string; content: string }[];
+        details?: Readonly<Record<string, JsonValue>>;
+      };
+  ```
+
+- **State, order and limits** (§2, §4): a prune uses the phase `compacting`, the same order before a
+  Model Turn and the same Run Limits as a summary compaction. It has no `usage`, so Usage Totals do
+  not change. A cancel or a breach of `maxDurationMs` during a prune records `cancelled`, as today.
+- **Invariants** (§3, §8, the CDA-290 amendment): I1 becomes "a run changes its Transcript in
+  three ways only: it appends, a summary compaction replaces the messages before the Cut Point with
+  one Compaction Summary, and a prune replaces the content of answered Tool Results and empties the
+  Claude Reasoning Blocks after the earliest of them". The carried Transcript stays an unchanged
+  prefix until the run's first compaction of either form. I3 applies to every pruned Transcript. A
+  prune never changes the number of messages, the number of blocks in a message, the `toolCallId`
+  or the `isError` of a block.
+- **Derivation** (§7, the CDA-290 amendment): on a `compaction_completed` with outcome `pruned`, the
+  fold `transcriptFromRunEvents` applies `applyPruning`. The fold of an Agent Run that holds a prune
+  still gives exactly its `snapshot().transcript`.
+
 On 2026-12-30, [Wayfinder: Stage 6 Group 1, RPC mode, SDK and ACP](https://datn-fit-hcmus.atlassian.net/browse/CDA-543) ([ADR 0025](./0025-rpc-mode.md), [ADR 0029](./0029-live-reasoning.md)) amended this record:
 
 - **Live reasoning** (§3, §6, Amendment CDA-363): readable reasoning is displayable.
