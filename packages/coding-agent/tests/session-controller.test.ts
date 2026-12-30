@@ -183,6 +183,7 @@ it("keeps the selection through refresh, configuration blocks and disappearance"
     problems: [],
   });
   expect(controller.state().session).not.toHaveProperty("authFailing");
+  expect(notices(log())).toHaveLength(2);
   publish({ providers: [], problems: [] });
   expect(notices(log())).toHaveLength(3);
   expect(notices(log())[2]).toContain("no longer available");

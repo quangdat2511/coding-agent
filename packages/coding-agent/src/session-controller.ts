@@ -1587,9 +1587,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
     const missing =
       model !== undefined &&
       !failing &&
-      (provider?.credentialStatus.state === "missing" ||
-        findModel(snapshot, model.provider, model.id)?.kind !==
-          (session.virtual ? "virtual" : "physical"));
+      findModel(snapshot, model.provider, model.id)?.kind !==
+        (session.virtual ? "virtual" : "physical");
     const sameProvider = observedModel?.provider === model?.provider;
     const warnFailure = failing && (!authFailing || !sameProvider);
     const warnMissing = missing && !unavailable && sameProvider && observedModel?.id === model?.id;
