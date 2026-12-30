@@ -1502,11 +1502,14 @@ describe("a Coding Task", () => {
     expect(reply).toEqual({ ok: true, runId: runId(run.tui) });
     const { model: selected } = run.tui.latest().session;
     if (selected === undefined) throw new Error("no model is selected");
-    expect(run.tui.latest().run).toEqual({
+    // The TUI's run type leaves out the open Approval, which the controller's state passes along.
+    const shownRun: object | undefined = run.tui.latest().run;
+    expect(shownRun).toEqual({
       id: runId(run.tui),
       modelTurn: 1,
       maxModelTurns: 30,
       selection: { model: selected },
+      approval: expect.objectContaining({ summary: "Run bun test", toolName: "bash" }),
     });
     expect(run.tui.latest().session.name).toBe("Make the tests pass");
     expect(run.tui.latest().pendingApproval?.summary).toBe("Run bun test");

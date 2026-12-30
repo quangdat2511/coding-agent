@@ -2,6 +2,8 @@ import type { Message, Usage } from "@coding-agent/ai";
 import type { ApprovalPolicy, CompactionReason } from "./ports.ts";
 import type { CancelledResult, FailedResult, SucceededResult, UsageTotals } from "./result.ts";
 import type { CodingTask } from "./task.ts";
+import type { ProposedChange } from "./tool.ts";
+import type { RepoPath } from "./workspace.ts";
 
 export interface NormalizedToolCall {
   readonly id: string;
@@ -34,6 +36,12 @@ export interface PendingApproval {
   readonly approvalId: string;
   readonly summary: string;
   readonly policy: ApprovalPolicy;
+  // The rest comes from the tool's PreparedCall, and only the state holds it: approval_requested
+  // leaves it out. `input` is the arguments as normalized and validated for the tool and `paths`
+  // the paths it resolved, so whoever decides sees what will run, not the model's raw text.
+  readonly input: unknown;
+  readonly paths: readonly RepoPath[];
+  readonly change?: ProposedChange;
 }
 
 export type DisplayContentKind = "text" | "reasoning";

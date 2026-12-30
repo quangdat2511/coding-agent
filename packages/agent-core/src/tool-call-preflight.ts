@@ -50,7 +50,11 @@ const isPrepareOutcome = (outcome: unknown): outcome is PrepareOutcome => {
     isRecord(prepared) &&
     typeof prepared.summary === "string" &&
     Array.isArray(prepared.paths) &&
-    prepared.paths.every((path) => typeof path === "string")
+    prepared.paths.every((path) => typeof path === "string") &&
+    (prepared.change === undefined ||
+      (isRecord(prepared.change) &&
+        typeof prepared.change.before === "string" &&
+        typeof prepared.change.after === "string"))
   );
 };
 

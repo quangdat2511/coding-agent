@@ -15,10 +15,19 @@ export interface ExecuteContext extends PrepareContext {
   onProgress(update: ToolProgress): void;
 }
 
+// The text of a file before and after the change a call proposes, for whoever decides its
+// Approval (ADR 0025 §6). It is shown in the open Approval only: no Run Event and no Session
+// file holds it.
+export interface ProposedChange {
+  readonly before: string;
+  readonly after: string;
+}
+
 export interface PreparedCall<S extends TSchema = TSchema> {
   readonly input: Static<S>;
   readonly paths: readonly RepoPath[];
   readonly summary: string;
+  readonly change?: ProposedChange;
 }
 
 export type PrepareOutcome<S extends TSchema = TSchema> =

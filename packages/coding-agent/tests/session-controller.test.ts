@@ -401,6 +401,7 @@ describe("each Coding Task", () => {
       modelTurn: 1,
       maxModelTurns: 7,
       selection: { model: { provider: "google", id: "gemini-test" } },
+      approval: expect.objectContaining({ summary: "Run bun test", toolName: "bash" }),
     });
     await started.controller.act("run.cancel", { runId: runIdOf(reply) });
     await started.controller.idle();

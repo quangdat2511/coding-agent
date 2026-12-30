@@ -8,6 +8,7 @@ import {
   objective,
   openTestRun,
   resultOf,
+  type TestRun,
   textTurn,
   toolCallMessage,
   toolCallTurn,
@@ -789,7 +790,7 @@ describe("waiting for Approval under the ask policy", () => {
     });
   });
 
-  it("increments consecutive recoverable failures on denial and resets upon a successful call", async () => {
+  it("leaves consecutive recoverable failures alone on a denial and resets them upon a successful call", async () => {
     let failuresObservedAtCall2Req = 0;
     let failuresObservedAtCall3Req = 0;
 
@@ -842,9 +843,9 @@ describe("waiting for Approval under the ask policy", () => {
     const result = await run.result();
     expect(result.outcome).toBe("succeeded");
 
-    // Denials incremented consecutive recoverable failures
-    expect(failuresObservedAtCall2Req).toBe(1);
-    expect(failuresObservedAtCall3Req).toBe(2);
+    // A denial is not a failure (ADR 0025 §4.1).
+    expect(failuresObservedAtCall2Req).toBe(0);
+    expect(failuresObservedAtCall3Req).toBe(0);
 
     // After call 3 succeeded, the consecutive counter reset to 0
     expect(run.snapshot().counters.consecutiveRecoverableFailures).toBe(0);
@@ -907,5 +908,323 @@ describe("waiting for Approval under the ask policy", () => {
         isError: true,
       },
     });
+  });
+});
+
+describe("who decides an Approval and what a denial counts as", () => {
+  const writes = (...paths: string[]) =>
+    toolCallTurn(
+      ...paths.map((path, index) => ({
+        toolCallId: `call-${index + 1}`,
+        name: "write",
+        input: { path },
+      })),
+    );
+
+  async function denyEach(run: TestRun["run"], count: number): Promise<void> {
+    let after: number | undefined;
+    for (let index = 1; index <= count; index += 1) {
+      const requested = await waitForEvent(run, "approval_requested", after);
+      after = requested.sequence;
+      await run.dispatch({
+        type: "resolve_approval",
+        approvalId: requested.data.approvalId,
+        decision: "deny",
+      });
+    }
+  }
+
+  it("does not end the run after three denials in a row", async () => {
+    const { run } = openTestRun({
+      tools: [fakeWriteTool()],
+      model: { turns: [writes("a.ts", "b.ts", "c.ts"), textTurn("I will stop asking.")] },
+      limits: { maxConsecutiveRecoverableFailures: 2 },
+    });
+
+    await run.dispatch({ type: "start", task });
+    await denyEach(run, 3);
+    const result = await run.result();
+    const events = await collect(run.events());
+
+    expect(result.outcome).toBe("succeeded");
+    expect(events.some((event) => event.type === "runtime_limit_reached")).toBe(false);
+    expect(
+      events
+        .filter((event) => event.type === "tool_call_completed")
+        .map((event) => event.data.outcome),
+    ).toEqual(["denied", "denied", "denied"]);
+    expect(run.snapshot().counters).toMatchObject({
+      toolCalls: 3,
+      consecutiveRecoverableFailures: 0,
+    });
+  });
+
+  it("does not reset the failure counter on a denial between two failures", async () => {
+    const failing = fakeTool({
+      name: "explode",
+      outcome: {
+        isError: true,
+        content: "boom",
+        error: { code: "NON_ZERO_EXIT", message: "boom" },
+      },
+    });
+    const { run } = openTestRun({
+      tools: [failing, fakeWriteTool()],
+      model: {
+        turns: [
+          toolCallTurn(
+            { toolCallId: "call-1", name: "explode", input: {} },
+            { toolCallId: "call-2", name: "write", input: { path: "a.ts" } },
+            { toolCallId: "call-3", name: "explode", input: {} },
+          ),
+        ],
+      },
+      limits: { maxConsecutiveRecoverableFailures: 2 },
+    });
+
+    await run.dispatch({ type: "start", task });
+    await denyEach(run, 1);
+    const result = await run.result();
+    const events = await collect(run.events());
+
+    expect(events.find((event) => event.type === "runtime_limit_reached")).toMatchObject({
+      data: { kind: "maxConsecutiveRecoverableFailures", limit: 2, observed: 2 },
+    });
+    expect(result).toMatchObject({ outcome: "failed", failure: { code: "LIMIT_EXCEEDED" } });
+  });
+
+  it("still ends a run that keeps asking at maxToolCalls", async () => {
+    const { run } = openTestRun({
+      tools: [fakeWriteTool()],
+      model: { turns: [writes("a.ts", "b.ts", "c.ts")] },
+      limits: { maxToolCalls: 2 },
+    });
+
+    await run.dispatch({ type: "start", task });
+    await denyEach(run, 2);
+    const result = await run.result();
+    const events = await collect(run.events());
+
+    expect(events.find((event) => event.type === "runtime_limit_reached")).toMatchObject({
+      data: { kind: "maxToolCalls", limit: 2 },
+    });
+    expect(result).toMatchObject({ outcome: "failed", failure: { code: "LIMIT_EXCEEDED" } });
+  });
+
+  it("records a denial by a rule as decidedBy policy, in the event, the Tool Result and its text", async () => {
+    const { run } = openTestRun({
+      tools: [fakeWriteTool()],
+      model: { turns: [writes("a.ts", "b.ts"), textTurn("Done.")] },
+    });
+
+    await run.dispatch({ type: "start", task });
+    const first = await waitForEvent(run, "approval_requested");
+    await run.dispatch({
+      type: "resolve_approval",
+      approvalId: first.data.approvalId,
+      decision: "deny",
+      decidedBy: "policy",
+    });
+    const second = await waitForEvent(run, "approval_requested", first.sequence);
+    await run.dispatch({
+      type: "resolve_approval",
+      approvalId: second.data.approvalId,
+      decision: "deny",
+      reason: "writes outside src are refused",
+      decidedBy: "policy",
+    });
+    await run.result();
+    const events = await collect(run.events());
+
+    expect(
+      events.filter((event) => event.type === "approval_resolved").map((event) => event.data),
+    ).toEqual([
+      {
+        approvalId: "approval-1",
+        toolCallId: "tool_call-1",
+        status: "denied",
+        decidedBy: "policy",
+      },
+      {
+        approvalId: "approval-2",
+        toolCallId: "tool_call-2",
+        status: "denied",
+        decidedBy: "policy",
+        reason: "writes outside src are refused",
+      },
+    ]);
+    const results = events.flatMap((event) =>
+      event.type === "tool_call_completed" ? [event.data.result] : [],
+    );
+    expect(results).toEqual([
+      {
+        toolCallId: "tool_call-1",
+        toolName: "write",
+        content: "approval denied by policy",
+        isError: true,
+        error: { code: "APPROVAL_DENIED", message: "approval denied by policy" },
+        metadata: { durationMs: 0, approval: { status: "denied", decidedBy: "policy" } },
+      },
+      {
+        toolCallId: "tool_call-2",
+        toolName: "write",
+        content: "approval denied by policy: writes outside src are refused",
+        isError: true,
+        error: { code: "APPROVAL_DENIED", message: "writes outside src are refused" },
+        metadata: {
+          durationMs: 0,
+          approval: {
+            status: "denied",
+            decidedBy: "policy",
+            reason: "writes outside src are refused",
+          },
+        },
+      },
+    ]);
+  });
+
+  it("records an allow by a rule as decidedBy policy", async () => {
+    const { run } = openTestRun({
+      tools: [fakeWriteTool()],
+      model: { turns: [writes("a.ts"), textTurn("Done.")] },
+    });
+
+    await run.dispatch({ type: "start", task });
+    const requested = await waitForEvent(run, "approval_requested");
+    await run.dispatch({
+      type: "resolve_approval",
+      approvalId: requested.data.approvalId,
+      decision: "allow",
+      decidedBy: "policy",
+    });
+    await run.result();
+    const events = await collect(run.events());
+
+    expect(events.find((event) => event.type === "approval_resolved")?.data).toEqual({
+      approvalId: "approval-1",
+      toolCallId: "tool_call-1",
+      status: "allowed",
+      decidedBy: "policy",
+    });
+    const completed = events.find((event) => event.type === "tool_call_completed");
+    expect(completed?.data.result.metadata?.approval).toEqual({
+      status: "allowed",
+      decidedBy: "policy",
+    });
+  });
+});
+
+describe("the change a tool proposes", () => {
+  const change = { before: "const a = 1;\n", after: "const a = 2;\n" };
+  const proposing = (proposed: unknown): ExecutableTool => ({
+    ...fakeWriteTool(),
+    async prepare(input) {
+      return {
+        ok: true,
+        prepared: { input, paths: [], summary: "write a.ts", change: proposed },
+      } as PrepareOutcome;
+    },
+  });
+
+  it("is in the open Approval of the state and in no Run Event", async () => {
+    const { run } = openTestRun({
+      tools: [proposing(change)],
+      model: {
+        turns: [
+          toolCallTurn({ toolCallId: "call-1", name: "write", input: { path: "a.ts" } }),
+          textTurn("Done."),
+        ],
+      },
+    });
+
+    await run.dispatch({ type: "start", task });
+    const requested = await waitForEvent(run, "approval_requested");
+    const snapshot = run.snapshot();
+    expect(snapshot.phase === "awaiting_approval" ? snapshot.approval : undefined).toEqual({
+      approvalId: "approval-1",
+      summary: "write a.ts",
+      policy: "ask",
+      input: { path: "a.ts" },
+      paths: [],
+      change,
+    });
+    expect(requested.data).toEqual({
+      approvalId: "approval-1",
+      toolCallId: "tool_call-1",
+      summary: "write a.ts",
+      policy: "ask",
+    });
+
+    await run.dispatch({ type: "resolve_approval", approvalId: "approval-1", decision: "allow" });
+    await run.result();
+    const events = await collect(run.events());
+    expect(JSON.stringify(events)).not.toContain("const a = 2;");
+  });
+
+  it("makes the outcome of prepare unusable when it is not two texts", async () => {
+    const { run } = openTestRun({
+      tools: [proposing({ before: "x" })],
+      model: {
+        turns: [
+          toolCallTurn({ toolCallId: "call-1", name: "write", input: { path: "a.ts" } }),
+          textTurn("Done."),
+        ],
+      },
+    });
+
+    await run.dispatch({ type: "start", task });
+    await run.result();
+    const events = await collect(run.events());
+
+    expect(events.some((event) => event.type === "approval_requested")).toBe(false);
+    const completed = events.find((event) => event.type === "tool_call_completed");
+    expect(completed?.data.result.error).toEqual({
+      code: "TOOL_INTERNAL_ERROR",
+      message:
+        "write failed unexpectedly while preparing the call: prepare returned an unusable outcome",
+    });
+  });
+});
+
+describe("the call an open Approval asks about", () => {
+  it("is the input as normalized for the tool and the paths it resolved, in no Run Event", async () => {
+    // The model names the file under an old key and through "..": the decider sees what will run.
+    const renaming: ExecutableTool = {
+      ...fakeWriteTool(),
+      normalizeArguments: (input) =>
+        typeof input === "object" && input !== null && "file" in input
+          ? { ok: true, input: { path: input.file } }
+          : { ok: true, input },
+    };
+    const { run } = openTestRun({
+      tools: [renaming],
+      model: {
+        turns: [
+          toolCallTurn({ toolCallId: "call-1", name: "write", input: { file: "sub/../.env" } }),
+          textTurn("Done."),
+        ],
+      },
+    });
+
+    await run.dispatch({ type: "start", task });
+    const requested = await waitForEvent(run, "approval_requested");
+    const snapshot = run.snapshot();
+    const open: unknown = snapshot.phase === "awaiting_approval" ? snapshot.approval : undefined;
+    expect(open).toEqual({
+      approvalId: "approval-1",
+      summary: "write sub/../.env",
+      policy: "ask",
+      input: { path: "sub/../.env" },
+      paths: ["/repo/.env"],
+    });
+    expect(Object.keys(requested.data).sort()).toEqual([
+      "approvalId",
+      "policy",
+      "summary",
+      "toolCallId",
+    ]);
+
+    await run.dispatch({ type: "resolve_approval", approvalId: "approval-1", decision: "deny" });
+    await run.result();
   });
 });

@@ -14,6 +14,7 @@ import type { AgentResult } from "./result.ts";
 import type { AgentState } from "./state.ts";
 import type { CodingTask } from "./task.ts";
 import type { ToolRegistry } from "./tool.ts";
+import type { ApprovalDecider } from "./tool-result.ts";
 import type { TranscriptWording } from "./transcript-wording.ts";
 import type { VerificationPolicy } from "./verification.ts";
 import type { WorkspaceResolver } from "./workspace.ts";
@@ -25,6 +26,8 @@ export type RunCommand =
       readonly approvalId: string;
       readonly decision: "allow" | "deny";
       readonly reason?: string;
+      // Whether a person or a rule of the Client decided. Defaults to "user" (ADR 0025 §4.1).
+      readonly decidedBy?: ApprovalDecider;
     }
   | { readonly type: "cancel"; readonly reason?: string };
 

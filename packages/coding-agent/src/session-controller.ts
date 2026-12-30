@@ -1,10 +1,13 @@
 import {
   type AgentResult,
   type AgentRun,
+  type ApprovalDecider,
   applyCompaction,
   type CompactionCompletedEvent,
   type CompactionOutcome,
   type IdSource,
+  type JsonValue,
+  type ProposedChange,
   type RunEvent,
   type RunLimits,
   type SteerSource,
@@ -184,6 +187,9 @@ export interface ControllerState {
     readonly maxModelTurns: number;
     readonly selection: RunModelSelection;
     readonly virtualSelection?: RunModelSelection;
+    // The Approval waiting for an answer, until it closes, so that a Client can decide it by a
+    // rule from the state alone (ADR 0025 §5.8).
+    readonly approval?: OpenApproval;
   };
   readonly queue: {
     // Steers, then Follow-ups, each first in, first out.
@@ -220,6 +226,20 @@ export interface ControllerState {
   // Skills, Prompt Templates), rebuilt on startup and after every Extension Reload (ADR 0014 §1.3,
   // ADR 0015 §4.3).
   readonly slashCommands: readonly SlashCommandEntry[];
+}
+
+// An Approval that waits for run.resolveApproval, redacted like the rest of the state.
+export interface OpenApproval {
+  readonly approvalId: string;
+  readonly toolCallId: string;
+  readonly summary: string;
+  readonly toolName: string;
+  // The arguments as the tool will run them: normalized and validated, not the model's raw text.
+  readonly arguments: JsonValue;
+  // The paths the tool resolved for the call, inside the repository.
+  readonly paths: readonly string[];
+  // The text before and after the change, when the tool gives it. It is never saved.
+  readonly change?: ProposedChange;
 }
 
 export type ControllerUpdate =
@@ -450,6 +470,8 @@ export interface ControllerActions {
       readonly approvalId: string;
       readonly decision: "allow" | "deny";
       readonly reason?: string;
+      // "user" (the default) when a person decided, "policy" when a rule of the Client did.
+      readonly decidedBy?: ApprovalDecider;
     };
     readonly reply: Promise<Reply<object, Settled | Failed | Stopping>>;
   };
@@ -993,6 +1015,8 @@ interface ActiveRun {
   // Turn-triggered Extension Message to emit and persist right before this run's `run_started`.
   extensionMessage?: StoredExtensionMessage;
   readonly warmable?: WarmableTurnHandoff;
+  // From approval_requested to approval_resolved, when a Client is asked.
+  approval?: OpenApproval;
 }
 
 type Started = { readonly ok: true } | { readonly ok: false; readonly message: string };
@@ -1391,6 +1415,9 @@ export function createSessionController(options: SessionControllerOptions): Sess
               ...(active.virtualSelection === undefined
                 ? {}
                 : { virtualSelection: shownSelection(active.virtualSelection) }),
+              ...(active.approval === undefined
+                ? {}
+                : { approval: redactValue(active.approval, redact) }),
             },
           }),
       queue: {
@@ -1703,6 +1730,31 @@ export function createSessionController(options: SessionControllerOptions): Sess
     }
   }
 
+  // The open Approval comes from the run's state, which alone holds the arguments and the change.
+  // When the state has moved past it, it closed already and its approval_resolved follows.
+  function followApproval(current: ActiveRun, event: RunEvent): boolean {
+    if (event.type === "approval_resolved") {
+      if (current.approval?.approvalId !== event.data.approvalId) return false;
+      current.approval = undefined;
+      return true;
+    }
+    if (event.type !== "approval_requested" || event.data.policy === "auto-approve") return false;
+    const state = current.run.snapshot();
+    if (state.phase !== "awaiting_approval") return false;
+    if (state.approval.approvalId !== event.data.approvalId) return false;
+    current.approval = {
+      approvalId: event.data.approvalId,
+      toolCallId: event.data.toolCallId,
+      summary: event.data.summary,
+      toolName: state.toolCall.name,
+      // Preflight checked the input against the tool's JSON schema, so it is JSON.
+      arguments: state.approval.input as JsonValue,
+      paths: [...state.approval.paths],
+      ...(state.approval.change === undefined ? {} : { change: { ...state.approval.change } }),
+    };
+    return true;
+  }
+
   function receive(current: ActiveRun, event: RunEvent): void {
     if (event.type === "model_turn_started") {
       lastPhysicalModel = event.data.model;
@@ -1745,6 +1797,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (turnExtensionMessage !== undefined) saveExtensionMessage(turnExtensionMessage);
     save(event, current);
     followExtensionUi(event);
+    if (followApproval(current, event)) publishState();
     if (event.type === "run_started" && nameSession !== undefined) {
       current.namingObjective = event.data.task.objective;
     }
@@ -2540,11 +2593,25 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (current === undefined) return refused("settled");
     try {
       const result = await current.run.dispatch({ type: "cancel" });
-      if (result.accepted) return ok;
+      if (result.accepted) {
+        closeApproval(current);
+        return ok;
+      }
       return result.code === "ALREADY_SETTLED" ? refused("settled") : failed(result.message);
     } catch (error) {
       return failed(messageOf(error));
     }
+  }
+
+  // An accepted answer or cancel closed the open Approval in the run already, so the state drops it
+  // before the reply, and a Client never sees an Approval that it cannot answer any more. An answer
+  // drops only the Approval it answered: while the dispatch was awaited, the run may have opened the
+  // next one, and that one stays. A cancel opens none, so it drops whatever is open.
+  function closeApproval(current: ActiveRun, approvalId?: string): void {
+    if (current.approval === undefined) return;
+    if (approvalId !== undefined && current.approval.approvalId !== approvalId) return;
+    current.approval = undefined;
+    publishState();
   }
 
   async function resolveApproval({
@@ -2552,6 +2619,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     approvalId,
     decision,
     reason,
+    decidedBy,
   }: ControllerActions["run.resolveApproval"]["args"]): ControllerActions["run.resolveApproval"]["reply"] {
     if (stopping) return refused("stopping");
     const current = named(runId);
@@ -2562,8 +2630,12 @@ export function createSessionController(options: SessionControllerOptions): Sess
         approvalId,
         decision,
         ...withReason(reason),
+        ...(decidedBy === undefined ? {} : { decidedBy }),
       });
-      if (result.accepted) return ok;
+      if (result.accepted) {
+        closeApproval(current, approvalId);
+        return ok;
+      }
       return result.code === "ALREADY_SETTLED" ? refused("settled") : failed(result.message);
     } catch (error) {
       return failed(messageOf(error));
