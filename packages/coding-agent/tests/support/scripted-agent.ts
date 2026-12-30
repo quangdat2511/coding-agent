@@ -117,6 +117,8 @@ function scriptedModel(
   };
 }
 
+type BashInput = Parameters<ExecutableTool<typeof BashParams>["prepare"]>[0];
+
 const fakeBash: ExecutableTool<typeof BashParams> = {
   name: "bash",
   description: "Runs a command.",
@@ -155,6 +157,9 @@ export interface ScriptedAgentOptions {
   readonly change?: ProposedChange;
   // The commands that the first Model Turn asks to run, one Tool Call each. Left out, `bun test`.
   readonly commands?: readonly string[];
+  // Turns the input that the fake `bash` prepares, as an Extension's tool can. Left out, the
+  // validated input.
+  readonly preparedInput?: (input: BashInput) => BashInput;
 }
 
 // The prepared Session's model, which only the naming request and the summary request of a Manual
@@ -192,19 +197,25 @@ export function scriptedAgent({
   idPrefix = "",
   change,
   commands,
+  preparedInput,
 }: ScriptedAgentOptions = {}) {
   let ids = 0;
   // The policy `prepare` was given; `open` alone runs under "ask", as the interactive path does.
   let approvalPolicy: ApprovalPolicy = "ask";
   const repoRoot = "/repo" as RepoPath;
   const bash: ExecutableTool<typeof BashParams> =
-    change === undefined
+    change === undefined && preparedInput === undefined
       ? fakeBash
       : {
           ...fakeBash,
           prepare: async (input) => ({
             ok: true,
-            prepared: { input, paths: [], summary: `Run ${input.command}`, change },
+            prepared: {
+              input: preparedInput === undefined ? input : preparedInput(input),
+              paths: [],
+              summary: `Run ${input.command}`,
+              ...(change === undefined ? {} : { change }),
+            },
           }),
         };
   const tools: ToolRegistry = {

@@ -8,7 +8,7 @@ import {
 } from "../src/session-controller.ts";
 import type { SessionLogEntry } from "../src/session-log.ts";
 import { waitFor } from "./support/fake-tui.ts";
-import { scriptedAgent } from "./support/scripted-agent.ts";
+import { type ScriptedAgentOptions, scriptedAgent } from "./support/scripted-agent.ts";
 import { SAVED_SESSION_ID } from "./support/session-file.ts";
 
 // The open Approval in the Session Controller's state (ADR 0025 §5.8, §6), and who decided it
@@ -16,8 +16,17 @@ import { SAVED_SESSION_ID } from "./support/session-file.ts";
 
 const LIMITS: RunLimits = { ...RUN_LIMITS_BY_PROFILE.default, maxModelTurns: 7 };
 
-function start(options: { redact?: (text: string) => string; change?: ProposedChange } = {}) {
-  const agent = scriptedAgent(options.change === undefined ? {} : { change: options.change });
+function start(
+  options: {
+    redact?: (text: string) => string;
+    change?: ProposedChange;
+    preparedInput?: ScriptedAgentOptions["preparedInput"];
+  } = {},
+) {
+  const agent = scriptedAgent({
+    ...(options.change === undefined ? {} : { change: options.change }),
+    ...(options.preparedInput === undefined ? {} : { preparedInput: options.preparedInput }),
+  });
   const controller = createSessionController({
     session: { id: SAVED_SESSION_ID, systemPrompt: "Test." },
     root: "/repo",
@@ -126,11 +135,32 @@ describe("the open Approval in the controller's state", () => {
     const { runId } = await submit(controller);
 
     expect(await controller.act("run.cancel", { runId })).toEqual({ ok: true });
+    // The run is still open here, so this sees the cancel close the Approval, not the run end.
+    expect(controller.state().run).toBeDefined();
+    expect(controller.state().run?.approval).toBeUndefined();
     await controller.idle();
 
     expect(ofType(log(), "approval_resolved").map((event) => event.data.status)).toEqual([
       "cancelled",
     ]);
+    expect(controller.state().run).toBeUndefined();
+  });
+
+  it("shows the raw arguments when the prepared input is not JSON", async () => {
+    const { controller } = start({
+      preparedInput: (input) => {
+        const circular: Record<string, unknown> = { ...input };
+        circular.self = circular;
+        return circular as typeof input;
+      },
+    });
+    const { runId, approvalId } = await submit(controller);
+
+    expect(controller.state().run?.approval?.arguments).toEqual({ command: "bun test" });
+    expect(() => JSON.stringify(controller.state())).not.toThrow();
+
+    await controller.act("run.resolveApproval", { runId, approvalId, decision: "deny" });
+    await controller.idle();
     expect(controller.state().run).toBeUndefined();
   });
 

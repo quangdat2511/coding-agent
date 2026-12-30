@@ -93,7 +93,7 @@ type Approval = NonNullable<NonNullable<ToolResult["metadata"]>["approval"]>;
 interface ApprovalDecision {
   readonly decision: "allow" | "deny";
   readonly reason?: string;
-  readonly decidedBy?: ApprovalDecider;
+  readonly decidedBy: ApprovalDecider;
 }
 
 interface PendingApprovalResolver {
@@ -119,8 +119,8 @@ const normalizeReason = (reason?: string): string | undefined => {
 
 const denialResult = (
   { id, name }: QueuedToolCall,
-  rawReason?: string,
-  decidedBy: ApprovalDecider = "user",
+  rawReason: string | undefined,
+  decidedBy: ApprovalDecider,
 ): ToolResult => {
   const reason = normalizeReason(rawReason);
   const denied = `approval denied by ${decidedBy}`;
@@ -519,6 +519,7 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
       pendingApproval = undefined;
       resolve({
         decision: "deny",
+        decidedBy: isCancel ? "user" : "policy",
         ...(isCancel ? { reason: "cancelled" } : { reason: mode.failure.message }),
       });
     }
@@ -839,7 +840,7 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
     const breach = guard.checkBeforeToolExecution(state.counters);
     if (breach !== undefined) {
       breachLimit(breach);
-      return { decision: "deny", reason: "run limit reached" };
+      return { decision: "deny", reason: "run limit reached", decidedBy: "policy" };
     }
     const approvalId = config.ids.next("approval");
     const resolver = Promise.withResolvers<ApprovalDecision>();
@@ -967,7 +968,7 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
         } else {
           const approval: Approval = {
             status: "allowed",
-            decidedBy: decision.decidedBy ?? "user",
+            decidedBy: decision.decidedBy,
             ...(decision.reason === undefined ? {} : { reason: decision.reason }),
           };
           const executed = await executeUnlessStopped(

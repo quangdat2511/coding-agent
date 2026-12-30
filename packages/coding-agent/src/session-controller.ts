@@ -1730,6 +1730,21 @@ export function createSessionController(options: SessionControllerOptions): Sess
     }
   }
 
+  // Preflight checks the input before `prepare`, not the input that `prepare` returns. An
+  // Extension's tool can return one that is circular or holds a BigInt, which no JSON state can
+  // hold (ADR 0009 §7.1), so such an input shows the model's own arguments instead.
+  function jsonArguments(input: unknown, raw: string): JsonValue {
+    try {
+      return JSON.parse(JSON.stringify(input)) as JsonValue;
+    } catch {
+      try {
+        return JSON.parse(raw) as JsonValue;
+      } catch {
+        return raw;
+      }
+    }
+  }
+
   // The open Approval comes from the run's state, which alone holds the arguments and the change.
   // When the state has moved past it, it closed already and its approval_resolved follows.
   function followApproval(current: ActiveRun, event: RunEvent): boolean {
@@ -1747,8 +1762,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
       toolCallId: event.data.toolCallId,
       summary: event.data.summary,
       toolName: state.toolCall.name,
-      // Preflight checked the input against the tool's JSON schema, so it is JSON.
-      arguments: state.approval.input as JsonValue,
+      arguments: jsonArguments(state.approval.input, state.toolCall.arguments),
       paths: [...state.approval.paths],
       ...(state.approval.change === undefined ? {} : { change: { ...state.approval.change } }),
     };

@@ -131,6 +131,9 @@
                 },
                 "reason": {
                   "type": "string"
+                },
+                "decidedBy": {
+                  "$ref": "#/definitions/ApprovalDecider"
                 }
               },
               "required": ["runId", "approvalId", "decision"],
@@ -490,6 +493,10 @@
     "QueuedKind": {
       "type": "string",
       "enum": ["steer", "followUp"]
+    },
+    "ApprovalDecider": {
+      "type": "string",
+      "enum": ["user", "policy"]
     },
     "ProjectTrustChoice": {
       "type": "string",
