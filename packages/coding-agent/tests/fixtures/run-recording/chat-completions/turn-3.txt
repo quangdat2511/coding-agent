@@ -1,0 +1,10 @@
+data: {"id":"gw-recorded-3","object":"chat.completion.chunk","created":1794816003,"model":"deepseek-v4.1-flash","choices":[{"index":0,"finish_reason":null,"delta":{"role":"assistant","content":""}}]}
+
+data: {"id":"gw-recorded-3","object":"chat.completion.chunk","created":1794816003,"model":"deepseek-v4.1-flash","choices":[{"index":0,"finish_reason":null,"delta":{"content":"`slugify` now drops punctuation: I ad"}}]}
+
+data: {"id":"gw-recorded-3","object":"chat.completion.chunk","created":1794816003,"model":"deepseek-v4.1-flash","choices":[{"index":0,"finish_reason":null,"delta":{"content":"ded one `replace` in `src/slugify.ts`."}}]}
+
+data: {"id":"gw-recorded-3","object":"chat.completion.chunk","created":1794816003,"model":"deepseek-v4.1-flash","choices":[{"index":0,"finish_reason":"stop","delta":{}}],"usage":{"prompt_tokens":2303,"completion_tokens":63,"total_tokens":2366,"prompt_tokens_details":{"cached_tokens":2000},"completion_tokens_details":{"reasoning_tokens":0},"cost":0}}
+
+data: [DONE]
+

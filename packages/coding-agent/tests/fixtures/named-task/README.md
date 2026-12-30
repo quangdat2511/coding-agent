@@ -68,6 +68,9 @@ Google's stream format: a `bash` call that prints whether `GOOGLE_API_KEY` is se
 answer. `tests/cli.test.ts` replays them with a verification command that prints the same, to show
 that neither child gets the credential.
 
+`tests/run-recording.test.ts` runs a task of its own on a copy of `repo/`, so a change to `repo/` also
+makes [its recording](../run-recording/README.md) stale.
+
 ## Recording the responses again
 
 Record `../google/named-task/` again only after a deliberate change to `task.md` or `repo/`, or

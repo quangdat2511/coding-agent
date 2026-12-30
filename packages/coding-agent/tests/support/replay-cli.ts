@@ -8,9 +8,19 @@ import { REPLAY_FIXTURES_ENV_VAR, SENT_REQUESTS_ENV_VAR } from "./recorded-provi
 
 const bin = join(import.meta.dir, "..", "..", "src", "cli.ts");
 const replayProvider = join(import.meta.dir, "replay-provider.ts");
+const fixedClockAndIds = join(import.meta.dir, "fixed-clock-and-ids.ts");
 
 // The command line up to the arguments of the run, which the test adds.
 export const replayCli: readonly string[] = [...bunLikeShebang, "--preload", replayProvider, bin];
+
+export const fixedClockReplayCli: readonly string[] = [
+  ...bunLikeShebang,
+  "--preload",
+  replayProvider,
+  "--preload",
+  fixedClockAndIds,
+  bin,
+];
 
 export const replayModelFlags: readonly string[] = [
   "--provider",

@@ -1612,6 +1612,9 @@ ADR 0005 §3 has no flag for that. The injection uses Bun, not Coding Agent:
   `src/clock-and-ids.ts`, which supplies the Agent Run's clock and identifiers, the time in
   `result.json` and a Session's creation time, with a clock that never moves and identifiers that
   count from 1. Two replays then log the same times and identifiers.
+- `tests/run-recording.test.ts` compares the request bodies and `events.jsonl` of three runs with a
+  committed recording. A change of either fails it until the recording is updated
+  ([how](tests/fixtures/run-recording/README.md)).
 
 A `BUN_OPTIONS` variable would remove even the Bun flag. It was rejected, because its quoting is
 fragile. Bun 1.3.14 silently skips a quoted preload path that contains a space, and only a

@@ -1,0 +1,809 @@
+[
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 1,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "run_started",
+    "data": {
+      "task": {
+        "objective": "Make `slugify` drop punctuation.\n
+"
+      },
+      "carriedMessages": 0
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 2,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "model_turn_started",
+    "data": {
+      "modelTurnId": "model_turn-1",
+      "index": 0,
+      "model": {
+        "id": "claude-haiku-4-5",
+        "name": "Claude Haiku 4.5 (latest)",
+        "provider": "anthropic",
+        "contextWindow": 200000,
+        "maxOutputTokens": 64000,
+        "cost": {
+          "input": 1,
+          "output": 5,
+          "cacheRead": 0.1,
+          "cacheWrite": 1.25
+        },
+        "promptCache": {
+          "short": 300,
+          "long": 3600
+        }
+      }
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 3,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "assistant_message_started",
+    "data": {
+      "modelTurnId": "model_turn-1",
+      "messageId": "assistant_message-1"
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 6,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "assistant_message_completed",
+    "data": {
+      "messageId": "assistant_message-1",
+      "outcome": "completed",
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "reasoning",
+            "text": "I should see the function and whether it has a test.",
+            "signature": "recorded-signature-1/+=",
+            "api": "messages"
+          },
+          {
+            "type": "text",
+            "text": "Plan:\n
+1. Read `src/slugify.ts` and look for a test.\n
+2. Drop punctuation in `slugify`.\n
+3. Check the file."
+          },
+          {
+            "type": "tool_call",
+            "toolCallId": "toolu_recorded_1_1",
+            "name": "read",
+            "arguments": "{\"path\":\"src/slugify.ts\"}"
+          },
+          {
+            "type": "tool_call",
+            "toolCallId": "toolu_recorded_1_2",
+            "name": "bash",
+            "arguments": "{\"command\":\"test -f src/slugify.test.ts\"}"
+          }
+        ],
+        "model": "claude-haiku-4-5",
+        "finishReason": {
+          "reason": "tool_call",
+          "rawReason": "tool_use"
+        },
+        "usage": {
+          "inputTokens": 41,
+          "outputTokens": 61,
+          "cachedInputTokens": 0,
+          "cacheWriteTokens": 300,
+          "cacheWrite1hTokens": 0,
+          "raw": {
+            "input_tokens": 41,
+            "cache_creation_input_tokens": 300,
+            "cache_read_input_tokens": 0,
+            "cache_creation": {
+              "ephemeral_5m_input_tokens": 300,
+              "ephemeral_1h_input_tokens": 0
+            },
+            "output_tokens": 61
+          },
+          "cost": {
+            "input": 0.000041,
+            "output": 0.00030500000000000004,
+            "cacheRead": 0,
+            "cacheWrite": 0.000375,
+            "total": 0.0007210000000000001
+          }
+        }
+      }
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 7,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "tool_call_queued",
+    "data": {
+      "modelTurnId": "model_turn-1",
+      "queueIndex": 0,
+      "toolCall": {
+        "id": "tool_call-1",
+        "providerId": "toolu_recorded_1_1",
+        "name": "read",
+        "arguments": "{\"path\":\"src/slugify.ts\"}"
+      }
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 8,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "tool_call_queued",
+    "data": {
+      "modelTurnId": "model_turn-1",
+      "queueIndex": 1,
+      "toolCall": {
+        "id": "tool_call-2",
+        "providerId": "toolu_recorded_1_2",
+        "name": "bash",
+        "arguments": "{\"command\":\"test -f src/slugify.test.ts\"}"
+      }
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 9,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "tool_execution_started",
+    "data": {
+      "toolCallId": "tool_call-1",
+      "mutation": "read_only"
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 10,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "tool_call_completed",
+    "data": {
+      "toolCallId": "tool_call-1",
+      "outcome": "succeeded",
+      "result": {
+        "toolCallId": "tool_call-1",
+        "toolName": "read",
+        "content": "\"<repo>/src/slugify.ts\" (lines 1-3 of 3)\n
+1 | export function slugify(title: string): string {\n
+2 |   return title.trim().toLowerCase().replace(/\\s+/g, \"-\");\n
+3 | }",
+        "isError": false,
+        "metadata": {
+          "durationMs": 0
+        }
+      }
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 11,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "approval_requested",
+    "data": {
+      "approvalId": "approval-1",
+      "toolCallId": "tool_call-2",
+      "summary": "run \"test -f src/slugify.test.ts\"",
+      "policy": "auto-approve"
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 12,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "approval_resolved",
+    "data": {
+      "approvalId": "approval-1",
+      "toolCallId": "tool_call-2",
+      "status": "auto_approved",
+      "decidedBy": "policy"
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 13,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "tool_execution_started",
+    "data": {
+      "toolCallId": "tool_call-2",
+      "mutation": "mutating"
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 14,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "tool_call_completed",
+    "data": {
+      "toolCallId": "tool_call-2",
+      "outcome": "failed",
+      "result": {
+        "toolCallId": "tool_call-2",
+        "toolName": "bash",
+        "content": "(no output)\n
+[exit code: 1; partial changes may remain]",
+        "isError": true,
+        "error": {
+          "code": "NON_ZERO_EXIT",
+          "message": "(no output)\n
+[exit code: 1; partial changes may remain]"
+        },
+        "metadata": {
+          "durationMs": 0,
+          "approval": {
+            "status": "auto_approved",
+            "decidedBy": "policy"
+          }
+        }
+      }
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 15,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "model_turn_completed",
+    "data": {
+      "modelTurnId": "model_turn-1",
+      "outcome": "completed",
+      "usage": {
+        "inputTokens": 41,
+        "outputTokens": 61,
+        "cachedInputTokens": 0,
+        "cacheWriteTokens": 300,
+        "cacheWrite1hTokens": 0,
+        "cost": {
+          "input": 0.000041,
+          "output": 0.00030500000000000004,
+          "cacheRead": 0,
+          "cacheWrite": 0.000375,
+          "total": 0.0007210000000000001
+        }
+      },
+      "subscriptionBacked": false
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 16,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "model_turn_started",
+    "data": {
+      "modelTurnId": "model_turn-2",
+      "index": 1,
+      "model": {
+        "id": "claude-haiku-4-5",
+        "name": "Claude Haiku 4.5 (latest)",
+        "provider": "anthropic",
+        "contextWindow": 200000,
+        "maxOutputTokens": 64000,
+        "cost": {
+          "input": 1,
+          "output": 5,
+          "cacheRead": 0.1,
+          "cacheWrite": 1.25
+        },
+        "promptCache": {
+          "short": 300,
+          "long": 3600
+        }
+      }
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 17,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "assistant_message_started",
+    "data": {
+      "modelTurnId": "model_turn-2",
+      "messageId": "assistant_message-2"
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 20,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "assistant_message_completed",
+    "data": {
+      "messageId": "assistant_message-2",
+      "outcome": "completed",
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "reasoning",
+            "text": "There is no test. One more replace is enough.",
+            "signature": "recorded-signature-2/+=",
+            "api": "messages"
+          },
+          {
+            "type": "text",
+            "text": "There is no test file. I'll change `slugify`."
+          },
+          {
+            "type": "tool_call",
+            "toolCallId": "toolu_recorded_2_1",
+            "name": "edit",
+            "arguments": "{\"path\":\"src/slugify.ts\",\"edits\":[{\"oldText\":\".toLowerCase()\",\"newText\":\".toLowerCase().replace(/[^\\\\w\\\\s-]/g, \\\"\\\")\"}]}"
+          },
+          {
+            "type": "tool_call",
+            "toolCallId": "toolu_recorded_2_2",
+            "name": "bash",
+            "arguments": "{\"command\":\"cat src/slugify.ts\"}"
+          }
+        ],
+        "model": "claude-haiku-4-5",
+        "finishReason": {
+          "reason": "tool_call",
+          "rawReason": "tool_use"
+        },
+        "usage": {
+          "inputTokens": 42,
+          "outputTokens": 62,
+          "cachedInputTokens": 2000,
+          "cacheWriteTokens": 600,
+          "cacheWrite1hTokens": 0,
+          "raw": {
+            "input_tokens": 42,
+            "cache_creation_input_tokens": 600,
+            "cache_read_input_tokens": 2000,
+            "cache_creation": {
+              "ephemeral_5m_input_tokens": 600,
+              "ephemeral_1h_input_tokens": 0
+            },
+            "output_tokens": 62
+          },
+          "cost": {
+            "input": 0.000042,
+            "output": 0.00031,
+            "cacheRead": 0.0002,
+            "cacheWrite": 0.00075,
+            "total": 0.001302
+          }
+        }
+      }
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 21,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "tool_call_queued",
+    "data": {
+      "modelTurnId": "model_turn-2",
+      "queueIndex": 0,
+      "toolCall": {
+        "id": "tool_call-3",
+        "providerId": "toolu_recorded_2_1",
+        "name": "edit",
+        "arguments": "{\"path\":\"src/slugify.ts\",\"edits\":[{\"oldText\":\".toLowerCase()\",\"newText\":\".toLowerCase().replace(/[^\\\\w\\\\s-]/g, \\\"\\\")\"}]}"
+      }
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 22,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "tool_call_queued",
+    "data": {
+      "modelTurnId": "model_turn-2",
+      "queueIndex": 1,
+      "toolCall": {
+        "id": "tool_call-4",
+        "providerId": "toolu_recorded_2_2",
+        "name": "bash",
+        "arguments": "{\"command\":\"cat src/slugify.ts\"}"
+      }
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 23,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "approval_requested",
+    "data": {
+      "approvalId": "approval-2",
+      "toolCallId": "tool_call-3",
+      "summary": "Apply 1 requested edit to \"src/slugify.ts\"",
+      "policy": "auto-approve"
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 24,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "approval_resolved",
+    "data": {
+      "approvalId": "approval-2",
+      "toolCallId": "tool_call-3",
+      "status": "auto_approved",
+      "decidedBy": "policy"
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 25,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "tool_execution_started",
+    "data": {
+      "toolCallId": "tool_call-3",
+      "mutation": "mutating"
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 26,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "tool_call_completed",
+    "data": {
+      "toolCallId": "tool_call-3",
+      "outcome": "succeeded",
+      "result": {
+        "toolCallId": "tool_call-3",
+        "toolName": "edit",
+        "content": "\"<repo>/src/slugify.ts\" (1 replacement applied)",
+        "isError": false,
+        "metadata": {
+          "durationMs": 0,
+          "approval": {
+            "status": "auto_approved",
+            "decidedBy": "policy"
+          }
+        }
+      }
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 27,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "approval_requested",
+    "data": {
+      "approvalId": "approval-3",
+      "toolCallId": "tool_call-4",
+      "summary": "run \"cat src/slugify.ts\"",
+      "policy": "auto-approve"
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 28,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "approval_resolved",
+    "data": {
+      "approvalId": "approval-3",
+      "toolCallId": "tool_call-4",
+      "status": "auto_approved",
+      "decidedBy": "policy"
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 29,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "tool_execution_started",
+    "data": {
+      "toolCallId": "tool_call-4",
+      "mutation": "mutating"
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 31,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "tool_call_completed",
+    "data": {
+      "toolCallId": "tool_call-4",
+      "outcome": "succeeded",
+      "result": {
+        "toolCallId": "tool_call-4",
+        "toolName": "bash",
+        "content": "export function slugify(title: string): string {\n
+  return title.trim().toLowerCase().replace(/[^\\w\\s-]/g, \"\").replace(/\\s+/g, \"-\");\n
+}\n
+[exit code: 0]",
+        "isError": false,
+        "metadata": {
+          "durationMs": 0,
+          "approval": {
+            "status": "auto_approved",
+            "decidedBy": "policy"
+          }
+        }
+      }
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 32,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "model_turn_completed",
+    "data": {
+      "modelTurnId": "model_turn-2",
+      "outcome": "completed",
+      "usage": {
+        "inputTokens": 42,
+        "outputTokens": 62,
+        "cachedInputTokens": 2000,
+        "cacheWriteTokens": 600,
+        "cacheWrite1hTokens": 0,
+        "cost": {
+          "input": 0.000042,
+          "output": 0.00031,
+          "cacheRead": 0.0002,
+          "cacheWrite": 0.00075,
+          "total": 0.001302
+        }
+      },
+      "subscriptionBacked": false
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 33,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "model_turn_started",
+    "data": {
+      "modelTurnId": "model_turn-3",
+      "index": 2,
+      "model": {
+        "id": "claude-haiku-4-5",
+        "name": "Claude Haiku 4.5 (latest)",
+        "provider": "anthropic",
+        "contextWindow": 200000,
+        "maxOutputTokens": 64000,
+        "cost": {
+          "input": 1,
+          "output": 5,
+          "cacheRead": 0.1,
+          "cacheWrite": 1.25
+        },
+        "promptCache": {
+          "short": 300,
+          "long": 3600
+        }
+      }
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 34,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "assistant_message_started",
+    "data": {
+      "modelTurnId": "model_turn-3",
+      "messageId": "assistant_message-3"
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 37,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "assistant_message_completed",
+    "data": {
+      "messageId": "assistant_message-3",
+      "outcome": "completed",
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "`slugify` now drops punctuation: I added one `replace` in `src/slugify.ts`."
+          }
+        ],
+        "model": "claude-haiku-4-5",
+        "finishReason": {
+          "reason": "end_turn",
+          "rawReason": "end_turn"
+        },
+        "usage": {
+          "inputTokens": 43,
+          "outputTokens": 63,
+          "cachedInputTokens": 4000,
+          "cacheWriteTokens": 900,
+          "cacheWrite1hTokens": 0,
+          "raw": {
+            "input_tokens": 43,
+            "cache_creation_input_tokens": 900,
+            "cache_read_input_tokens": 4000,
+            "cache_creation": {
+              "ephemeral_5m_input_tokens": 900,
+              "ephemeral_1h_input_tokens": 0
+            },
+            "output_tokens": 63
+          },
+          "cost": {
+            "input": 0.000042999999999999995,
+            "output": 0.000315,
+            "cacheRead": 0.0004,
+            "cacheWrite": 0.0011250000000000001,
+            "total": 0.0018830000000000001
+          }
+        }
+      }
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 38,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "candidate_completion_detected",
+    "data": {
+      "modelTurnId": "model_turn-3",
+      "messageId": "assistant_message-3"
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 39,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "model_turn_completed",
+    "data": {
+      "modelTurnId": "model_turn-3",
+      "outcome": "completed",
+      "usage": {
+        "inputTokens": 43,
+        "outputTokens": 63,
+        "cachedInputTokens": 4000,
+        "cacheWriteTokens": 900,
+        "cacheWrite1hTokens": 0,
+        "cost": {
+          "input": 0.000042999999999999995,
+          "output": 0.000315,
+          "cacheRead": 0.0004,
+          "cacheWrite": 0.0011250000000000001,
+          "total": 0.0018830000000000001
+        }
+      },
+      "subscriptionBacked": false
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 40,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "verification_started",
+    "data": {
+      "verificationId": "verification-1",
+      "candidate": {
+        "modelTurnId": "model_turn-3",
+        "messageId": "assistant_message-3"
+      }
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 41,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "verification_completed",
+    "data": {
+      "verificationId": "verification-1",
+      "outcome": "succeeded",
+      "evidence": [
+        {
+          "type": "no_command_configured",
+          "workspaceChanged": true
+        }
+      ]
+    }
+  },
+  {
+    "schemaVersion": 2,
+    "runId": "run-1",
+    "sequence": 42,
+    "occurredAt": "2026-01-01T00:00:00.000Z",
+    "type": "run_settled",
+    "data": {
+      "result": {
+        "outcome": "succeeded",
+        "finalMessage": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "`slugify` now drops punctuation: I added one `replace` in `src/slugify.ts`."
+            }
+          ],
+          "model": "claude-haiku-4-5",
+          "finishReason": {
+            "reason": "end_turn",
+            "rawReason": "end_turn"
+          },
+          "usage": {
+            "inputTokens": 43,
+            "outputTokens": 63,
+            "cachedInputTokens": 4000,
+            "cacheWriteTokens": 900,
+            "cacheWrite1hTokens": 0,
+            "raw": {
+              "input_tokens": 43,
+              "cache_creation_input_tokens": 900,
+              "cache_read_input_tokens": 4000,
+              "cache_creation": {
+                "ephemeral_5m_input_tokens": 900,
+                "ephemeral_1h_input_tokens": 0
+              },
+              "output_tokens": 63
+            },
+            "cost": {
+              "input": 0.000042999999999999995,
+              "output": 0.000315,
+              "cacheRead": 0.0004,
+              "cacheWrite": 0.0011250000000000001,
+              "total": 0.0018830000000000001
+            }
+          }
+        },
+        "verification": {
+          "outcome": "succeeded",
+          "evidence": [
+            {
+              "type": "no_command_configured",
+              "workspaceChanged": true
+            }
+          ]
+        },
+        "usage": {
+          "inputTokens": 126,
+          "outputTokens": 186,
+          "cachedInputTokens": 6000,
+          "cacheWriteTokens": 1800,
+          "cacheWrite1hTokens": 0,
+          "cost": {
+            "input": 0.000126,
+            "output": 0.00093,
+            "cacheRead": 0.0006000000000000001,
+            "cacheWrite": 0.0022500000000000003,
+            "total": 0.003906
+          }
+        },
+        "workspaceChanged": true,
+        "partialChangesPossible": true,
+        "lastSequence": 42
+      }
+    }
+  }
+]

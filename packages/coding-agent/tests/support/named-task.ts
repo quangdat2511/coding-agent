@@ -5,7 +5,7 @@ const fixtures = join(import.meta.dir, "..", "fixtures");
 const namedTask = join(fixtures, "named-task");
 
 // Each turn-<n>.txt of a recording below tests/fixtures/, in turn order.
-function recordedTurns(recording: string): string[] {
+export function recordedTurns(recording: string): string[] {
   const turns = readdirSync(join(fixtures, recording))
     .flatMap((name) => /^turn-(\d+)\.txt$/.exec(name)?.[1] ?? [])
     .map(Number)

@@ -9,6 +9,7 @@ import {
   providerFetch,
   RELEASE_FILE_ENV_VAR,
   REPLAY_FIXTURES_ENV_VAR,
+  REPLAY_NAMING_ENV_VAR,
   type Respond,
   replay,
   replayRejection,
@@ -55,7 +56,8 @@ const respond: Respond =
 
 // Only requests over the network get a recorded answer.
 const original = globalThis.fetch;
-const replaying = providerFetch(respond);
+const naming = process.env[REPLAY_NAMING_ENV_VAR] === "1" ? { respond } : {};
+const replaying = providerFetch(respond, [], naming);
 globalThis.fetch = Object.assign(
   (input: string | URL | Request, init?: RequestInit) => {
     return isDataUrl(input) ? original(input, init) : replaying(input, init);

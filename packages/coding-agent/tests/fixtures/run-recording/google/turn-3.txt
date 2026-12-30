@@ -1,0 +1,6 @@
+data: {"candidates":[{"content":{"parts":[{"text":"`slugify` now drops punctuation: I ad"}],"role":"model"},"index":0}],"usageMetadata":{"promptTokenCount":2303,"candidatesTokenCount":63,"totalTokenCount":2406,"cachedContentTokenCount":2000,"thoughtsTokenCount":40},"modelVersion":"gemini-3.5-flash-lite","responseId":"recorded-3"}
+
+data: {"candidates":[{"content":{"parts":[{"text":"ded one `replace` in `src/slugify.ts`."}],"role":"model"},"index":0}],"usageMetadata":{"promptTokenCount":2303,"candidatesTokenCount":63,"totalTokenCount":2406,"cachedContentTokenCount":2000,"thoughtsTokenCount":40},"modelVersion":"gemini-3.5-flash-lite","responseId":"recorded-3"}
+
+data: {"candidates":[{"content":{"parts":[{"text":""}],"role":"model"},"finishReason":"STOP","index":0}],"usageMetadata":{"promptTokenCount":2303,"candidatesTokenCount":63,"totalTokenCount":2406,"cachedContentTokenCount":2000,"thoughtsTokenCount":40},"modelVersion":"gemini-3.5-flash-lite","responseId":"recorded-3"}
+

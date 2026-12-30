@@ -37,6 +37,9 @@ export const REPLAY_FIXTURES_ENV_VAR = "CODING_AGENT_TEST_REPLAY_FIXTURES";
 // Read by replay-provider.ts: a directory to write each request body to, as request-<n>.json.
 export const SENT_REQUESTS_ENV_VAR = "CODING_AGENT_TEST_SENT_REQUESTS_DIR";
 
+// Read by replay-provider.ts: `1` writes and answers a naming request like any other request.
+export const REPLAY_NAMING_ENV_VAR = "CODING_AGENT_TEST_REPLAY_NAMING";
+
 export function inOrder(responses: readonly Respond[]): Respond {
   const remaining = [...responses];
   return (request) => {
