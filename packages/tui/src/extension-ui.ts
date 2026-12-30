@@ -184,6 +184,45 @@ export function loginOverlay(login: LoginDialog): OverlayDialog {
       options: login.providers.map(({ id, name }) => ({ label: name, value: id })),
     };
   }
+  if (login.kind === "method") {
+    return {
+      kind: "select",
+      dialogId,
+      loginId,
+      title: `Sign in to ${login.providerName}`,
+      options: [
+        { label: "Open browser", value: "oauth" },
+        { label: "Enter API key", value: "api_key" },
+      ],
+    };
+  }
+  if (login.kind === "replace") {
+    const previous =
+      login.replacing === "api_key"
+        ? "API key"
+        : login.replacing === "oauth"
+          ? "OAuth sign-in"
+          : "invalid sign-in";
+    return {
+      kind: "select",
+      dialogId,
+      loginId,
+      title: `Replace the saved ${previous} for ${login.providerName}?`,
+      options: [
+        { label: "Cancel", value: "cancel" },
+        { label: `Replace saved ${previous}`, value: "replace" },
+      ],
+    };
+  }
+  if (login.kind === "apiKey") {
+    return {
+      kind: "input",
+      dialogId,
+      loginId,
+      title: `Enter API key for ${login.providerName}`,
+      placeholder: "API key (hidden)",
+    };
+  }
   const { url, exchanging, problem } = login;
   return {
     kind: "signIn",
@@ -419,7 +458,12 @@ export function dialogView(
     }
     case "input": {
       const layout = dialogFieldLayout(dialog, geometry);
-      const view = editorView(state.editor, layout ?? { kind: "row", columns: 1 });
+      // Only the local editor holds the key. Mask before computing any display rows.
+      const editor =
+        dialog.loginId === undefined
+          ? state.editor
+          : { ...state.editor, text: "•".repeat(state.editor.text.length) };
+      const view = editorView(editor, layout ?? { kind: "row", columns: 1 });
       const title = clip(textRows("title", dialog.title, textColumns), available - 1, textColumns);
       const empty = state.editor.text === "";
       const shown = empty ? oneRow(dialog.placeholder ?? "") : (view.rows[0] ?? "");

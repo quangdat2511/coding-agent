@@ -221,6 +221,10 @@ reused), and OAuth token compatibility with `https://api.x.ai/v1/chat/completion
 unverified. `xai-device` stays disabled (`enabled: false`), `/login xai` keeps its refusal and
 `XAI_API_KEY` Environment Credential alternative, and no new API adapter is added.
 
+**Amendment (CDA-426).** The refusal above applies to xAI OAuth only. All six built-in Model
+Providers accept literal API keys via `/login` (ADR 0024). Only OpenRouter also offers browser
+sign-in. No disabled OAuth flow is enabled by API-key support.
+
 **Amendment (CDA-354).** `Model` carries optional `contextWindow`, `maxOutputTokens`, and
 `thinkingLevels` metadata. AI exports shared structural schemas and the pure
 `checkComposedModel` validation contract. Provider construction validates declared metadata, and

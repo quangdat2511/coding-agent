@@ -1,16 +1,19 @@
 import {
   createOpenRouterLoginFlow,
-  PROVIDER_CREDENTIAL_ENV_VARS_BY_PROVIDER,
   type ProviderLoginFlow,
   type ProviderLoginRunner,
   providerLoginFlows,
 } from "@coding-agent/ai";
 import {
   type CredentialsFileUpdate,
+  isApiKeyLiteral,
+  type LoginKind,
   readCredentialsFileToChange,
   removeProviderLogin,
+  saveApiKeyLogin,
   saveProviderLogin,
 } from "./credentials-file.ts";
+import { SHORT_CREDENTIAL_THRESHOLD } from "./diagnostics.ts";
 import type { ProviderDirectoryStartup } from "./provider-directory.ts";
 import { isProviderId } from "./run-config.ts";
 
@@ -26,6 +29,22 @@ export type LoginDialog =
       readonly loginId: string;
       readonly command: LoginCommand;
       readonly providers: readonly { readonly id: string; readonly name: string }[];
+    }
+  | {
+      readonly kind: "method";
+      readonly loginId: string;
+      readonly providerName: string;
+    }
+  | {
+      readonly kind: "replace";
+      readonly loginId: string;
+      readonly providerName: string;
+      readonly replacing: LoginKind;
+    }
+  | {
+      readonly kind: "apiKey";
+      readonly loginId: string;
+      readonly providerName: string;
     }
   | {
       readonly kind: "signIn";
@@ -55,7 +74,7 @@ export interface ProviderLogins {
   ): { readonly ok: true } | { readonly ok: false; readonly message: string };
   active(): boolean;
   dialog(): LoginDialog | undefined;
-  // Answers the dialog: a provider id, a pasted code or URL, or null to cancel.
+  // Answers the dialog: a selection, an API key, a pasted code or URL, or null to cancel.
   resolve(loginId: string, value: string | null): boolean;
   cancel(): void;
   idle(): Promise<void>;
@@ -76,13 +95,6 @@ interface Running {
   dialog?: LoginDialog;
   answer?: PromiseWithResolvers<string>;
 }
-
-// Why a flow that exists is off (CDA-267).
-const GATED: Readonly<Record<string, string>> = {
-  xai: "Signing in to xAI is off until xAI is confirmed to accept sign-in tokens on its API and to let Coding Agent register its own client.",
-  openai:
-    "Signing in to OpenAI is off: it needs the Responses API, which Coding Agent does not support yet, and OpenAI limits it to participating apps.",
-};
 
 const unreadable = (command: LoginCommand): string =>
   command === "login"
@@ -105,23 +117,21 @@ export function createProviderLogins(options: ProviderLoginsOptions): ProviderLo
   const enabledFlows = (): readonly ProviderLoginFlow[] =>
     providerLoginFlows.filter((flow) => flow.enabled && runners[flow.id] !== undefined);
 
+  const keyProviders = (): readonly string[] =>
+    startup.owner.reader
+      .snapshot()
+      .providers.map(({ id }) => id)
+      .filter(isProviderId);
+
   function unavailable(command: LoginCommand, providerId: string): string {
     const provider = providerOf(providerId);
     if (provider === undefined) {
-      const known = enabledFlows().map((flow) => flow.providerId);
+      const known = keyProviders();
       return `Unknown Model Provider "${providerId}". You can sign in to: ${known.join(", ")}.`;
     }
     const { name } = provider;
     if (command === "logout") return `${name} has no sign-in to remove.`;
-    if (!isProviderId(providerId)) {
-      return `${name} has no sign-in. Set its credential where it is declared.`;
-    }
-    const variables = PROVIDER_CREDENTIAL_ENV_VARS_BY_PROVIDER[providerId].join(" or ");
-    const instead = `Set ${variables} instead.`;
-    if (providerId === "anthropic") {
-      return `Anthropic does not let other apps sign in with a Claude subscription. ${instead}`;
-    }
-    return `${GATED[providerId] ?? `${name} has no sign-in.`} ${instead}`;
+    return `${name} has no sign-in. Set its credential where it is declared.`;
   }
 
   function show(current: Running, dialog: LoginDialog | undefined): void {
@@ -142,21 +152,28 @@ export function createProviderLogins(options: ProviderLoginsOptions): ProviderLo
     });
   }
 
+  async function prompt(current: Running, dialog: LoginDialog): Promise<string> {
+    const answered = ask(current, current.abort.signal);
+    show(current, dialog);
+    const value = await answered;
+    show(current, undefined);
+    current.abort.signal.throwIfAborted();
+    return value;
+  }
+
   async function pickProvider(
     current: Running,
     command: LoginCommand,
     ids: readonly string[],
   ): Promise<string> {
-    const answered = ask(current, current.abort.signal);
-    show(current, {
+    const picked = await prompt(current, {
       kind: "provider",
       loginId: `login-${++nextId}`,
       command,
       providers: ids.map((id) => ({ id, name: nameOf(id) })),
     });
-    const picked = await answered;
+
     if (!ids.includes(picked)) throw new Error("The answer names no listed provider");
-    show(current, undefined);
     return picked;
   }
 
@@ -176,20 +193,68 @@ export function createProviderLogins(options: ProviderLoginsOptions): ProviderLo
   async function signIn(current: Running, given: string | undefined): Promise<void> {
     const { host, abort } = current;
     // Checked first, so no key is made that could not be saved.
-    if ((await readCredentialsFileToChange(home)).status === "file_error") {
+    const file = await readCredentialsFileToChange(home);
+    if (file.status === "file_error") {
       host.notice(unreadable("login"), "warning");
       return;
     }
-    const providerId =
-      given ??
-      (await pickProvider(
-        current,
-        "login",
-        enabledFlows().map((flow) => flow.providerId),
-      ));
+    const providerId = given ?? (await pickProvider(current, "login", keyProviders()));
+    const name = nameOf(providerId);
     const flow = enabledFlows().find((candidate) => candidate.providerId === providerId);
+    const method =
+      flow === undefined
+        ? "api_key"
+        : await prompt(current, {
+            kind: "method",
+            loginId: `login-${++nextId}`,
+            providerName: name,
+          });
+    if (method !== "api_key" && method !== "oauth") return;
+    const previous =
+      file.status === "loaded"
+        ? (file.logins.find((entry) => entry.providerId === providerId)?.kind ??
+          (file.invalidProviders.has(providerId) ? "invalid" : undefined))
+        : undefined;
+    if (previous !== undefined && previous !== method) {
+      const answer = await prompt(current, {
+        kind: "replace",
+        loginId: `login-${++nextId}`,
+        providerName: name,
+        replacing: previous,
+      });
+      if (answer !== "replace") return;
+    }
+    abort.signal.throwIfAborted();
+    if (method === "api_key") {
+      const key = await prompt(current, {
+        kind: "apiKey",
+        loginId: `login-${++nextId}`,
+        providerName: name,
+      });
+      abort.signal.throwIfAborted();
+      if (key.length < SHORT_CREDENTIAL_THRESHOLD || !isApiKeyLiteral(key)) {
+        host.notice(
+          `Enter a literal API key of at least ${SHORT_CREDENTIAL_THRESHOLD} characters without spaces, not a command or variable.`,
+          "warning",
+        );
+        return;
+      }
+      const update = await saveApiKeyLogin(home, providerId, key, undefined, previous);
+      finishSignIn(current, providerId, update);
+      return;
+    }
     const runner = flow === undefined ? undefined : runners[flow.id];
     if (runner === undefined) throw new Error("The sign-in is not available");
+    await browserSignIn(current, providerId, runner, previous);
+  }
+
+  async function browserSignIn(
+    current: Running,
+    providerId: string,
+    runner: ProviderLoginRunner,
+    previous: LoginKind | undefined,
+  ) {
+    const { host, abort } = current;
     const name = nameOf(providerId);
     const loginId = `login-${++nextId}`;
     const page = KEYS_PAGES[providerId];
@@ -232,7 +297,23 @@ export function createProviderLogins(options: ProviderLoginsOptions): ProviderLo
     });
     // A save runs to its end, so there is nothing left to cancel. `active()` still holds back runs.
     show(current, undefined);
-    const problem = commit(current, "login", await saveProviderLogin(home, providerId, login));
+    finishSignIn(
+      current,
+      providerId,
+      await saveProviderLogin(home, providerId, login, previous),
+      page,
+    );
+  }
+
+  function finishSignIn(
+    current: Running,
+    providerId: string,
+    update: CredentialsFileUpdate,
+    page?: string,
+  ) {
+    const { host } = current;
+    const name = nameOf(providerId);
+    const problem = commit(current, "login", update);
     if (problem !== undefined) {
       const remove = page === undefined ? "" : ` Delete the new key at ${page}.`;
       host.notice(`The sign-in to ${name} was not saved: ${problem}${remove}`, "error");
@@ -293,10 +374,13 @@ export function createProviderLogins(options: ProviderLoginsOptions): ProviderLo
     start(command, providerId, host) {
       if (running !== undefined) return { ok: false, message: "A sign-in is already open." };
       if (providerId !== undefined) {
-        const flows = command === "login" ? enabledFlows() : providerLoginFlows;
+        const enabled =
+          command === "login"
+            ? keyProviders().includes(providerId)
+            : providerLoginFlows.some((flow) => flow.providerId === providerId);
         const hasStoredLogin =
           command === "logout" && providerOf(providerId)?.credentialStatus.source === "login";
-        if (!hasStoredLogin && !flows.some((flow) => flow.providerId === providerId)) {
+        if (!hasStoredLogin && !enabled) {
           return { ok: false, message: unavailable(command, providerId) };
         }
       }
@@ -330,7 +414,12 @@ export function createProviderLogins(options: ProviderLoginsOptions): ProviderLo
         return true;
       }
       if (running.answer === undefined) return false;
-      running.answer.resolve(value);
+      const answer = running.dialog.kind === "apiKey" ? value.trim() : value;
+      // Short typos would permanently redact ordinary text in every subsequent Session.
+      if (running.dialog.kind === "apiKey" && answer.length >= SHORT_CREDENTIAL_THRESHOLD) {
+        startup.redactor.add({ reveal: () => answer });
+      }
+      running.answer.resolve(answer);
       return true;
     },
     cancel: () => running?.abort.abort(new Error("The sign-in was cancelled")),

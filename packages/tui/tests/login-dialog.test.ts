@@ -165,3 +165,59 @@ describe("the sign-in dialog", () => {
     expect(text()).toContain("Sign in to OpenRouter?");
   });
 });
+
+const API_KEY = { kind: "apiKey", loginId: "key", providerName: "Google" } as const;
+it("masks typed and pasted key material in every terminal write", async () => {
+  const { tui, terminal, calls, text } = mount({ loginDialog: API_KEY });
+  await tui.flush();
+  expect(text()).toContain("API key");
+  await terminal.press("secret", "\u001b[200~paste-key\n\u001b[201~");
+  await tui.flush();
+  expect(text()).toContain("•••••••••••••••");
+  await terminal.press(KEYS.enter);
+  await tui.flush();
+  expect(calls).toEqual([
+    { id: "login.resolve", args: { loginId: "key", value: "secretpaste-key " } },
+  ]);
+  expect(terminal.takeOutput()).not.toMatch(/secret|paste-key/);
+});
+
+it.each([
+  ["Esc", KEYS.escape],
+  ["Ctrl+C", KEYS.ctrlC],
+])("discards the masked API key on %s", async (_name, key) => {
+  const { tui, terminal, calls } = mount({ loginDialog: API_KEY });
+  await terminal.press("discard-secret");
+  await tui.flush();
+  await terminal.press(key);
+  tui.update({ sessionView: [] });
+  await terminal.press("next");
+  await tui.flush();
+  expect(prompt(terminal)).toBe("› next");
+  expect(calls).toEqual([{ id: "login.resolve", args: { loginId: "key", value: null } }]);
+  expect(terminal.takeOutput()).not.toContain("discard-secret");
+});
+
+it("offers API key entry alongside browser sign-in and defaults replacement to cancel", async () => {
+  const { tui, terminal, calls, text } = mount({
+    loginDialog: { ...API_KEY, kind: "method", providerName: "OpenRouter" },
+  });
+  await tui.flush();
+  expect(text()).toContain("Open browser");
+  expect(text()).toContain("Enter API key");
+  await terminal.press(KEYS.down, KEYS.enter);
+  expect(calls.at(-1)?.args).toEqual({ loginId: "key", value: "api_key" });
+  tui.update({
+    sessionView: [],
+    loginDialog: {
+      kind: "replace",
+      loginId: "replace",
+      providerName: "OpenRouter",
+      replacing: "oauth",
+    },
+  });
+  await tui.flush();
+  expect(text()).toContain("Replace the saved OAuth sign-in for OpenRouter?");
+  await terminal.press(KEYS.enter);
+  expect(calls.at(-1)?.args).toEqual({ loginId: "replace", value: "cancel" });
+});

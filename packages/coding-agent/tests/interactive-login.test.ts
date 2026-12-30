@@ -9,6 +9,7 @@ import { awaitIdle, type FakeTui, fakeTui, waitFor } from "./support/fake-tui.ts
 import { withTemporaryDirectory } from "./support/process.ts";
 import { type Respond, withProvider } from "./support/recorded-provider.ts";
 
+const ENTERED = "synthetic-entered-api-key";
 const KEY = "synthetic-openrouter-login-key";
 const ENVIRONMENT_KEY = "synthetic-openrouter-environment-key";
 
@@ -108,7 +109,7 @@ it("signs in, uses the new key for the next run, and goes back after signing out
 
       await runTask(tui, "first");
       expect(await submit(tui, "/login openrouter")).toEqual({ ok: true, handled: true });
-      await waitFor(() => tui.latest().loginDialog !== undefined, "the sign-in dialog");
+      await chooseBrowser(tui);
       const dialog = tui.latest().loginDialog;
       if (dialog?.kind !== "signIn") throw new Error("not a sign-in dialog");
       expect(opened).toEqual([dialog.url]);
@@ -127,6 +128,22 @@ it("signs in, uses the new key for the next run, and goes back after signing out
       });
 
       await runTask(tui, "second");
+      expect((await submit(tui, "/login openrouter")).ok).toBe(true);
+      const answer = async (kind: string, value: string) => {
+        await waitFor(() => tui.latest().loginDialog?.kind === kind, kind);
+        await tui.act("login.resolve", { loginId: tui.latest().loginDialog?.loginId ?? "", value });
+      };
+      await answer("method", "api_key");
+      await answer("replace", "replace");
+      await answer("apiKey", ENTERED);
+      await waitFor(
+        () =>
+          noticesOf(tui.latest()).filter((text) => text === "Signed in to OpenRouter.").length ===
+          2,
+        "API key saved",
+      );
+      expect(opened).toHaveLength(1);
+      await runTask(tui, "using the entered key");
       expect(await submit(tui, "/logout openrouter")).toEqual({ ok: true, handled: true });
       await waitFor(
         () => noticesOf(tui.latest()).some((text) => text.startsWith("Signed out of")),
@@ -137,6 +154,7 @@ it("signs in, uses the new key for the next run, and goes back after signing out
       expect(sent.map(({ headers }) => headers.get("authorization"))).toEqual([
         `Bearer ${ENVIRONMENT_KEY}`,
         `Bearer ${KEY}`,
+        `Bearer ${ENTERED}`,
         `Bearer ${ENVIRONMENT_KEY}`,
       ]);
 
@@ -145,6 +163,7 @@ it("signs in, uses the new key for the next run, and goes back after signing out
     });
     const shown = [...models, ...printed, await filesUnder(home)].join("\n");
     expect(shown).not.toContain(KEY);
+    expect(shown).not.toContain(ENTERED);
     expect(shown).not.toContain(ENVIRONMENT_KEY);
   });
 }, 30_000);
@@ -262,7 +281,7 @@ it("offers the provider's models as soon as the person has signed in", async () 
       });
 
       expect((await submit(tui, "/login openrouter")).ok).toBe(true);
-      await waitFor(() => tui.latest().loginDialog !== undefined, "the sign-in dialog");
+      await chooseBrowser(tui);
       expect((await tui.act("model.select", identity)).ok).toBe(false);
       const loginId = tui.latest().loginDialog?.loginId ?? "";
       await tui.act("login.resolve", { loginId, value: "code" });
@@ -328,9 +347,18 @@ async function withoutModel(
   expect(await exit).toBe(0);
 }
 
+async function chooseBrowser(tui: FakeTui) {
+  await waitFor(() => tui.latest().loginDialog?.kind === "method", "OpenRouter sign-in methods");
+  await tui.act("login.resolve", {
+    loginId: tui.latest().loginDialog?.loginId ?? "",
+    value: "oauth",
+  });
+  await waitFor(() => tui.latest().loginDialog?.kind === "signIn", "the sign-in dialog");
+}
+
 async function signIn(tui: FakeTui): Promise<void> {
   expect(await submit(tui, "/login openrouter")).toEqual({ ok: true, handled: true });
-  await waitFor(() => tui.latest().loginDialog !== undefined, "the sign-in dialog");
+  await chooseBrowser(tui);
   const loginId = tui.latest().loginDialog?.loginId ?? "";
   await tui.act("login.resolve", { loginId, value: "code" });
   await waitFor(
@@ -382,3 +410,35 @@ it("goes from no credential to a finished Agent Run, and opens again after the s
     });
   });
 }, 60_000);
+
+it("saves and removes a literal API key without changing the Session model", async () => {
+  await withTemporaryDirectory(async (directory) => {
+    const home = join(directory, "home");
+    await withoutModel(directory, {}, async (tui) => {
+      expect(await submit(tui, "/login google")).toEqual({ ok: true, handled: true });
+      await waitFor(() => tui.latest().loginDialog?.kind === "apiKey", "masked key prompt");
+      const loginId = tui.latest().loginDialog?.loginId ?? "";
+      await tui.act("login.resolve", { loginId, value: `${KEY} ` });
+      await waitFor(
+        () => noticesOf(tui.latest()).some((text) => text.startsWith("Signed in to")),
+        "saved key",
+      );
+      expect(JSON.parse(await readFile(join(home, "credentials.json"), "utf8")).logins).toEqual({
+        google: { kind: "api_key", key: KEY },
+      });
+      expect(tui.latest().session.model).toBeUndefined();
+      expect(JSON.stringify(tui.latest())).not.toContain(KEY);
+      expect((await submit(tui, "/model google/gemini-2.5-flash")).ok).toBe(true);
+      const model = tui.latest().session.model;
+      expect(model).toBeDefined();
+      expect((await submit(tui, "/logout google")).ok).toBe(true);
+      await waitFor(
+        () => noticesOf(tui.latest()).some((text) => text.startsWith("Signed out of")),
+        "removed key",
+      );
+      expect(tui.latest().session.model).toEqual(model);
+      expect(await readdir(home)).not.toContain("credentials.json");
+    });
+    expect(await filesUnder(home)).not.toContain(KEY);
+  });
+});

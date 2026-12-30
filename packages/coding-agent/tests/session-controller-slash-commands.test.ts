@@ -336,7 +336,15 @@ describe("SessionController slash commands — guards and input hook ordering", 
     });
     expect(await controller.act("session.compact", {})).toMatchObject({ ok: true });
 
-    for (const text of ["/help", "/settings", "/hotkeys", "/review", "normal task"]) {
+    for (const text of [
+      "/help",
+      "/settings",
+      "/hotkeys",
+      "/review",
+      "/login google",
+      "/logout google",
+      "normal task",
+    ]) {
       expect(await controller.act("session.submit", { text, kind: "steer" })).toEqual({
         ok: false,
         reason: { code: "compacting" },
@@ -567,6 +575,7 @@ describe("SessionController slash commands — built-in commands and ClientActio
       "/reload",
       "/login",
       "/login openrouter",
+      "/login google",
       "/logout",
       "/quit",
     ]) {
