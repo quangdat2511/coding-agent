@@ -878,6 +878,20 @@ On 2026-12-29, [CDA-558](https://datn-fit-hcmus.atlassian.net/browse/CDA-558) ([
   variable, and applies to the next Agent Run. `/settings` shows it as an integer with a minimum
   of 50 and a maximum of 100. `ExtensionCompactionSettings` adds `thresholdPercent`.
 
+On 2026-12-30, [Wayfinder: Stage 6 Group 2, Package manager](https://datn-fit-hcmus.atlassian.net/browse/CDA-566) ([ADR 0030](./0030-package-manager.md)) amended this record:
+
+- **New `Packages` section and `packages` key** (§1.4, §2.5, §3.1, §5.1, §5.2): registers
+  `PACKAGES_SECTION` with top-level key `packages` (`globalOnly: false`, `headlessRelevant: false`,
+  `defaultValue: []`, `applies: "next_startup"`). `SettingsManager` exposes separate per-tier
+  validated accessors (global vs. trusted repository), retains valid entries with one combined
+  value-free notice naming 1-based positions for invalid entries, rejects `autoload: false` in the
+  `Global Settings File`, displays `packages` as `readonly` in `/settings`, and excludes `packages`
+  from `ExtensionAPI.getSettings()`.
+- **Narrow read-only `packages` inspection for Project Trust detection** (§1.2): the `"packages"`
+  `Gated Resource`'s `detect(repoRoot)` may read `packages` from
+  `<repoRoot>/.coding-agent/settings.json` strictly read-only after `realpath` containment
+  verification without applying any setting. See ADR 0030 §§3.1, 3.2.
+
 ## Evidence behind this record
 
 - **Observed in primary source** (captured in `docs/research/pi-settings-manager.md` on throwaway

@@ -802,6 +802,19 @@ On 2026-12-30, [Wayfinder: Stage 6 Group 1, RPC mode, SDK and ACP](https://datn-
   counts as running until its handler ends, and its failure is reported. A cancel aborts its
   `ctx.signal`, beside `Extension Reload` and `session_shutdown`. See ADR 0025 §6.
 
+On 2026-12-30, [Wayfinder: Stage 6 Group 2, Package manager](https://datn-fit-hcmus.atlassian.net/browse/CDA-566) ([ADR 0030](./0030-package-manager.md)) amended this record:
+
+- **Built-in Slash Command `/packages`** (§1.2, §2.2): adds zero-argument `/packages` (refusing
+  trailing args with `invalid_args`), displaying an ephemeral `Session notice` grouped by `Package
+  Scope` and backed by the read-only JSON-only `packages.list` Action (no new `ClientAction`). It
+  runs during an active `Agent Run` and is refused during `compacting`, `reloading`, or `stopping`.
+- **Package-sourced Prompt Templates and `/reload` ordering** (§1.2, §4): `PromptTemplateSource`
+  adds `"package"` (with optional `packageOrigin`) fed from `PackageManager.resolve()` with
+  recursive `prompts/**/*.md` basename naming and first-wins precedence (`cli` > `temporary
+  package` > `user-global` > `repo-local` > `repository package` > `global package`). `/reload`
+  resolves packages before reloading Extensions and Prompt Templates and supports
+  `extensions.cancelReload` during package resolution. See ADR 0030 §§4.1, 4.2, 4.4, 5.1, 5.2.
+
 ## Evidence behind this record
 
 - **Observed in Pi source** (`earendil-works/pi` `main` commit
