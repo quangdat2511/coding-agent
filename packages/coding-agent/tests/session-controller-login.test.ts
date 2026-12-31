@@ -90,7 +90,11 @@ function setup(options: Partial<SessionControllerOptions> = {}) {
   return { controller, held, submit, updates, opened: () => opened };
 }
 
-const signInOpen = { ok: false, reason: { code: "failed", message: SIGN_IN_UNDER_WAY } } as const;
+const signInOpen = {
+  ok: false,
+  reason: { code: "failed", message: SIGN_IN_UNDER_WAY },
+  message: expect.any(String),
+} as const;
 
 describe("SessionController /login and /logout", () => {
   it("replies at once, publishes the dialog and drops it at the end", async () => {
@@ -109,6 +113,7 @@ describe("SessionController /login and /logout", () => {
     expect(await controller.act("login.resolve", { loginId: "login-1", value: null })).toEqual({
       ok: false,
       reason: { code: "settled" },
+      message: expect.any(String),
     });
     expect(await submit("/logout")).toEqual({ ok: true, handled: true });
     expect(held.started.at(-1)).toEqual({ command: "logout", provider: undefined });
@@ -119,13 +124,18 @@ describe("SessionController /login and /logout", () => {
     expect(await submit("/login xai")).toEqual({
       ok: false,
       reason: { code: "invalid_args", command: "login", message: "xAI cannot sign in." },
+      message: expect.any(String),
     });
   });
 
   it("refuses runs, switches, reloads, compactions and model changes until it ends", async () => {
     const { controller, held, submit, opened } = setup();
     await submit("/login");
-    const signingIn = { ok: false, reason: { code: "signing_in" } } as const;
+    const signingIn = {
+      ok: false,
+      reason: { code: "signing_in" },
+      message: expect.any(String),
+    } as const;
     for (const text of ["a task", "/login", "/new", "/reload", "/compact"]) {
       expect(await submit(text)).toEqual(signingIn);
     }
@@ -175,6 +185,7 @@ describe("SessionController /login and /logout", () => {
     expect(await submit("/login")).toEqual({
       ok: false,
       reason: { code: "failed", message: NO_LOGINS },
+      message: expect.any(String),
     });
   });
 });

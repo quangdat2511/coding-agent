@@ -56,6 +56,7 @@ import type { ExtensionReloadSummary } from "./extensions/runtime.ts";
 import type { KeybindingsFile } from "./keybindings-file.ts";
 import type { SessionModelConfig, WarmableModelRequest } from "./model-port.ts";
 import type { ModelSettings } from "./model-settings.ts";
+import { noticeCodeOf } from "./notice-codes.ts";
 import {
   createPromptQueue,
   type PromptQueueMode,
@@ -72,6 +73,7 @@ import {
 } from "./prompt-templates.ts";
 import { findModel, type ProviderDirectoryReader } from "./provider-directory.ts";
 import type { LoginCommand, LoginDialog, ProviderLogins } from "./provider-logins.ts";
+import { NO_MODEL_SELECTED, type RefusalOf, refusalSentence } from "./refusal-sentences.ts";
 import {
   type DiagnosticStore,
   formatTuiDiagnosticNotices,
@@ -255,6 +257,24 @@ export type Reply<Ok extends object, Refusal extends { readonly code: string }> 
   | ({ readonly ok: true } & Ok)
   | { readonly ok: false; readonly reason: Refusal };
 
+// A reply as an Action gives it: a refusal also carries a sentence for a person, without keys or
+// Slash Commands, beside its typed reason (ADR 0025 §6). `act` adds the sentence.
+export type Worded<R> = R extends { readonly ok: false; readonly reason: infer Refusal }
+  ? { readonly ok: false; readonly reason: Refusal; readonly message: string }
+  : R;
+export type ActionReply<Ok extends object, Refusal extends { readonly code: string }> = Worded<
+  Reply<Ok, Refusal>
+>;
+
+// What the controller's own handler of an Action returns: the reply before `act` words it.
+type Unworded<R> = R extends { readonly ok: false; readonly reason: infer Refusal }
+  ? { readonly ok: false; readonly reason: Refusal }
+  : R;
+type HandlerReply<K extends ActionId> =
+  ControllerActions[K]["reply"] extends Promise<infer R>
+    ? Promise<Unworded<R>>
+    : Unworded<ControllerActions[K]["reply"]>;
+
 type Stopping = { readonly code: "stopping" };
 type Failed = { readonly code: "failed"; readonly message: string };
 type ThinkingLevelRefusal =
@@ -336,17 +356,19 @@ type Gone =
 export interface ControllerActions {
   readonly "model.list": {
     readonly args: Readonly<Record<string, never>>;
-    readonly reply: Promise<Reply<SessionModelList, Failed | Stopping>>;
+    readonly reply: Promise<ActionReply<SessionModelList, Failed | Stopping>>;
   };
   readonly "model.select": {
     readonly args: ModelId;
-    readonly reply: Promise<Reply<object, Compacting | ModelSelectionRefusal | Failed | Stopping>>;
+    readonly reply: Promise<
+      ActionReply<object, Compacting | ModelSelectionRefusal | Failed | Stopping>
+    >;
   };
   // Selects the next or previous usable Scoped Model, as `model.select` does.
   readonly "model.cycle": {
     readonly args: { readonly direction: CycleDirection };
     readonly reply: Promise<
-      Reply<
+      ActionReply<
         object,
         | { readonly code: "no_scoped_models" | "no_other_scoped_model" }
         | Compacting
@@ -361,7 +383,9 @@ export interface ControllerActions {
       readonly level: ThinkingLevel | null;
       readonly expectedSelectionRevision?: number;
     };
-    readonly reply: Promise<Reply<object, Compacting | Failed | Stopping | ThinkingLevelRefusal>>;
+    readonly reply: Promise<
+      ActionReply<object, Compacting | Failed | Stopping | ThinkingLevelRefusal>
+    >;
   };
   readonly "session.new": {
     // Switches to a new Session with the current Session's model. `discard` is the number of
@@ -369,7 +393,7 @@ export interface ControllerActions {
     // reply says whether the previous Session has a Session file, so it is in the Session picker.
     readonly args: { readonly discard: number };
     readonly reply: Promise<
-      Reply<
+      ActionReply<
         { readonly sessionId: string; readonly previousSaved: boolean },
         RunActive | Compacting | FollowUpsWaiting | Failed | Stopping
       >
@@ -380,7 +404,7 @@ export interface ControllerActions {
     // (ADR 0009 §7.6).
     readonly args: Readonly<Record<string, never>>;
     readonly reply: Promise<
-      Reply<
+      ActionReply<
         { readonly root: string; readonly sessions: readonly SessionListEntry[] },
         Failed | Stopping
       >
@@ -390,7 +414,10 @@ export interface ControllerActions {
     // Switches to a saved Session of the current Repository Root. `discard` is as for session.new.
     readonly args: { readonly sessionId: string; readonly discard: number };
     readonly reply: Promise<
-      Reply<object, RunActive | Compacting | FollowUpsWaiting | Current | ResumeRefusal | Stopping>
+      ActionReply<
+        object,
+        RunActive | Compacting | FollowUpsWaiting | Current | ResumeRefusal | Stopping
+      >
     >;
   };
   readonly "session.submit": {
@@ -401,7 +428,7 @@ export interface ControllerActions {
     // `handled: true` (and an optional `clientAction` for Client-local UI effects, ADR 0014 §2.3).
     readonly args: { readonly text: string; readonly kind: QueuedKind };
     readonly reply: Promise<
-      Reply<
+      ActionReply<
         SubmitOutcome,
         | EmptyText
         | RunActive
@@ -427,7 +454,7 @@ export interface ControllerActions {
     // the other Follow-ups (ADR 0009 §3.6). A run refused at open puts it back at the head with a
     // Session notice, as for any Follow-up (§3.3), so the reply does not say so.
     readonly args: { readonly itemId: string };
-    readonly reply: Reply<
+    readonly reply: ActionReply<
       object,
       | Gone
       | { readonly code: "not_follow_up" }
@@ -441,28 +468,28 @@ export interface ControllerActions {
   readonly "queue.edit": {
     // Locks the item for an edit. One item is locked at a time (ADR 0009 §7.5).
     readonly args: { readonly itemId: string };
-    readonly reply: Reply<object, Gone | Editing | Stopping>;
+    readonly reply: ActionReply<object, Gone | Editing | Stopping>;
   };
   readonly "queue.editEnd": {
     // Unlocks the item, saving `text` when given and keeping the old text when not, or when `text`
     // is the redacted text the state shows. Empty text is refused and the lock stays.
     readonly args: { readonly itemId: string; readonly text?: string };
-    readonly reply: Reply<object, { readonly code: "not_editing" } | EmptyText | Stopping>;
+    readonly reply: ActionReply<object, { readonly code: "not_editing" } | EmptyText | Stopping>;
   };
   readonly "queue.delete": {
     // Deleting the item being edited ends the edit.
     readonly args: { readonly itemId: string };
-    readonly reply: Reply<object, Gone | Stopping>;
+    readonly reply: ActionReply<object, Gone | Stopping>;
   };
   readonly "queue.dequeue": {
     // Empties the queue and returns its texts, Steers then Follow-ups, for the client's Prompt.
     readonly args: Readonly<Record<string, never>>;
-    readonly reply: Reply<{ readonly texts: readonly string[] }, Editing | Stopping>;
+    readonly reply: ActionReply<{ readonly texts: readonly string[] }, Editing | Stopping>;
   };
   readonly "run.cancel": {
     readonly args: { readonly runId: string };
     // `failed` when the cancel could not be dispatched, which Agent Core never causes.
-    readonly reply: Promise<Reply<object, Settled | Failed | Stopping>>;
+    readonly reply: Promise<ActionReply<object, Settled | Failed | Stopping>>;
   };
   readonly "run.resolveApproval": {
     readonly args: {
@@ -473,11 +500,11 @@ export interface ControllerActions {
       // "user" (the default) when a person decided, "policy" when a rule of the Client did.
       readonly decidedBy?: ApprovalDecider;
     };
-    readonly reply: Promise<Reply<object, Settled | Failed | Stopping>>;
+    readonly reply: Promise<ActionReply<object, Settled | Failed | Stopping>>;
   };
   readonly "extensions.reload": {
     readonly args: Readonly<Record<string, never>>;
-    readonly reply: Promise<ExtensionsReloadReply>;
+    readonly reply: Promise<Worded<ExtensionsReloadReply>>;
   };
   readonly "trust.decide": {
     // Answers the Trust dialog (ADR 0020 §7.1). "trust" and "distrust" save the decision in the
@@ -486,8 +513,8 @@ export interface ControllerActions {
     // and stops the question for this process. A refused choice changes nothing.
     readonly args: { readonly choice: ProjectTrustChoice };
     readonly reply: Promise<
-      Reply<
-        { readonly reload?: ExtensionsReloadReply },
+      ActionReply<
+        { readonly reload?: Worded<ExtensionsReloadReply> },
         RunActive | Compacting | Failed | TrustWriteFailed | Stopping
       >
     >;
@@ -496,7 +523,7 @@ export interface ControllerActions {
     // Answers the `loginDialog` of the state: a selection, an API key, a pasted code or URL, or null
     // to cancel the command. `settled` is a dialog that has closed.
     readonly args: { readonly loginId: string; readonly value: string | null };
-    readonly reply: Promise<Reply<object, Settled | Stopping>>;
+    readonly reply: Promise<ActionReply<object, Settled | Stopping>>;
   };
   readonly "dialog.resolve": {
     // Answers the Extension Dialog `dialogId` (ADR 0011 §5.5). `confirm` takes a boolean and the
@@ -505,14 +532,14 @@ export interface ControllerActions {
     // for the others. A value that does not suit the dialog's kind is refused with `failed`, and the
     // dialog stays open. `settled` is a dialog that has closed.
     readonly args: { readonly dialogId: string; readonly value: string | boolean | null };
-    readonly reply: Promise<Reply<object, Settled | Failed | Stopping>>;
+    readonly reply: Promise<ActionReply<object, Settled | Failed | Stopping>>;
   };
   readonly "app.quit": {
     // The number of waiting Follow-ups the person agreed to discard, 0 when nothing waits. While
     // Follow-ups wait and it differs from their count, the quit is refused with that count, so a
     // stale count never discards more than the person agreed to (ADR 0009 §7.4).
     readonly args: { readonly discard: number };
-    readonly reply: Reply<object, RunActive | Compacting | FollowUpsWaiting | Stopping>;
+    readonly reply: ActionReply<object, RunActive | Compacting | FollowUpsWaiting | Stopping>;
   };
   readonly "session.compact": {
     // Runs a Manual Compaction while no Agent Run is active, outside any run. The focus text is
@@ -520,7 +547,7 @@ export interface ControllerActions {
     // starts; the outcome arrives as the `compaction` entry.
     readonly args: { readonly focus?: string };
     readonly reply: Promise<
-      Reply<
+      ActionReply<
         { readonly compactionId: string },
         Stopping | Failed | RunActive | Compacting | NoModel | FocusTooLong | NothingToCompact
       >
@@ -529,23 +556,23 @@ export interface ControllerActions {
   readonly "compaction.cancel": {
     // Aborts the summary request of the running Manual Compaction, which is written `cancelled`.
     readonly args: { readonly compactionId: string };
-    readonly reply: Promise<Reply<object, Settled | Stopping>>;
+    readonly reply: Promise<ActionReply<object, Settled | Stopping>>;
   };
   readonly "session.export": {
     // `path` is as the person typed it, and the reply's is absolute.
     readonly args: { readonly path?: string };
-    readonly reply: Promise<Reply<{ readonly path: string }, ExportRefusal | Stopping>>;
+    readonly reply: Promise<ActionReply<{ readonly path: string }, ExportRefusal | Stopping>>;
   };
   readonly "settings.get": {
     readonly args: Readonly<Record<string, never>>;
     readonly reply: Promise<
-      Reply<{ readonly snapshot: SettingsSnapshot }, Compacting | Reloading | Stopping>
+      ActionReply<{ readonly snapshot: SettingsSnapshot }, Compacting | Reloading | Stopping>
     >;
   };
   readonly "settings.update": {
     readonly args: SettingUpdate;
     readonly reply: Promise<
-      Reply<
+      ActionReply<
         AcceptedSettingUpdate,
         SettingUpdateRefusal | Compacting | Reloading | Failed | Stopping
       >
@@ -866,9 +893,6 @@ export function reloadAfterTrustNotice(reason: RunActive | Compacting | Failed):
 // The message of a refusal while a `/login` or `/logout` is still running.
 export const SIGN_IN_UNDER_WAY = "a sign-in is under way; try again once it ends";
 
-// The message of a refusal while no model is selected, where the reply has no `no_model` code.
-export const NO_MODEL_SELECTED =
-  "No model is selected. Run /login to sign in, then /model to choose one.";
 // The message of a refusal while a Virtual Model picks the model of a Coding Task.
 export const ROUTING_UNDER_WAY = "a Virtual Model is still picking a model; try again once it ends";
 
@@ -1138,6 +1162,17 @@ export function createSessionController(options: SessionControllerOptions): Sess
   // A reply's message is shown like a published entry, so it is redacted too.
   const failed = (message: string) =>
     ({ ok: false, reason: { code: "failed", message: redact(message) } }) as const;
+  // Gives a refusal of the Action `id` its sentence (ADR 0025 §6). A reply that is not a refusal
+  // stays as it is. The sentence can quote the person's text, such as a Skill name, so it is
+  // redacted like a reply's message.
+  function worded<K extends ActionId, R extends { readonly ok: boolean }>(
+    id: K,
+    reply: R,
+  ): Worded<R> {
+    if (reply.ok) return reply as Worded<R>;
+    const { reason } = reply as unknown as { readonly reason: RefusalOf<K> };
+    return { ...reply, message: redact(refusalSentence(id, reason)) } as Worded<R>;
+  }
   const opened = options.session;
   const session = {
     id: opened.id,
@@ -1472,12 +1507,16 @@ export function createSessionController(options: SessionControllerOptions): Sess
     publish({ type: "appended", entry: shown });
   }
 
-  const noticeEntry = (text: string, tone?: ExtensionTone): SessionLogEntry => ({
-    type: "session_notice",
-    id: `coding-agent/notice-${++notices}`,
-    text,
-    ...(tone === undefined ? {} : { tone }),
-  });
+  const noticeEntry = (text: string, tone?: ExtensionTone): SessionLogEntry => {
+    const code = noticeCodeOf(text);
+    return {
+      type: "session_notice",
+      id: `coding-agent/notice-${++notices}`,
+      text,
+      ...(tone === undefined ? {} : { tone }),
+      ...(code === undefined ? {} : { code }),
+    };
+  };
 
   function notify(text: string, tone?: ExtensionTone): void {
     append(noticeEntry(text, tone));
@@ -2369,7 +2408,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     run: () =>
       | Reply<object, RunActive | Compacting | FollowUpsWaiting | Failed | Stopping>
       | Promise<Reply<object, RunActive | Compacting | FollowUpsWaiting | Failed | Stopping>>,
-  ): ControllerActions["session.submit"]["reply"] {
+  ): HandlerReply<"session.submit"> {
     const count = waitingFollowUps();
     if (count > 0) {
       return { ok: true, handled: true, clientAction: { type: confirmType, count } };
@@ -2412,10 +2451,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     reference,
     provider,
     thinkingLevel,
-  }: Extract<
-    SlashCommandLookup,
-    { kind: "builtin" }
-  >): ControllerActions["session.submit"]["reply"] {
+  }: Extract<SlashCommandLookup, { kind: "builtin" }>): HandlerReply<"session.submit"> {
     if (!isAllowedDuringRun(name) && active !== undefined) return refused("run_active");
     switch (name) {
       case "new":
@@ -2493,7 +2529,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   async function submit({
     text,
     kind,
-  }: ControllerActions["session.submit"]["args"]): ControllerActions["session.submit"]["reply"] {
+  }: ControllerActions["session.submit"]["args"]): HandlerReply<"session.submit"> {
     const before = submitGuard(text);
     if (before !== undefined) return before;
     if (text.trim() === "") return refused("empty_text");
@@ -2653,7 +2689,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
 
   async function cancel({
     runId,
-  }: ControllerActions["run.cancel"]["args"]): ControllerActions["run.cancel"]["reply"] {
+  }: ControllerActions["run.cancel"]["args"]): HandlerReply<"run.cancel"> {
     if (stopping) return refused("stopping");
     const current = named(runId);
     // A cancel for a run that has settled changes nothing (ADR 0009 §3.9).
@@ -2687,7 +2723,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     decision,
     reason,
     decidedBy,
-  }: ControllerActions["run.resolveApproval"]["args"]): ControllerActions["run.resolveApproval"]["reply"] {
+  }: ControllerActions["run.resolveApproval"]["args"]): HandlerReply<"run.resolveApproval"> {
     if (stopping) return refused("stopping");
     const current = named(runId);
     if (current === undefined) return refused("settled");
@@ -2709,9 +2745,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     }
   }
 
-  function quitApp({
-    discard,
-  }: ControllerActions["app.quit"]["args"]): ControllerActions["app.quit"]["reply"] {
+  function quitApp({ discard }: ControllerActions["app.quit"]["args"]): HandlerReply<"app.quit"> {
     if (stopping) return refused("stopping");
     // To quit during a run, cancel first; a signal still ends the process at once (ADR 0009 §7.4).
     if (active !== undefined) return refused("run_active");
@@ -2747,7 +2781,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
 
   function sendNow({
     itemId,
-  }: ControllerActions["queue.sendNow"]["args"]): ControllerActions["queue.sendNow"]["reply"] {
+  }: ControllerActions["queue.sendNow"]["args"]): HandlerReply<"queue.sendNow"> {
     if (stopping) return refused("stopping");
     const kind = placeOf(itemId);
     if (typeof kind !== "string") return kind;
@@ -2772,7 +2806,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
 
   function editItem({
     itemId,
-  }: ControllerActions["queue.edit"]["args"]): ControllerActions["queue.edit"]["reply"] {
+  }: ControllerActions["queue.edit"]["args"]): HandlerReply<"queue.edit"> {
     if (stopping) return refused("stopping");
     const kind = placeOf(itemId);
     if (typeof kind !== "string") return kind;
@@ -2786,7 +2820,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   function editEnd({
     itemId,
     text,
-  }: ControllerActions["queue.editEnd"]["args"]): ControllerActions["queue.editEnd"]["reply"] {
+  }: ControllerActions["queue.editEnd"]["args"]): HandlerReply<"queue.editEnd"> {
     if (stopping) return refused("stopping");
     if (queue.editing() !== itemId) return refused("not_editing");
     // Saving empty text is refused, and the lock stays.
@@ -2805,7 +2839,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
 
   function deleteItem({
     itemId,
-  }: ControllerActions["queue.delete"]["args"]): ControllerActions["queue.delete"]["reply"] {
+  }: ControllerActions["queue.delete"]["args"]): HandlerReply<"queue.delete"> {
     if (stopping) return refused("stopping");
     const kind = placeOf(itemId);
     if (typeof kind !== "string") return kind;
@@ -2817,7 +2851,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     return ok;
   }
 
-  function dequeue(): ControllerActions["queue.dequeue"]["reply"] {
+  function dequeue(): HandlerReply<"queue.dequeue"> {
     if (stopping) return refused("stopping");
     if (queue.editing() !== undefined) return refused("editing");
     // The texts go back to the client's Prompt, so they are redacted as the state shows them.
@@ -2874,7 +2908,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     compact = next.compact;
   }
 
-  async function listModels(): ControllerActions["model.list"]["reply"] {
+  async function listModels(): HandlerReply<"model.list"> {
     if (stopping) return refused("stopping");
     const list = options.models?.list;
     if (list === undefined) return failed("Model listing is unavailable");
@@ -2899,7 +2933,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
 
   async function cycleModel({
     direction,
-  }: ControllerActions["model.cycle"]["args"]): ControllerActions["model.cycle"]["reply"] {
+  }: ControllerActions["model.cycle"]["args"]): HandlerReply<"model.cycle"> {
     const refusal = modelChangeRefusal();
     if (refusal !== undefined) return refusal;
     const entries = options.models?.scopedEntries?.() ?? [];
@@ -2907,7 +2941,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     return next.ok ? await selectModel(next.model) : refused(next.code);
   }
 
-  async function selectModel(model: ModelId): ControllerActions["model.select"]["reply"] {
+  async function selectModel(model: ModelId): HandlerReply<"model.select"> {
     const refusal = modelChangeRefusal();
     if (refusal !== undefined) return refusal;
     const models = options.models;
@@ -2976,7 +3010,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   async function setThinkingLevel({
     level,
     expectedSelectionRevision,
-  }: ControllerActions["thinking.set"]["args"]): ControllerActions["thinking.set"]["reply"] {
+  }: ControllerActions["thinking.set"]["args"]): HandlerReply<"thinking.set"> {
     if (stopping) return refused("stopping");
     if (compaction !== undefined) return refused("compacting");
     if (switching || transitioning || reloading) return refused("stale");
@@ -3127,7 +3161,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
 
   async function newSession({
     discard,
-  }: ControllerActions["session.new"]["args"]): ControllerActions["session.new"]["reply"] {
+  }: ControllerActions["session.new"]["args"]): HandlerReply<"session.new"> {
     const previousSaved = onDisk;
     const switched = await switchTo(discard, "new", (sessions) =>
       sessions.openNew(currentSelection()),
@@ -3138,7 +3172,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
 
   // The current Session is listed as current whatever its lock says, and the names are redacted
   // as everything the controller publishes is.
-  async function listSessions(): ControllerActions["session.list"]["reply"] {
+  async function listSessions(): HandlerReply<"session.list"> {
     if (stopping) return refused("stopping");
     if (options.sessions === undefined) return failed(NO_SESSION_SWITCH);
     let listed: readonly SessionListEntry[];
@@ -3160,7 +3194,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   async function resume({
     sessionId,
     discard,
-  }: ControllerActions["session.resume"]["args"]): ControllerActions["session.resume"]["reply"] {
+  }: ControllerActions["session.resume"]["args"]): HandlerReply<"session.resume"> {
     if (
       !stopping &&
       routing === undefined &&
@@ -3188,7 +3222,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     }
   }
 
-  async function reloadExtensions(): ControllerActions["extensions.reload"]["reply"] {
+  async function reloadExtensions(): HandlerReply<"extensions.reload"> {
     if (stopping) return refused("stopping");
     if (active !== undefined) return refused("run_active");
     if (compaction !== undefined) return refused("compacting");
@@ -3440,7 +3474,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
 
   async function decideTrust({
     choice,
-  }: ControllerActions["trust.decide"]["args"]): ControllerActions["trust.decide"]["reply"] {
+  }: ControllerActions["trust.decide"]["args"]): HandlerReply<"trust.decide"> {
     const before = trustRefusal();
     if (before !== undefined) return before;
     const projectTrust = options.projectTrust;
@@ -3473,13 +3507,13 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (!reload.ok && reload.reason.code !== "stopping") {
       notify(reloadAfterTrustNotice(reload.reason), "warning");
     }
-    return { ok: true, reload };
+    return { ok: true, reload: worded("extensions.reload", reload) };
   }
 
   async function resolveDialog({
     dialogId,
     value,
-  }: ControllerActions["dialog.resolve"]["args"]): ControllerActions["dialog.resolve"]["reply"] {
+  }: ControllerActions["dialog.resolve"]["args"]): HandlerReply<"dialog.resolve"> {
     if (stopping) return refused("stopping");
     const answered = options.extensionUi?.resolveDialog(dialogId, value);
     // Without Extension UI no dialog was ever pending.
@@ -3491,7 +3525,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   async function resolveLogin({
     loginId,
     value,
-  }: ControllerActions["login.resolve"]["args"]): ControllerActions["login.resolve"]["reply"] {
+  }: ControllerActions["login.resolve"]["args"]): HandlerReply<"login.resolve"> {
     if (stopping) return refused("stopping");
     return options.logins?.resolve(loginId, value) === true ? ok : refused("settled");
   }
@@ -3500,7 +3534,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   // and writes nothing.
   async function compactSession({
     focus,
-  }: ControllerActions["session.compact"]["args"]): ControllerActions["session.compact"]["reply"] {
+  }: ControllerActions["session.compact"]["args"]): HandlerReply<"session.compact"> {
     if (stopping) return refused("stopping");
     if (switching || transitioning) return failed(SWITCH_UNDER_WAY);
     if (reloading) return failed(RELOAD_UNDER_WAY);
@@ -3628,7 +3662,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
 
   async function cancelCompaction({
     compactionId,
-  }: ControllerActions["compaction.cancel"]["args"]): ControllerActions["compaction.cancel"]["reply"] {
+  }: ControllerActions["compaction.cancel"]["args"]): HandlerReply<"compaction.cancel"> {
     if (stopping) return refused("stopping");
     if (compaction?.id !== compactionId) return refused("settled");
     compaction.abort.abort();
@@ -3637,7 +3671,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
 
   async function exportSession({
     path,
-  }: ControllerActions["session.export"]["args"]): ControllerActions["session.export"]["reply"] {
+  }: ControllerActions["session.export"]["args"]): HandlerReply<"session.export"> {
     if (stopping) return refused("stopping");
     if (sessionFile === undefined) return refused("not_saved");
     if (routing !== undefined) return refused("task_starting");
@@ -3661,7 +3695,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     return options.settings;
   }
 
-  async function readSettings(): ControllerActions["settings.get"]["reply"] {
+  async function readSettings(): HandlerReply<"settings.get"> {
     const blocked = settingsGuard();
     if (blocked !== undefined) return blocked;
     return redactValue({ ok: true, snapshot: settingsPort().getSnapshot() }, redact);
@@ -3669,7 +3703,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
 
   async function changeSetting(
     update: ControllerActions["settings.update"]["args"],
-  ): ControllerActions["settings.update"]["reply"] {
+  ): HandlerReply<"settings.update"> {
     const blocked = settingsGuard();
     if (blocked !== undefined) return blocked;
     if (routing !== undefined) return failed(ROUTING_UNDER_WAY);
@@ -3686,7 +3720,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   }
 
   const actions: {
-    [K in ActionId]: (args: ControllerActions[K]["args"]) => ControllerActions[K]["reply"];
+    [K in ActionId]: (args: ControllerActions[K]["args"]) => HandlerReply<K>;
   } = {
     "model.list": listModels,
     "model.select": selectModel,
@@ -3922,7 +3956,11 @@ export function createSessionController(options: SessionControllerOptions): Sess
       return () => listeners.delete(listener);
     },
     act(id, args) {
-      return (actions[id] as (args: unknown) => ControllerActions[typeof id]["reply"])(args);
+      type Answer = { readonly ok: boolean };
+      const reply = (actions[id] as (args: unknown) => Answer | Promise<Answer>)(args);
+      return (
+        reply instanceof Promise ? reply.then((settled) => worded(id, settled)) : worded(id, reply)
+      ) as ControllerActions[typeof id]["reply"];
     },
     stop(reason) {
       stopping = true;

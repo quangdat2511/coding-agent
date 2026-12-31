@@ -348,6 +348,7 @@ describe("SessionController slash commands — guards and input hook ordering", 
       expect(await controller.act("session.submit", { text, kind: "steer" })).toEqual({
         ok: false,
         reason: { code: "compacting" },
+        message: expect.any(String),
       });
     }
     expect(hookCalls).toBe(0);
@@ -377,6 +378,7 @@ describe("SessionController slash commands — guards and input hook ordering", 
     expect(await controller.act("session.submit", { text: "/help", kind: "steer" })).toEqual({
       ok: false,
       reason: { code: "reloading" },
+      message: expect.any(String),
     });
     expect(hookCalls).toBe(0);
 
@@ -406,7 +408,11 @@ describe("SessionController slash commands — guards and input hook ordering", 
     expect(await compactCase.controller.act("session.compact", {})).toMatchObject({ ok: true });
     compactGate.resolve();
 
-    expect(await pendingCompact).toEqual({ ok: false, reason: { code: "compacting" } });
+    expect(await pendingCompact).toEqual({
+      ok: false,
+      reason: { code: "compacting" },
+      message: expect.any(String),
+    });
     expect(compactCase.notices()).toHaveLength(0);
     held.end();
     await compactCase.controller.idle();
@@ -436,7 +442,11 @@ describe("SessionController slash commands — guards and input hook ordering", 
     await Bun.sleep(0);
     inputGate.resolve();
 
-    expect(await pendingReloadSubmit).toEqual({ ok: false, reason: { code: "reloading" } });
+    expect(await pendingReloadSubmit).toEqual({
+      ok: false,
+      reason: { code: "reloading" },
+      message: expect.any(String),
+    });
     expect(reloadCase.notices()).toHaveLength(0);
 
     reloadGate.resolve();
@@ -487,6 +497,7 @@ describe("SessionController slash commands — guards and input hook ordering", 
     expect(await controller.act("session.submit", { text: "/help", kind: "steer" })).toEqual({
       ok: false,
       reason: { code: "empty_text" },
+      message: expect.any(String),
     });
   });
 });
@@ -556,6 +567,7 @@ describe("SessionController slash commands — built-in commands and ClientActio
     expect(await idle.controller.act("session.submit", { text: "after", kind: "steer" })).toEqual({
       ok: false,
       reason: { code: "stopping" },
+      message: expect.any(String),
     });
   });
 
@@ -582,10 +594,12 @@ describe("SessionController slash commands — built-in commands and ClientActio
       expect(await controller.act("session.submit", { text: cmd, kind: "steer" })).toEqual({
         ok: false,
         reason: { code: "run_active" },
+        message: expect.any(String),
       });
       expect(await controller.act("session.submit", { text: cmd, kind: "followUp" })).toEqual({
         ok: false,
         reason: { code: "run_active" },
+        message: expect.any(String),
       });
     }
     // None of them were queued as Steers or Follow-ups.
@@ -600,6 +614,7 @@ describe("SessionController slash commands — built-in commands and ClientActio
     ).toEqual({
       ok: false,
       reason: { code: "failed", message: NO_COMPACTION },
+      message: expect.any(String),
     });
   });
 
@@ -620,10 +635,12 @@ describe("SessionController slash commands — built-in commands and ClientActio
     expect(await controller.act("session.submit", { text: "/compact", kind: "steer" })).toEqual({
       ok: false,
       reason: { code: "compacting" },
+      message: expect.any(String),
     });
     expect(await controller.act("session.submit", { text: "/help", kind: "steer" })).toEqual({
       ok: false,
       reason: { code: "compacting" },
+      message: expect.any(String),
     });
 
     held.end();
@@ -659,6 +676,7 @@ describe("SessionController slash commands — built-in commands and ClientActio
     ).toEqual({
       ok: false,
       reason: { code: "focus_too_long", limit: 2_000 },
+      message: expect.any(String),
     });
 
     // Nothing to compact propagates `nothing_to_compact`.
@@ -670,6 +688,7 @@ describe("SessionController slash commands — built-in commands and ClientActio
     ).toEqual({
       ok: false,
       reason: { code: "nothing_to_compact" },
+      message: expect.any(String),
     });
   });
 
@@ -754,6 +773,7 @@ describe("SessionController slash commands — built-in commands and ClientActio
           command: name,
           message: `/${name} takes no arguments.`,
         },
+        message: expect.any(String),
       });
     }
 
@@ -769,6 +789,7 @@ describe("SessionController slash commands — built-in commands and ClientActio
           command: name,
           message: `/${name} takes no arguments.`,
         },
+        message: expect.any(String),
       });
     }
     fakes.runs[0]?.settle(SUCCEEDED);
@@ -957,6 +978,7 @@ describe("SessionController slash commands — Extension Commands and ambiguous_
         candidates: ["deploy:1", "deploy:2"],
         message: "/deploy is registered more than once; use one of /deploy:1, /deploy:2.",
       },
+      message: expect.any(String),
     });
     expect(fakes.runs).toHaveLength(0);
 
@@ -1080,6 +1102,7 @@ describe("SessionController slash commands — Prompt Templates", () => {
     expect(await controller.act("session.submit", { text: "/only-arg", kind: "steer" })).toEqual({
       ok: false,
       reason: { code: "empty_text" },
+      message: expect.any(String),
     });
     expect(fakes.runs).toHaveLength(0);
   });
@@ -1394,10 +1417,12 @@ describe("SessionController slash commands — Skills", () => {
       ).toEqual({
         ok: false,
         reason: { code: "unknown_skill", name: "missing", message: 'Unknown Skill "missing".' },
+        message: expect.any(String),
       });
       expect(await controller.act("session.submit", { text: "/skill:", kind: "steer" })).toEqual({
         ok: false,
         reason: { code: "unknown_skill", name: "", message: "Missing Skill name after /skill:." },
+        message: expect.any(String),
       });
       expect(fakes.runs).toHaveLength(0);
 
@@ -1412,11 +1437,13 @@ describe("SessionController slash commands — Skills", () => {
       ).toEqual({
         ok: false,
         reason: { code: "unknown_skill", name: "nope", message: 'Unknown Skill "nope".' },
+        message: expect.any(String),
       });
       expect(await controller.act("session.submit", { text: "/skill:", kind: "followUp" })).toEqual(
         {
           ok: false,
           reason: { code: "unknown_skill", name: "", message: "Missing Skill name after /skill:." },
+          message: expect.any(String),
         },
       );
       expect(controller.state().queue.items).toEqual([]);
@@ -1515,10 +1542,10 @@ describe("SessionController slash commands — Skills", () => {
       expect(compacting.ok).toBe(true);
       expect(
         await controller.act("session.submit", { text: "/skill:review", kind: "steer" }),
-      ).toEqual({ ok: false, reason: { code: "compacting" } });
+      ).toEqual({ ok: false, reason: { code: "compacting" }, message: expect.any(String) });
       expect(
         await controller.act("session.submit", { text: "/skill:missing", kind: "steer" }),
-      ).toEqual({ ok: false, reason: { code: "compacting" } });
+      ).toEqual({ ok: false, reason: { code: "compacting" }, message: expect.any(String) });
       compactions.end();
       await controller.idle();
     });
@@ -1572,12 +1599,13 @@ describe("SessionController slash commands — Skills", () => {
         argumentHint: "[args]",
       });
 
-      // TUI adapter forwards unknown_skill refusal unchanged
+      // TUI adapter forwards unknown_skill refusal unchanged, with the sentence the TUI does not read
       expect(
         await capturedOnAction?.("session.submit", { text: "/skill:ghost", kind: "steer" }),
       ).toEqual({
         ok: false,
         reason: { code: "unknown_skill", name: "ghost", message: 'Unknown Skill "ghost".' },
+        ...{ message: 'There is no Skill named "ghost".' },
       });
 
       // /help renders Skills group with (repo, manual)
@@ -1594,7 +1622,7 @@ describe("SessionController slash commands — Skills", () => {
       // Empty body + empty args -> empty_text
       expect(
         await controller.act("session.submit", { text: "/skill:empty", kind: "steer" }),
-      ).toEqual({ ok: false, reason: { code: "empty_text" } });
+      ).toEqual({ ok: false, reason: { code: "empty_text" }, message: expect.any(String) });
 
       // Missing file on disk -> failed (never falls through raw /skill:broken)
       expect(

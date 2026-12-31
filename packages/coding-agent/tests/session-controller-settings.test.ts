@@ -238,6 +238,7 @@ describe("settings.update", () => {
     expect(await replyOf(controller, "settings.update", update)).toEqual({
       ok: false,
       reason: { code },
+      message: expect.any(String),
     });
 
     expect(manager.getSnapshot()).toEqual(before);
@@ -259,7 +260,7 @@ describe("settings.update", () => {
         scope: "repo",
         value: "all",
       }),
-    ).toEqual({ ok: false, reason: { code: "repo_untrusted" } });
+    ).toEqual({ ok: false, reason: { code: "repo_untrusted" }, message: expect.any(String) });
   });
 
   it("refuses with write_failed, and undoes the change, when the file cannot be written", async () => {
@@ -272,7 +273,7 @@ describe("settings.update", () => {
         scope: "global",
         value: "all",
       }),
-    ).toEqual({ ok: false, reason: { code: "write_failed" } });
+    ).toEqual({ ok: false, reason: { code: "write_failed" }, message: expect.any(String) });
     expect(manager.getSettings().steeringMode).toBe("one-at-a-time");
 
     storage.writable = true;
@@ -468,7 +469,11 @@ describe("the settings Actions while the Session Controller cannot take them", (
     const { controller } = await setup({ storage, compact: held.compact });
     expect(await controller.act("session.compact", {})).toMatchObject({ ok: true });
 
-    const refusal = { ok: false, reason: { code: "compacting" } } as const;
+    const refusal = {
+      ok: false,
+      reason: { code: "compacting" },
+      message: expect.any(String),
+    } as const;
     expect(await replyOf(controller, "settings.get", {})).toEqual(refusal);
     expect(await replyOf(controller, "settings.update", update)).toEqual(refusal);
     expect(storage.text("global")).toBeUndefined();
@@ -493,7 +498,11 @@ describe("the settings Actions while the Session Controller cannot take them", (
     });
     const reloaded = controller.act("extensions.reload", {});
 
-    const refusal = { ok: false, reason: { code: "reloading" } } as const;
+    const refusal = {
+      ok: false,
+      reason: { code: "reloading" },
+      message: expect.any(String),
+    } as const;
     expect(await replyOf(controller, "settings.get", {})).toEqual(refusal);
     expect(await replyOf(controller, "settings.update", update)).toEqual(refusal);
     expect(storage.text("global")).toBeUndefined();
@@ -507,7 +516,11 @@ describe("the settings Actions while the Session Controller cannot take them", (
     const { controller } = await setup({ storage });
     controller.stop();
 
-    const refusal = { ok: false, reason: { code: "stopping" } } as const;
+    const refusal = {
+      ok: false,
+      reason: { code: "stopping" },
+      message: expect.any(String),
+    } as const;
     expect(await replyOf(controller, "settings.get", {})).toEqual(refusal);
     expect(await replyOf(controller, "settings.update", update)).toEqual(refusal);
     expect(storage.text("global")).toBeUndefined();

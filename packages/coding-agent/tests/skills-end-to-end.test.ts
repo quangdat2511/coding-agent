@@ -534,6 +534,7 @@ describe("Skills end-to-end integration (CDA-447 / ADR 0015)", () => {
                 name: "does-not-exist",
                 message: 'Unknown Skill "does-not-exist".',
               },
+              message: expect.any(String),
             });
             expect(await tui.act("session.submit", { text: "/skill:", kind: "steer" })).toEqual({
               ok: false,
@@ -542,6 +543,7 @@ describe("Skills end-to-end integration (CDA-447 / ADR 0015)", () => {
                 name: "",
                 message: "Missing Skill name after /skill:.",
               },
+              message: expect.any(String),
             });
 
             // Run 1: progressive disclosure + model read_skill
@@ -604,6 +606,7 @@ describe("Skills end-to-end integration (CDA-447 / ADR 0015)", () => {
                 name: "typo-mid-run",
                 message: 'Unknown Skill "typo-mid-run".',
               },
+              message: expect.any(String),
             });
             expect(tui.latest().queue.items).toHaveLength(0);
 
@@ -1189,6 +1192,7 @@ describe("Skills end-to-end integration (CDA-447 / ADR 0015)", () => {
           expect(await tui.act("session.submit", { text: "/reload", kind: "steer" })).toEqual({
             ok: false,
             reason: { code: "reloading" },
+            message: expect.any(String),
           });
 
           // app.quit() initiates session_shutdown while resources_discover is still in flight

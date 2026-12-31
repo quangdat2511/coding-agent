@@ -2307,6 +2307,9 @@
         },
         "tone": {
           "$ref": "#/definitions/ExtensionTone"
+        },
+        "code": {
+          "$ref": "#/definitions/NoticeCode"
         }
       },
       "required": ["type", "id", "text"]
@@ -2314,6 +2317,31 @@
     "ExtensionTone": {
       "type": "string",
       "enum": ["added", "removed", "meta", "accent", "warning", "error"]
+    },
+    "NoticeCode": {
+      "type": "string",
+      "enum": [
+        "repository_extensions_untrusted",
+        "repository_settings_untrusted",
+        "repository_mcp_untrusted",
+        "trust_reload_incomplete",
+        "authentication_failed",
+        "provider_configuration_blocked",
+        "model_unavailable",
+        "login_expired",
+        "login_invalid",
+        "mcp_auth_required",
+        "mcp_connect_failed",
+        "mcp_reconnect_failed",
+        "mcp_server_disabled",
+        "mcp_not_configured",
+        "mcp_usage",
+        "mcp_auth_store_ignored",
+        "diagnostics_omitted",
+        "skill_catalog_truncated",
+        "slash_command_help",
+        "powershell_omitted"
+      ]
     },
     "RpcAssistantMessage": {
       "type": "object",
@@ -3046,34 +3074,6 @@
                 {
                   "type": "object",
                   "properties": {
-                    "loaded": {
-                      "type": "array",
-                      "items": {
-                        "$ref": "#/definitions/ExtensionRuntimeReloadLoadedEntry"
-                      }
-                    },
-                    "failed": {
-                      "type": "array",
-                      "items": {
-                        "$ref": "#/definitions/ExtensionRuntimeReloadFailedEntry"
-                      }
-                    },
-                    "skipped": {
-                      "type": "array",
-                      "items": {
-                        "$ref": "#/definitions/ExtensionRuntimeReloadSkippedEntry"
-                      }
-                    },
-                    "ok": {
-                      "type": "boolean",
-                      "const": true
-                    }
-                  },
-                  "required": ["failed", "loaded", "ok", "skipped"]
-                },
-                {
-                  "type": "object",
-                  "properties": {
                     "ok": {
                       "type": "boolean",
                       "const": false
@@ -3124,9 +3124,40 @@
                           "required": ["code", "message"]
                         }
                       ]
+                    },
+                    "message": {
+                      "type": "string"
                     }
                   },
-                  "required": ["ok", "reason"]
+                  "required": ["ok", "reason", "message"]
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "loaded": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/definitions/ExtensionRuntimeReloadLoadedEntry"
+                      }
+                    },
+                    "failed": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/definitions/ExtensionRuntimeReloadFailedEntry"
+                      }
+                    },
+                    "skipped": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/definitions/ExtensionRuntimeReloadSkippedEntry"
+                      }
+                    },
+                    "ok": {
+                      "type": "boolean",
+                      "const": true
+                    }
+                  },
+                  "required": ["failed", "loaded", "ok", "skipped"]
                 }
               ]
             }
@@ -3155,6 +3186,9 @@
                   },
                   "refusal": {
                     "type": ["string", "null"]
+                  },
+                  "refusalCode": {
+                    "$ref": "#/definitions/NoticeCode"
                   },
                   "current": {
                     "type": "boolean"
@@ -3244,6 +3278,9 @@
                   },
                   "label": {
                     "type": "string"
+                  },
+                  "code": {
+                    "$ref": "#/definitions/NoticeCode"
                   }
                 },
                 "required": ["provider", "state", "label"]

@@ -116,6 +116,7 @@ it("signs in, uses the new key for the next run, and goes back after signing out
       expect(await submit(tui, "too early")).toEqual({
         ok: false,
         reason: { code: "signing_in" },
+        message: expect.any(String),
       });
       await tui.act("login.resolve", { loginId: dialog.loginId, value: "code" });
       await waitFor(
@@ -372,7 +373,11 @@ async function signIn(tui: FakeTui): Promise<void> {
 it("goes from no credential to a finished Agent Run, and opens again after the sign-out", async () => {
   await withTemporaryDirectory(async (directory) => {
     await withProvider(answerDone, async (sent) => {
-      const noModel = { ok: false, reason: { code: "no_model" } } as const;
+      const noModel = {
+        ok: false,
+        reason: { code: "no_model" },
+        message: expect.any(String),
+      } as const;
       const select = "/model openrouter/openai/gpt-4o-mini";
       await withoutModel(directory, {}, async (tui) => {
         expect(tui.latest().session.model).toBeUndefined();

@@ -207,6 +207,7 @@ describe("ExtensionUiStore and SessionController Extension UI transport", () => 
     expect(await controller.act("dialog.resolve", { dialogId: "dialog-1", value: true })).toEqual({
       ok: false,
       reason: { code: "settled" },
+      message: expect.any(String),
     });
 
     // Wrong value type for select (boolean) leaves dialog open.

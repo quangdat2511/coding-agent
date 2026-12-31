@@ -494,6 +494,23 @@ describe("a notice from Coding Agent", () => {
   });
 });
 
+describe("the sentence of a refusal", () => {
+  it("is redacted, as it can quote the person's text", async () => {
+    const started = start({ redact: (text) => text.replaceAll("sk-secret", "[redacted]") });
+
+    const reply = await started.controller.act("session.submit", {
+      text: "/skill:sk-secret",
+      kind: "steer",
+    });
+
+    expect(reply).toMatchObject({
+      ok: false,
+      reason: { code: "unknown_skill" },
+      message: 'There is no Skill named "[redacted]".',
+    });
+  });
+});
+
 function changingFirstRun(change: (run: AgentRun) => Partial<AgentRun>): OpenAgentRun {
   const agent = scriptedAgent();
   let opens = 0;
@@ -619,7 +636,11 @@ describe("a Session with a Session file", () => {
         text: "first",
         kind: "steer",
       });
-      expect(refused).toEqual({ ok: false, reason: { code: "failed", message: "not now" } });
+      expect(refused).toEqual({
+        ok: false,
+        reason: { code: "failed", message: "not now" },
+        message: expect.any(String),
+      });
       await started.controller.idle();
       expect(started.log().map(({ type }) => type)).toEqual([
         "cancellation_requested",
@@ -1013,6 +1034,7 @@ describe("refusals", () => {
     expect(await controller.act("session.submit", { text: " \n\t", kind: "steer" })).toEqual({
       ok: false,
       reason: { code: "empty_text" },
+      message: expect.any(String),
     });
     expect(requests).toHaveLength(0);
   });
@@ -1024,6 +1046,7 @@ describe("refusals", () => {
       expect(await started.controller.act("session.submit", { text: " \n", kind })).toEqual({
         ok: false,
         reason: { code: "empty_text" },
+        message: expect.any(String),
       });
     }
     expect(started.controller.state().queue).toEqual({ items: [] });
@@ -1051,12 +1074,17 @@ describe("refusals", () => {
 
     expect(
       await started.controller.act("session.submit", { text: "second", kind: "steer" }),
-    ).toEqual({ ok: false, reason: { code: "failed", message: "the repository is gone" } });
+    ).toEqual({
+      ok: false,
+      reason: { code: "failed", message: "the repository is gone" },
+      message: expect.any(String),
+    });
     expect(
       await started.controller.act("session.submit", { text: "third", kind: "steer" }),
     ).toEqual({
       ok: false,
       reason: { code: "failed", message: "the factory broke" },
+      message: expect.any(String),
     });
     expect(started.log()).toHaveLength(before);
     expect(started.controller.state().run).toBeUndefined();
@@ -1080,6 +1108,7 @@ describe("refusals", () => {
     ).toEqual({
       ok: false,
       reason: { code: "failed", message: "the key [redacted] was refused" },
+      message: expect.any(String),
     });
   });
 
@@ -1107,10 +1136,12 @@ describe("refusals", () => {
     expect(await started.controller.act("run.cancel", { runId: runIdOf(reply) })).toEqual({
       ok: false,
       reason: { code: "failed", message: "not now" },
+      message: expect.any(String),
     });
     expect(await started.controller.act("run.cancel", { runId: runIdOf(reply) })).toEqual({
       ok: false,
       reason: { code: "failed", message: "the run is unreachable" },
+      message: expect.any(String),
     });
     // The reply is the only report (ADR 0009 §7.3).
     expect(notices(started.log())).toEqual([]);
@@ -1128,6 +1159,7 @@ describe("refusals", () => {
     expect(await started.controller.act("run.cancel", { runId })).toEqual({
       ok: false,
       reason: { code: "settled" },
+      message: expect.any(String),
     });
     expect(
       await started.controller.act("run.resolveApproval", {
@@ -1135,7 +1167,7 @@ describe("refusals", () => {
         approvalId: "approval-1",
         decision: "allow",
       }),
-    ).toEqual({ ok: false, reason: { code: "settled" } });
+    ).toEqual({ ok: false, reason: { code: "settled" }, message: expect.any(String) });
     expect(started.log()).toHaveLength(before);
   });
 
@@ -1152,6 +1184,7 @@ describe("refusals", () => {
     expect(await started.controller.act("run.cancel", { runId: "run-1" })).toEqual({
       ok: false,
       reason: { code: "settled" },
+      message: expect.any(String),
     });
     expect(started.controller.state().run?.id).toBe(runIdOf(second));
     await started.controller.act("run.cancel", { runId: runIdOf(second) });
@@ -1182,6 +1215,7 @@ describe("refusals", () => {
     expect(started.controller.act("app.quit", { discard: 0 })).toEqual({
       ok: false,
       reason: { code: "run_active" },
+      message: expect.any(String),
     });
     await started.controller.act("run.cancel", { runId: runIdOf(reply) });
     await started.controller.idle();
@@ -1196,7 +1230,11 @@ describe("refusals", () => {
     expect(controller.act("app.quit", { discard: 0 })).toEqual({ ok: true });
     await waitFor(() => quit, "the quit");
 
-    const stopping = { ok: false, reason: { code: "stopping" } } as const;
+    const stopping = {
+      ok: false,
+      reason: { code: "stopping" },
+      message: expect.any(String),
+    } as const;
     expect(await controller.act("session.submit", { text: "late", kind: "steer" })).toEqual(
       stopping,
     );
@@ -1227,6 +1265,7 @@ describe("refusals", () => {
       {
         ok: false,
         reason: { code: "stopping" },
+        message: expect.any(String),
       },
     );
   });
@@ -1604,6 +1643,7 @@ describe("the Prompt Queue", () => {
       expect(started.controller.act("app.quit", { discard })).toEqual({
         ok: false,
         reason: { code: "follow_ups_waiting", count: 2 },
+        message: expect.any(String),
       });
     }
     expect(started.controller.act("app.quit", { discard: 2 })).toEqual({ ok: true });
@@ -1655,6 +1695,7 @@ describe("the Prompt Queue delivery modes (ADR 0016 §3.4)", () => {
       expect(started.controller.act("queue.delete", { itemId })).toEqual({
         ok: false,
         reason: { code: "already_started" },
+        message: expect.any(String),
       });
     }
     started.runs[1]?.settle(SUCCEEDED);
@@ -1922,10 +1963,12 @@ describe("send now, edit and delete", () => {
     expect(started.act("queue.sendNow", { itemId: "queued-2" })).toEqual({
       ok: false,
       reason: { code: "not_follow_up" },
+      message: expect.any(String),
     });
     expect(started.act("queue.sendNow", { itemId: "queued-99" })).toEqual({
       ok: false,
       reason: { code: "not_queued" },
+      message: expect.any(String),
     });
     started.controller.stop();
     await started.controller.idle();
@@ -1939,6 +1982,7 @@ describe("send now, edit and delete", () => {
       expect(started.act(id, { itemId: "queued-2" })).toEqual({
         ok: false,
         reason: { code: "already_taken" },
+        message: expect.any(String),
       });
     }
     expect(started.controller.state()).toEqual(before);
@@ -1957,6 +2001,7 @@ describe("send now, edit and delete", () => {
       expect(started.act(id, { itemId: "queued-2" })).toEqual({
         ok: false,
         reason: { code: "already_started" },
+        message: expect.any(String),
       });
     }
     expect(started.controller.state()).toEqual(before);
@@ -1970,12 +2015,14 @@ describe("send now, edit and delete", () => {
     expect(started.act("queue.edit", { itemId: "queued-1" })).toEqual({
       ok: false,
       reason: { code: "not_queued" },
+      message: expect.any(String),
     });
     expect(started.act("queue.dequeue", {})).toEqual({ ok: true, texts: ["use redis", "third"] });
     expect(started.queue()).toEqual({ items: [] });
     expect(started.act("queue.delete", { itemId: "queued-2" })).toEqual({
       ok: false,
       reason: { code: "not_queued" },
+      message: expect.any(String),
     });
     started.controller.stop();
     await started.controller.idle();
@@ -1988,7 +2035,11 @@ describe("send now, edit and delete", () => {
     const last = started.updates.at(-1);
     expect(last?.type === "state" && last.state.queue.editing).toBe("queued-1");
 
-    const editing = { ok: false, reason: { code: "editing" } } as const;
+    const editing = {
+      ok: false,
+      reason: { code: "editing" },
+      message: expect.any(String),
+    } as const;
     expect(started.act("queue.edit", { itemId: "queued-3" })).toEqual(editing);
     expect(started.act("queue.edit", { itemId: "queued-1" })).toEqual(editing);
     expect(started.act("queue.sendNow", { itemId: "queued-3" })).toEqual(editing);
@@ -1996,12 +2047,14 @@ describe("send now, edit and delete", () => {
     expect(started.act("queue.editEnd", { itemId: "queued-3" })).toEqual({
       ok: false,
       reason: { code: "not_editing" },
+      message: expect.any(String),
     });
 
     // Saving empty text is refused, and the lock stays.
     expect(started.act("queue.editEnd", { itemId: "queued-1", text: " \n " })).toEqual({
       ok: false,
       reason: { code: "empty_text" },
+      message: expect.any(String),
     });
     expect(started.queue().editing).toBe("queued-1");
 
@@ -2152,7 +2205,11 @@ describe("send now, edit and delete", () => {
   it("refuses every queue Action with stopping after a signal", async () => {
     const started = await queued();
     started.controller.stop();
-    const stopping = { ok: false, reason: { code: "stopping" } } as const;
+    const stopping = {
+      ok: false,
+      reason: { code: "stopping" },
+      message: expect.any(String),
+    } as const;
     expect(started.act("queue.sendNow", { itemId: "queued-1" })).toEqual(stopping);
     expect(started.act("queue.edit", { itemId: "queued-1" })).toEqual(stopping);
     expect(started.act("queue.editEnd", { itemId: "queued-1" })).toEqual(stopping);
@@ -2461,7 +2518,7 @@ describe("Session Usage", () => {
       const before = started.controller.state();
       expect(
         await started.controller.act("session.resume", { sessionId: RESUMED_ID, discard: 0 }),
-      ).toEqual({ ok: false, reason: { code } });
+      ).toEqual({ ok: false, reason: { code }, message: expect.any(String) });
       expect(started.controller.state()).toEqual(before);
       expect(started.updates.filter((update) => update.type === "opened")).toHaveLength(1);
     },
@@ -3042,6 +3099,7 @@ describe("a Follow-up whose credentials check has not ended", () => {
     expect(await controller.act("session.new", { discard: 0 })).toEqual({
       ok: false,
       reason: { code: "follow_ups_waiting", count: 1 },
+      message: expect.any(String),
     });
     expect(await controller.act("session.submit", { text: "/new", kind: "steer" })).toEqual({
       ok: true,
@@ -3062,6 +3120,7 @@ describe("a Follow-up whose credentials check has not ended", () => {
     expect(controller.act("app.quit", { discard: 0 })).toEqual({
       ok: false,
       reason: { code: "follow_ups_waiting", count: 1 },
+      message: expect.any(String),
     });
     expect(controller.act("app.quit", { discard: 1 })).toEqual({ ok: true });
     started.endCheck();
@@ -3265,7 +3324,11 @@ describe("the Session Actions", () => {
     const started = startSwitching(switcher);
     runIdOf(await started.submit("first", "steer"));
 
-    const runActive = { ok: false, reason: { code: "run_active" } } as const;
+    const runActive = {
+      ok: false,
+      reason: { code: "run_active" },
+      message: expect.any(String),
+    } as const;
     expect(await started.controller.act("session.new", { discard: 0 })).toEqual(runActive);
     expect(
       await started.controller.act("session.resume", { sessionId: RESUMED_ID, discard: 0 }),
@@ -3284,10 +3347,15 @@ describe("the Session Actions", () => {
       expect(await started.controller.act("session.new", { discard })).toEqual({
         ok: false,
         reason: { code: "follow_ups_waiting", count: 2 },
+        message: expect.any(String),
       });
       expect(
         await started.controller.act("session.resume", { sessionId: RESUMED_ID, discard }),
-      ).toEqual({ ok: false, reason: { code: "follow_ups_waiting", count: 2 } });
+      ).toEqual({
+        ok: false,
+        reason: { code: "follow_ups_waiting", count: 2 },
+        message: expect.any(String),
+      });
     }
     expect(switcher.steps).toEqual([]);
 
@@ -3306,7 +3374,11 @@ describe("the Session Actions", () => {
     runIdOf(await started.submit("typed meanwhile", "steer"));
     gate.resolve();
 
-    expect(await switching).toEqual({ ok: false, reason: { code: "run_active" } });
+    expect(await switching).toEqual({
+      ok: false,
+      reason: { code: "run_active" },
+      message: expect.any(String),
+    });
     expect(switcher.steps).toEqual(["lock new-1", "abandon new-1"]);
     expect(started.controller.state().session.id).toBe(SAVED_SESSION_ID);
     started.runs[0]?.settle(SUCCEEDED);
@@ -3321,7 +3393,11 @@ describe("the Session Actions", () => {
     const first = started.controller.act("session.new", { discard: 0 });
     expect(
       await started.controller.act("session.resume", { sessionId: RESUMED_ID, discard: 0 }),
-    ).toEqual({ ok: false, reason: { code: "failed", message: SWITCH_UNDER_WAY } });
+    ).toEqual({
+      ok: false,
+      reason: { code: "failed", message: SWITCH_UNDER_WAY },
+      message: expect.any(String),
+    });
     gate.resolve();
     expect(await first).toMatchObject({ ok: true });
   });
@@ -3393,7 +3469,7 @@ describe("the Session Actions", () => {
 
     expect(
       await started.controller.act("session.resume", { sessionId: SAVED_SESSION_ID, discard: 0 }),
-    ).toEqual({ ok: false, reason: { code: "current" } });
+    ).toEqual({ ok: false, reason: { code: "current" }, message: expect.any(String) });
     expect(switcher.steps).toEqual([]);
 
     for (const refusal of refusals) {
@@ -3401,7 +3477,7 @@ describe("the Session Actions", () => {
         refusal.code === "failed" ? { ...refusal, message: "cannot read [redacted]" } : refusal;
       expect(
         await started.controller.act("session.resume", { sessionId: RESUMED_ID, discard: 0 }),
-      ).toEqual({ ok: false, reason: shown });
+      ).toEqual({ ok: false, reason: shown, message: expect.any(String) });
     }
     // The person stays in the current Session (ADR 0009 §5.5).
     expect(started.controller.state().session.id).toBe(SAVED_SESSION_ID);
@@ -3450,7 +3526,11 @@ describe("the Session Actions", () => {
 
   it("are refused with failed without a switcher, and with stopping after app.quit", async () => {
     const started = start();
-    const none = { ok: false, reason: { code: "failed", message: NO_SESSION_SWITCH } } as const;
+    const none = {
+      ok: false,
+      reason: { code: "failed", message: NO_SESSION_SWITCH },
+      message: expect.any(String),
+    } as const;
     expect(await started.controller.act("session.new", { discard: 0 })).toEqual(none);
     expect(await started.controller.act("session.list", {})).toEqual(none);
     expect(
@@ -3458,7 +3538,11 @@ describe("the Session Actions", () => {
     ).toEqual(none);
 
     expect(started.controller.act("app.quit", { discard: 0 })).toEqual({ ok: true });
-    const stopping = { ok: false, reason: { code: "stopping" } } as const;
+    const stopping = {
+      ok: false,
+      reason: { code: "stopping" },
+      message: expect.any(String),
+    } as const;
     expect(await started.controller.act("session.new", { discard: 0 })).toEqual(stopping);
     expect(await started.controller.act("session.list", {})).toEqual(stopping);
     expect(
@@ -3558,14 +3642,18 @@ describe("SessionController extension input hook", () => {
 
     expect(
       await started.controller.act("session.submit", { text: "turns blank", kind: "steer" }),
-    ).toEqual({ ok: false, reason: { code: "empty_text" } });
+    ).toEqual({ ok: false, reason: { code: "empty_text" }, message: expect.any(String) });
     expect(fakes.runs).toHaveLength(0);
 
     mode = "wait";
     const pending = started.controller.act("session.submit", { text: "aborted", kind: "steer" });
     expect(started.controller.act("app.quit", { discard: 0 })).toEqual({ ok: true });
     gate.resolve();
-    expect(await pending).toEqual({ ok: false, reason: { code: "stopping" } });
+    expect(await pending).toEqual({
+      ok: false,
+      reason: { code: "stopping" },
+      message: expect.any(String),
+    });
     expect(fakes.runs).toHaveLength(0);
   });
 });
@@ -3629,7 +3717,11 @@ describe("SessionController extension session lifecycle transitions", () => {
     const pendingSwitch = started.controller.act("session.new", { discard: 0 });
     runIdOf(await started.controller.act("session.submit", { text: "race", kind: "steer" }));
     gate.resolve();
-    expect(await pendingSwitch).toEqual({ ok: false, reason: { code: "run_active" } });
+    expect(await pendingSwitch).toEqual({
+      ok: false,
+      reason: { code: "run_active" },
+      message: expect.any(String),
+    });
     expect(trace).toEqual([]);
 
     fakes.runs[0]?.settle(SUCCEEDED);
@@ -3661,7 +3753,11 @@ describe("SessionController extension session lifecycle transitions", () => {
     expect(started.controller.act("app.quit", { discard: 0 })).toEqual({ ok: true });
     gate.resolve();
 
-    expect(await pendingSwitch).toEqual({ ok: false, reason: { code: "stopping" } });
+    expect(await pendingSwitch).toEqual({
+      ok: false,
+      reason: { code: "stopping" },
+      message: expect.any(String),
+    });
     expect(switcher.steps).toEqual(["lock new-1", "abandon new-1"]);
     expect(trace).toEqual(["shutdown:new"]);
   });
@@ -3694,6 +3790,7 @@ describe("SessionController extensions.reload", () => {
     expect(await started.controller.act("extensions.reload", {})).toEqual({
       ok: false,
       reason: { code: "run_active" },
+      message: expect.any(String),
     });
     expect(reloadCount).toBe(0);
 
@@ -3704,6 +3801,7 @@ describe("SessionController extensions.reload", () => {
     expect(await started.controller.act("extensions.reload", {})).toEqual({
       ok: false,
       reason: { code: "stopping" },
+      message: expect.any(String),
     });
     expect(reloadCount).toBe(0);
   });
@@ -3805,6 +3903,7 @@ describe("SessionController extensions.reload", () => {
     expect(await staleSubmit).toEqual({
       ok: false,
       reason: { code: "failed", message: SWITCH_UNDER_WAY },
+      message: expect.any(String),
     });
     expect(fakes.runs).toHaveLength(0);
   });
@@ -3842,6 +3941,7 @@ describe("SessionController extensions.reload", () => {
     expect(await staleSubmit).toEqual({
       ok: false,
       reason: { code: "failed", message: RELOADED_DURING_SUBMIT },
+      message: expect.any(String),
     });
     expect(fakes.runs).toHaveLength(0);
   });
@@ -3980,10 +4080,17 @@ describe("cache warming through the Session Controller", () => {
       inOrder([() => anthropicSseResponse(400_000), () => anthropicSseResponse(400_000)]),
       async (sent) => {
         const clock = new FakeWarmingClock();
+        // The timers that are left when each run opens: the check ends before the second run
+        // opens, and that run's own refresh is set only once its turn starts.
+        const pendingAtOpen: number[] = [];
+        const open = openWarmingRun();
         const check = Promise.withResolvers<void>();
         let checks = 0;
         const started = start({
-          openRun: openWarmingRun(),
+          openRun: (request) => {
+            pendingAtOpen.push(clock.pending);
+            return open(request);
+          },
           model: { provider: "anthropic", id: "claude-sonnet-5" },
           cacheRetention: "short",
           cacheWarming: { mode: "idle", clock },
@@ -4006,11 +4113,10 @@ describe("cache warming through the Session Controller", () => {
         check.resolve();
         await next;
 
-        // The refresh of the old credential never fires.
-        expect(clock.pending).toBe(0);
-        clock.advanceBy(270_000);
-        clock.fireDue();
-        await settlePendingRefresh();
+        // The refresh of the old credential is cancelled before the second run opens, so it never
+        // fires.
+        expect(pendingAtOpen).toEqual([0, 0]);
+        await started.controller.idle();
         expect(sent.every((request) => request.body.max_tokens !== 1)).toBe(true);
         started.controller.stop();
       },
@@ -5272,6 +5378,7 @@ describe("thinking.set", () => {
     expect(await started.controller.act("thinking.set", { level: "high" })).toEqual({
       ok: false,
       reason: { code: "stale" },
+      message: expect.any(String),
     });
     switchGate.resolve();
     expect(await switching).toMatchObject({ ok: true });
@@ -5280,6 +5387,7 @@ describe("thinking.set", () => {
     expect(await started.controller.act("thinking.set", { level: null })).toEqual({
       ok: false,
       reason: { code: "stale" },
+      message: expect.any(String),
     });
     reloadGate.resolve();
     expect(await reloading).toMatchObject({ ok: true });

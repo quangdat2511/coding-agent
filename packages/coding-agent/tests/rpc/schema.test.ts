@@ -359,7 +359,13 @@ const RESULTS: { readonly [M in RpcMethod]: readonly RpcResults[M][] } = {
   "trust.decide": [
     {},
     { reload: { ok: true, loaded: [], failed: [], skipped: [] } },
-    { reload: { ok: false, reason: { code: "run_active" } } },
+    {
+      reload: {
+        ok: false,
+        reason: { code: "run_active" },
+        message: "A Coding Task is running; reload the Extensions once it ends.",
+      },
+    },
   ],
   "model.list": [{ models: [], providers: [], problems: [] }],
   "model.select": [{}],

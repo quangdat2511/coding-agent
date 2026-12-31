@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { existsSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { noticeCodeOf } from "../../src/notice-codes.ts";
 import {
   fakeServer,
   http,
@@ -424,6 +425,18 @@ describe("/mcp login and /mcp logout", () => {
     await second;
     await expect(fetch(redirect)).rejects.toThrow();
     expect(remote.connects).toBe(1);
+  });
+
+  it("gives the state after a sign-in its notice code, though a sentence comes before it", async () => {
+    const { mcp } = await openRemote();
+    const done = mcp.run("login remote");
+    await mcp.answer(await redirectOf(mcp));
+    await done;
+
+    const text =
+      'Signed in to MCP server "remote". MCP server "remote" needs auth. Run /mcp login remote.';
+    expect(mcp.notices.at(-1)).toBe(`warning: ${text}`);
+    expect(noticeCodeOf(text)).toBe("mcp_auth_required");
   });
 
   it("does not connect a server that was disabled during its sign-in", async () => {

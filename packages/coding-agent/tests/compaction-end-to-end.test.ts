@@ -250,7 +250,11 @@ describe("Manual Compaction in a Session", () => {
           );
           expect(
             await agent.act("model.select", { provider: "google", id: "gemini-2.5-flash" }),
-          ).toEqual({ ok: false, reason: { code: "compacting" } });
+          ).toEqual({
+            ok: false,
+            reason: { code: "compacting" },
+            message: "A compaction is running; try again once it ends.",
+          });
           const seconds = async () => {
             const [row] = rowsWith(await screenOf(running), "compaction [running, manual]");
             const [, minutes, rest] = /(\d+):(\d\d)/.exec(row ?? "") ?? [];
