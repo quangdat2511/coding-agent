@@ -421,6 +421,7 @@ describe("what the agent answers", () => {
     expect(isRefusal.Check({ code: "unsupported_version", supported: [1] })).toBe(true);
     expect(isRefusal.Check({ code: "unsupported_version", message: "No." })).toBe(false);
     expect(isRefusal.Check({ code: "already_initialized" })).toBe(true);
+    expect(isRefusal.Check({ code: "model_unavailable" })).toBe(true);
   });
 
   it("knows the refusals of each Action", () => {
