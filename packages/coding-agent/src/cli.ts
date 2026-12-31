@@ -29,6 +29,7 @@ import {
 } from "./run-config.ts";
 import { printSessions } from "./sessions-command.ts";
 import { codingAgentHome } from "./sessions-folder.ts";
+import { runTerminalLogin } from "./terminal-login.ts";
 import { gitThrough } from "./worktree.ts";
 
 const cwd = process.cwd();
@@ -121,7 +122,7 @@ async function main(
     );
   }
   const home = context.home;
-  context.repoRoot = resolve(cwd, parsed.args.repoRoot);
+  context.repoRoot = resolve(cwd, "repoRoot" in parsed.args ? parsed.args.repoRoot : ".");
   if (parsed.command === "run")
     context.flags = { profile: parsed.args.profile, approvalPolicy: parsed.args.approvalPolicy };
   let modelsFile: ModelsFileResult | undefined;
@@ -233,18 +234,42 @@ async function main(
     });
   }
   if (parsed.command === "auth") {
-    return await runAuthCheck({
-      args: parsed.args,
-      cwd,
-      env,
-      home,
-      credentials,
-      redactor,
-      ...(modelsFile === undefined ? {} : { modelsFile }),
-      launcher: children.launcher,
-      stdout: stdout.write,
-      stderr: stderr.write,
-    });
+    const { args } = parsed;
+    if (args.subcommand === "check") {
+      return await runAuthCheck({
+        args,
+        cwd,
+        env,
+        home,
+        credentials,
+        redactor,
+        ...(modelsFile === undefined ? {} : { modelsFile }),
+        launcher: children.launcher,
+        stdout: stdout.write,
+        stderr: stderr.write,
+      });
+    }
+    // Ctrl+C reaches the prompts as a key. A signal between two questions cancels the command.
+    const cancelled = new AbortController();
+    const cancel = () => cancelled.abort();
+    process.once("SIGINT", cancel).once("SIGTERM", cancel);
+    try {
+      return await runTerminalLogin({
+        args,
+        home,
+        credentials,
+        redactor,
+        ...(modelsFile === undefined ? {} : { modelsFile }),
+        launcher: children.launcher,
+        isTerminal: Boolean(process.stdin.isTTY && process.stdout.isTTY),
+        input: process.stdin,
+        stdout: stdout.write,
+        stderr: stderr.write,
+        signal: cancelled.signal,
+      });
+    } finally {
+      process.off("SIGINT", cancel).off("SIGTERM", cancel);
+    }
   }
   const cancellation = interactiveCancellation ?? listenForCancellation(false, boundary.force);
   try {

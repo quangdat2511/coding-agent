@@ -12,7 +12,11 @@ import {
   type SessionRefusal,
   type SessionRefusalCode,
 } from "../src/open-session.ts";
-import type { ControllerUpdate, SessionController } from "../src/session-controller.ts";
+import {
+  type ControllerUpdate,
+  type SessionController,
+  signInElsewhere,
+} from "../src/session-controller.ts";
 import { ownerRecord } from "../src/session-lock.ts";
 import { sessionsFolder } from "../src/sessions-folder.ts";
 import { DiskSettingsStorage } from "../src/settings/disk-storage.ts";
@@ -145,6 +149,23 @@ const extensionFile = async (...lines: string[]): Promise<string> => {
 };
 
 describe("a Session without a TUI", () => {
+  it("refuses /login and /logout with a sentence that names coding-agent auth", async () => {
+    const session = await opened();
+    try {
+      for (const command of ["login", "logout"] as const) {
+        const reply = await submit(session.controller, `/${command}`);
+        expect(reply).toMatchObject({
+          ok: false,
+          reason: { code: "failed", message: signInElsewhere(command) },
+        });
+        expect(reply.ok ? "" : reply.message).toContain(`coding-agent auth ${command}`);
+      }
+      expect(session.controller.state().loginDialog).toBeUndefined();
+    } finally {
+      await session.close();
+    }
+  });
+
   it("opens with its lock held, and close() reports the Session and releases the lock", async () => {
     const session = await opened();
     const folder = sessionsFolder(agentHome, repoRoot);

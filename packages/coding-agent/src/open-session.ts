@@ -227,6 +227,9 @@ export interface OpenSessionOptions {
   readonly userHome?: string;
   // Schedules Cache Warming refreshes. Defaults to the monotonic system clock.
   readonly cacheWarmingClock?: WarmingClock;
+  // Whether the Client shows the dialogs of `/login` and `/logout`. Only the TUI does. Without them,
+  // both commands are refused with a sentence that names `coding-agent auth login` (ADR 0025 §9).
+  readonly loginDialogs?: boolean;
   // Replace the browser and the sign-in flows of `/login`, for tests.
   readonly openBrowser?: ProviderLoginsOptions["openBrowser"];
   readonly loginRunners?: ProviderLoginsOptions["runners"];
@@ -1305,12 +1308,17 @@ export async function openSession(
       ...(options.waitForMcp === undefined || mcp === undefined
         ? {}
         : { waitBeforeRun: (signal: AbortSignal) => mcp.waitForServers(signal) }),
-      logins: createProviderLogins({
-        home,
-        startup: effectiveStartup,
-        openBrowser: options.openBrowser ?? ((url: string) => openBrowser(options.launcher, url)),
-        ...(options.loginRunners === undefined ? {} : { runners: options.loginRunners }),
-      }),
+      ...(options.loginDialogs === true
+        ? {
+            logins: createProviderLogins({
+              home,
+              startup: effectiveStartup,
+              openBrowser:
+                options.openBrowser ?? ((url: string) => openBrowser(options.launcher, url)),
+              ...(options.loginRunners === undefined ? {} : { runners: options.loginRunners }),
+            }),
+          }
+        : {}),
       redact,
       sessions: switcher,
       exportSession: createSessionExporter({

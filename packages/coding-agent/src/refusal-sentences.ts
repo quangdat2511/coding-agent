@@ -19,8 +19,7 @@ export function namesTuiControl(text: string): boolean {
 const SLASH_COMMAND = /(?:^|[\s("'`])\/[a-z][\w:-]*(?=$|[\s.,;:!?)"'`])/i;
 const KEY = /\b(?:Ctrl|Alt|Shift|Cmd|Meta|Option)\+|\b(?:Esc|Escape)\b|\bpress\b/i;
 
-// The first variable of each Model Provider, in the order `@coding-agent/ai` lists them. ADR 0025
-// §9 asks this sentence to name `coding-agent auth login` too, which does not exist yet (CDA-594).
+// The first variable of each Model Provider, in the order `@coding-agent/ai` lists them.
 const CREDENTIAL_VARIABLES = Object.values(PROVIDER_CREDENTIAL_ENV_VARS_BY_PROVIDER).map(
   ([first]) => first,
 );
@@ -30,9 +29,11 @@ const CREDENTIAL_VARIABLES = Object.values(PROVIDER_CREDENTIAL_ENV_VARS_BY_PROVI
 export const NO_MODEL_SELECTED =
   "No model is selected. Run /login to sign in, then /model to choose one.";
 
+// It names the terminal sign-in and the environment variables (ADR 0025 §9).
 export const NO_MODEL_SENTENCE =
-  "No model is selected. Set the API key of a Model Provider in the environment, such as " +
-  `${listed(CREDENTIAL_VARIABLES, "or")}, then select a model.`;
+  "No model is selected. Sign in with coding-agent auth login in a terminal, or set the API key " +
+  `of a Model Provider in the environment, such as ${listed(CREDENTIAL_VARIABLES, "or")}, ` +
+  "then select a model.";
 
 const STOPPING = "Coding Agent is stopping.";
 const COMPACTING = "A compaction is running; try again once it ends.";
