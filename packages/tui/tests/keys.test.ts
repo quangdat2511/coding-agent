@@ -63,9 +63,11 @@ describe("the key table", () => {
         "run.cancel": ["ctrl+c"],
       },
     });
-    expect(keyBindings("standard")).toEqual(
-      rows(["alt+enter"], "alt+up", ["alt+p", "ctrl+shift+p"]),
-    );
+    // Ctrl+Shift+P works but is never shown.
+    expect(keyBindings("standard")).toEqual({
+      ...rows(["alt+enter"], "alt+up", ["alt+p", "ctrl+shift+p"]),
+      unlisted: { "model.cycleBackward": ["ctrl+shift+p"] },
+    });
     // Windows Terminal takes Alt+Enter, so Ctrl+Q is listed and Alt+Enter kept second; Alt+Q puts
     // the queue back in the Prompt there.
     expect(keyBindings("windows")).toEqual(rows(["ctrl+q", "alt+enter"], "alt+q", ["alt+p"]));

@@ -76,6 +76,7 @@ describe("formatHotkeys", () => {
     expect(defaults).not.toContain("Ctrl+Shift+P");
     expect(shown(["ctrl+shift+p"])).toMatch(/ {2}Ctrl\+Shift\+P +select the previous/);
     expect(shown(["alt+b", "ctrl+shift+p"])).toContain("Alt+B / Ctrl+Shift+P");
+    expect(shown(["alt+p", "ctrl+shift+p"])).toContain("Alt+P / Ctrl+Shift+P");
   });
 
   it("describes every action of the Key table", () => {

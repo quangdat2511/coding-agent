@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { frameLayout } from "../src/frame.tsx";
+import { formatHotkeys } from "../src/hotkeys.ts";
+import { resolveKeyBindings } from "../src/keys.ts";
 import type {
   TuiActions,
   TuiModelList,
@@ -296,7 +298,7 @@ describe("a skipped entry's reason on a short terminal", () => {
     await terminal.press(ALT_L, KEYS.down);
     await tui.flush();
     expect(text(terminal)).toContain("› 2 anthropic/claude");
-    expect(hint(terminal)).toStartWith("PageUp/PageDown reason · Esc clo");
+    expect(hint(terminal)).toStartWith("PageUp/PageDown more · Esc close");
     let read = text(terminal);
     for (let page = 0; page < 6; page++) {
       await terminal.press(KEYS.pageDown);
@@ -325,6 +327,39 @@ describe("a skipped entry's reason on a short terminal", () => {
     await terminal.press(KEYS.pageUp, KEYS.pageUp);
     await tui.flush();
     expect(viewport(terminal).slice(0, 2)).toEqual(first);
+  });
+
+  it.each([
+    ["loading", 100, 8, "Loading Scoped Models…"],
+    ["failed", 100, 8, "Could not list Scoped Models: directory unavailable"],
+    ["empty", 100, 8, "No Scoped Models. Edit scopedModels in settings.json, then /reload."],
+    ["loading", 40, 7, "Loading Scoped Models…"],
+    ["failed", 40, 7, "Could not list Scoped Models: directory unavailable"],
+    ["empty", 40, 7, "No Scoped Models. Edit scopedModels in settings.json, then /reload."],
+  ] as const)("a %s list says so in one row at %ix%i", async (state, columns, rows, words) => {
+    const terminal = createTestTerminal(columns, rows);
+    const { handlers } = recordingHandlers({
+      "model.list": () => {
+        if (state === "loading") return new Promise(() => {});
+        return Promise.resolve(
+          state === "failed"
+            ? { ok: false, reason: { code: "failed", message: "directory unavailable" } }
+            : { ok: true, ...LISTED, scopedEntries: [], scopeFile: "settings.json" },
+        );
+      },
+    });
+    const tui = mountOn(terminal, { sessionView: [], session }, handlers);
+    await terminal.press(ALT_L);
+    await tui.flush();
+    let read = viewport(terminal)[0] ?? "";
+    expect(words).toStartWith(read);
+    expect(viewport(terminal)).toHaveLength(1);
+    for (let page = 0; page < 3 && read !== words; page++) {
+      await terminal.press(KEYS.pageDown);
+      await tui.flush();
+      read += ` ${viewport(terminal)[0]}`;
+    }
+    expect(read).toBe(words);
   });
 
   it("pages through the entries when it fits", async () => {
@@ -392,6 +427,37 @@ describe("the Scoped Models group of the Model selector", () => {
       id: "model.select",
       args: { provider: "zeta", id: "beta" },
     });
+  });
+});
+
+describe("the default Ctrl+Shift+P", () => {
+  // Many terminals send it as Ctrl+P, which goes forward.
+  it.each([
+    [{ "session.new": ["alt+p"] }, false],
+    [{ "session.new": ["alt+p"], "model.cycleBackward": ["ctrl+shift+p"] }, true],
+  ])("is named only when the person gave it: %j", async (overrides, named) => {
+    const terminal = createTestTerminal(100, 24);
+    const { bindings } = resolveKeyBindings("standard", overrides);
+    const { handlers, calls } = recordingHandlers({
+      "model.list": async () => ({ ok: true, ...LISTED }),
+      "model.cycle": async () => ({ ok: true }),
+    });
+    const tui = mountOn(
+      terminal,
+      { sessionView: [], session: { ...SESSION, scope: SCOPE }, keybindings: overrides },
+      handlers,
+    );
+    await tui.flush();
+    const label = "Ctrl+Shift+P";
+    expect(scopeRow(terminal)).toContain("Ctrl+P next");
+    expect(scopeRow(terminal)?.includes(label)).toBe(named);
+    expect(formatHotkeys(bindings, "words").includes(label)).toBe(named);
+    await terminal.press(KITTY_CTRL_SHIFT_P, ALT_L);
+    await tui.flush();
+    expect(text(terminal)).toContain("File order; Ctrl+P");
+    expect(text(terminal).includes(label)).toBe(named);
+    // The key works either way.
+    expect(calls[0]).toEqual({ id: "model.cycle", args: { direction: "previous" } });
   });
 });
 

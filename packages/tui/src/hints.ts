@@ -180,10 +180,10 @@ export function keyHints(
     case "scopedModels":
       hints = [move, bound("scopedModels", "mode.leave", "close")];
       break;
-    // The terminal is too short for the whole reason, so the keys that show the rest come first.
+    // The terminal is too short for the whole text, so the keys that show the rest come first.
     case "scopedModelsInspect":
       hints = [
-        `${keyLabel("pageup", style)}/${keyLabel("pagedown", style)} reason`,
+        `${keyLabel("pageup", style)}/${keyLabel("pagedown", style)} more`,
         bound("scopedModels", "mode.leave", "close"),
         move,
       ];

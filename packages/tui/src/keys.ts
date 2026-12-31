@@ -67,6 +67,10 @@ export interface ContextBindings {
 // The keys of each binding in a context, first key first. The hints show only the first.
 export type KeyBindings = {
   readonly [C in KeyContext]: { readonly [B in ContextBindings[C]]?: readonly string[] };
+} & {
+  // Default keys of a Prompt binding that work but are never shown, not even once the binding has
+  // lost its other keys. A binding that the Keybindings File sets has none.
+  readonly unlisted?: { readonly [B in ContextBindings["prompt"]]?: readonly string[] };
 };
 
 // The queue selection mode and an edit read the same keys in both sets. In them, Esc only leaves
@@ -115,6 +119,9 @@ const SCOPED_MODELS_KEYS = {
 
 const KEY_TABLE: { readonly [S in KeySet]: KeyBindings } = {
   standard: {
+    // Without the kitty keyboard protocol Ctrl+Shift+P arrives as Ctrl+P, which goes forward, so a
+    // person told to press it would go the wrong way (ADR 0017 §3).
+    unlisted: { "model.cycleBackward": ["ctrl+shift+p"] },
     prompt: {
       "prompt.submit": ["enter"],
       "prompt.followUp": ["alt+enter"],
@@ -126,8 +133,7 @@ const KEY_TABLE: { readonly [S in KeySet]: KeyBindings } = {
       "model.open": ["ctrl+l"],
       "model.openScoped": ["alt+l"],
       "model.cycleForward": ["ctrl+p"],
-      // Without the kitty keyboard protocol Ctrl+Shift+P arrives as Ctrl+P, so the hints name Alt+P
-      // and Ctrl+Shift+P stays as a second, unlisted key.
+      // Ctrl+Shift+P stays as a second key, in `unlisted` above.
       "model.cycleBackward": ["alt+p", "ctrl+shift+p"],
       "thinking.open": ["ctrl+t"],
       "thinking.step": ["shift+tab"],
@@ -620,6 +626,7 @@ export function resolveKeyBindings(
   const refused = new Map<string, Map<string, KeyContext[]>>();
   const conflicts: KeyBindingProblem[] = [];
   const tables: Record<string, Record<string, readonly string[]>> = {};
+  let unlisted = base.unlisted;
   for (const context of CONTEXTS) {
     const rows: Row[] = Object.entries(base[context]).map(([id, defaults]) => {
       const own = given.get(id);
@@ -676,6 +683,10 @@ export function resolveKeyBindings(
       }
     }
     tables[context] = Object.fromEntries(rows.map((row) => [row.id, row.keys]));
+    if (context === "prompt" && unlisted !== undefined) {
+      const own = new Set(rows.filter(({ overridden }) => overridden).map(({ id }) => id));
+      unlisted = Object.fromEntries(Object.entries(unlisted).filter(([id]) => !own.has(id)));
+    }
   }
   for (const [action, contexts] of refused) {
     for (const [key, where] of contexts) {
@@ -683,7 +694,11 @@ export function resolveKeyBindings(
     }
   }
   problems.push(...conflicts);
-  return { bindings: tables as unknown as KeyBindings, problems, shortcutKeys };
+  const bindings = {
+    ...tables,
+    ...(unlisted === undefined ? {} : { unlisted }),
+  } as unknown as KeyBindings;
+  return { bindings, problems, shortcutKeys };
 }
 
 // The keys the file gave to an Extension Shortcut's command that no loaded shortcut has, for an
@@ -842,14 +857,26 @@ function keyName(parsed: ParsedKey): string {
   return parsed.ctrl || parsed.alt || parsed.shift ? parsed.name.toUpperCase() : parsed.name;
 }
 
-// The first key of a binding, as the hints show it.
+// The keys of a binding that a person may be told to press.
+export function listedKeys<C extends KeyContext>(
+  bindings: KeyBindings,
+  context: C,
+  id: ContextBindings[C],
+): readonly string[] {
+  const table: { readonly [B in ContextBindings[C]]?: readonly string[] } = bindings[context];
+  const keys = table[id] ?? [];
+  if (context !== "prompt") return keys;
+  const unlisted = bindings.unlisted?.[id as ContextBindings["prompt"]] ?? [];
+  return keys.filter((key) => !unlisted.includes(key));
+}
+
+// The first listed key of a binding, as the hints show it.
 export function firstKeyLabel<C extends KeyContext>(
   bindings: KeyBindings,
   context: C,
   id: ContextBindings[C],
   style: HintStyle,
 ): string | undefined {
-  const table: { readonly [B in ContextBindings[C]]?: readonly string[] } = bindings[context];
-  const first = table[id]?.[0];
+  const [first] = listedKeys(bindings, context, id);
   return first === undefined ? undefined : keyLabel(first, style);
 }

@@ -1982,7 +1982,7 @@ export function mountTui(
     const settle = (result: Pick<ScopedModelsState, "listed" | "error">) => {
       const state = input.scopedModels;
       if (unmounted !== undefined || state?.opening !== opening) return;
-      input = { ...input, scopedModels: { ...state, ...result } };
+      input = { ...input, scopedModels: { ...state, ...result, inspectTop: 0 } };
       draw();
     };
     void (async () => {

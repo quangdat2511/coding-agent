@@ -11,13 +11,13 @@ import { pageRows, windowTop } from "./viewport.ts";
 export interface ScopedModelsState {
   readonly opening: number;
   readonly selected: number;
-  // The first row in view of an Inspect text too long for the terminal.
+  // The first row in view of an Inspect text or a message too long for the terminal.
   readonly inspectTop: number;
   readonly listed?: TuiModelList;
   readonly error?: string;
 }
 
-// How Page Up and Page Down move an Inspect text that does not fit.
+// How Page Up and Page Down move an Inspect text or a message that does not fit.
 export interface ScopedModelsInspect {
   readonly step: number;
   readonly last: number;
@@ -78,33 +78,47 @@ export function scopedModelsLayout(
   readonly inspect?: ScopedModelsInspect;
 } {
   const { listed } = state;
-  const plain = (rows: readonly ModelSelectorRow[]) => ({
-    rows: rows.slice(0, height),
-    top: 0,
-    pageSize: 1,
-  });
+  // Rows that do not fit, `shown` of them in view.
+  const scrolled = (rows: readonly ModelSelectorRow[], shown: number) => {
+    const last = rows.length - shown;
+    const top = Math.min(state.inspectTop, last);
+    return { rows: rows.slice(top, top + shown), inspect: { step: pageRows(shown), last } };
+  };
+  // What there is to say in place of a list comes before the heading and the closing words.
+  const message = (heading: string, rows: readonly ModelSelectorRow[], closing?: string) => {
+    if (height > 0 && rows.length > height) {
+      return { ...scrolled(rows, height), top: 0, pageSize: 1 };
+    }
+    const spare = Math.max(0, height - rows.length);
+    return {
+      rows: [
+        ...(spare >= 1 ? [{ text: heading }] : []),
+        ...rows.slice(0, height),
+        ...(spare >= 2 && closing !== undefined ? [{ text: closing }] : []),
+      ],
+      top: 0,
+      pageSize: 1,
+    };
+  };
   if (listed === undefined) {
-    const close = keys.close === undefined ? "" : `${keys.close} closes.`;
-    return plain([
-      { text: "Scoped Models · read only" },
-      ...(state.error === undefined
-        ? [{ text: "Loading Scoped Models…" }]
-        : [
-            { text: `Could not list Scoped Models: ${state.error}`, warning: true },
-            { text: close },
-          ]),
-    ]);
+    const heading = "Scoped Models · read only";
+    if (state.error === undefined) return message(heading, [{ text: "Loading Scoped Models…" }]);
+    const error = `Could not list Scoped Models: ${oneLine(state.error)}`;
+    return message(
+      heading,
+      wrap(error, columns).map((text) => ({ text, warning: true })),
+      keys.close === undefined ? undefined : `${keys.close} closes.`,
+    );
   }
   const { scopedEntries: entries, scopeFile } = listed;
   const heading = { text: `Scoped Models · ${scopeFile} · read only` };
   const selected = entries[state.selected] ?? entries[0];
   if (selected === undefined) {
-    return plain([
-      heading,
-      ...wrap(`No Scoped Models. Edit scopedModels in ${scopeFile}, then /reload.`, columns).map(
-        (text) => ({ text, dimmed: true }),
-      ),
-    ]);
+    const empty = `No Scoped Models. Edit scopedModels in ${scopeFile}, then /reload.`;
+    return message(
+      heading.text,
+      wrap(empty, columns).map((text) => ({ text, dimmed: true })),
+    );
   }
 
   const { title, reason } = inspect(selected, listed);
@@ -148,16 +162,14 @@ export function scopedModelsLayout(
   // in all, the entry scrolls away too.
   const inspectRows = [...wrappedReason, ...wrappedTitle].map(text);
   if (height > 0 && inspectRows.length > height - 1) {
-    const fixed = height > 1 ? [entryRow(selected)] : [];
-    const scrolled = height > 1 ? inspectRows : [entryRow(selected), ...inspectRows];
-    const shown = height - fixed.length;
-    const last = scrolled.length - shown;
-    const top = Math.min(state.inspectTop, last);
+    const entry = entryRow(selected);
+    const view =
+      height > 1 ? scrolled(inspectRows, height - 1) : scrolled([entry, ...inspectRows], height);
     return {
-      rows: [...fixed, ...scrolled.slice(top, top + shown)],
+      ...view,
+      rows: height > 1 ? [entry, ...view.rows] : view.rows,
       top: entries.indexOf(selected),
       pageSize: 1,
-      inspect: { step: pageRows(shown), last },
     };
   }
 
