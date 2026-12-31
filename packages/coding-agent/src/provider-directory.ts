@@ -390,6 +390,9 @@ export interface ProviderDirectoryStartup {
   // Uses the logins of a Credentials File that was just committed. Agent Runs already open keep the
   // credential they were opened with.
   readonly useCredentialsFile: (file: CredentialsFileResult) => void;
+  // Uses a Credentials File that another Session or process changed, as `useCredentialsFile` does,
+  // and returns true. A file equal to the one in use changes nothing and returns false.
+  readonly useChangedCredentialsFile: (file: CredentialsFileResult) => boolean;
   readonly waitForLoginRefreshes: () => Promise<void>;
   readonly preflightProviderLogin: (
     providerId: string,
@@ -470,6 +473,8 @@ export function createProviderDirectoryStartup(
     credentialsFile === undefined
       ? undefined
       : bindStoredLogins(credentialsFile, redactor, refresh);
+  // Without a file at startup, the Session uses none, as it would with a missing file.
+  let usedFile: StartupCredentialsResult = credentialsFile ?? { status: "missing" };
   const loginPort = storedLogins ?? options.loginPort;
   const credentialsFileRefusal =
     credentialsFile?.status === "file_error" || credentialsFile?.status === "auto_approve_refusal"
@@ -541,15 +546,25 @@ export function createProviderDirectoryStartup(
         };
       }
     },
-    useCredentialsFile(file) {
-      // Binding adds every token to the redactor before anything is published.
-      const logins = bindStoredLogins(file, redactor, refresh, storedLogins);
-      const loginNotices: string[] = [];
-      updateDeclared(file, (entry) => entry.withLogins?.(logins, loginNotices) ?? entry);
-      storedLogins = logins;
-      for (const notice of loginNotices) emitNotice(notice);
+    useCredentialsFile,
+    useChangedCredentialsFile(file) {
+      // The revision cache returns the same result while the file is unchanged. An equal result
+      // read after another write needs no new binding.
+      if (file === usedFile || isDeepStrictEqual(file, usedFile)) return false;
+      useCredentialsFile(file);
+      return true;
     },
   };
+
+  function useCredentialsFile(file: CredentialsFileResult): void {
+    // Binding adds every token to the redactor before anything is published.
+    const logins = bindStoredLogins(file, redactor, refresh, storedLogins);
+    const loginNotices: string[] = [];
+    updateDeclared(file, (entry) => entry.withLogins?.(logins, loginNotices) ?? entry);
+    storedLogins = logins;
+    usedFile = file;
+    for (const notice of loginNotices) emitNotice(notice);
+  }
 }
 
 function snapshotModel({

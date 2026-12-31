@@ -752,6 +752,13 @@ export type SessionControllerOptions = SessionSelection & {
   readonly providerDirectory?: ProviderDirectoryReader;
   // Rebinds the Credentials File and returns any notice about individual entries.
   readonly reloadCredentials?: () => Promise<string | undefined>;
+  // Runs before each Agent Run opens and before each model listing (ADR 0025 §9). It uses the
+  // Credentials File again when another Session or process changed it, and says whether it did,
+  // with any notice about individual entries. Left out, only `/reload` reads the file again.
+  readonly checkCredentials?: () => Promise<{
+    readonly changed: boolean;
+    readonly notice?: string;
+  }>;
   // Runs `/login` and `/logout`. Left out, both are refused with `failed`.
   readonly logins?: ProviderLogins;
   readonly models?: {
@@ -1225,6 +1232,10 @@ export function createSessionController(options: SessionControllerOptions): Sess
   let toolRegistryRevision = 0;
   let systemPromptRevision = 0;
   let syncingFollowUps = false;
+  // Follow-ups out of the queue while their run is being prepared. They still wait, so `/new` and
+  // `/quit` count them before they discard anything (ADR 0009 §3.10, §7.4).
+  let openingFollowUps = 0;
+  const waitingFollowUps = (): number => queue.followUps() + openingFollowUps;
   const MAX_SYSTEM_PROMPT_SYNC_ATTEMPTS = 8;
   let keybindings = options.keybindings;
   let keyTableRevision = 0;
@@ -1663,6 +1674,34 @@ export function createSessionController(options: SessionControllerOptions): Sess
     for (const problem of options.providerDirectory?.snapshot().problems ?? []) {
       if (problem.source === "login_file") notify(problem.message, "warning");
     }
+  }
+
+  // Each check starts after the one before it has ended, so the callers go on in the order they
+  // called: two Coding Tasks submitted one after the other open their runs in that order.
+  let lastCredentialsCheck: Promise<void> = Promise.resolve();
+  function checkCredentials(): Promise<void> {
+    const next = lastCredentialsCheck.then(checkCredentialsNow);
+    lastCredentialsCheck = next.catch(() => undefined);
+    return next;
+  }
+
+  // A sign-in or sign-out in another Session or process reaches this Session here. A run already
+  // open keeps the credential it opened with. A failed check leaves the credentials in use.
+  async function checkCredentialsNow(): Promise<void> {
+    const check = options.checkCredentials;
+    if (check === undefined) return;
+    let result: Awaited<ReturnType<typeof check>>;
+    try {
+      result = await check();
+    } catch (error) {
+      notify(`Cannot check credentials.json: ${messageOf(error)}`, "warning");
+      return;
+    }
+    if (!result.changed || stopping) return;
+    // A Cache Warming refresh would replay a request with the old credential.
+    cacheWarmer.cancel();
+    notifyLoginProblems();
+    if (result.notice !== undefined) notify(result.notice, "warning");
   }
 
   notifyLoginProblems();
@@ -2138,6 +2177,17 @@ export function createSessionController(options: SessionControllerOptions): Sess
     }
   }
 
+  // What must wait before an Agent Run opens. Without it, the run opens at once.
+  const runNeedsPreparing = (): boolean =>
+    options.checkCredentials !== undefined || systemPromptRevision !== toolRegistryRevision;
+
+  // The credentials first, so a Virtual Model routes with the credentials of the run.
+  async function prepareRun(): Promise<Started> {
+    await checkCredentials();
+    if (stopping) return { ok: false, message: "Session is stopping" };
+    return syncSystemPromptForRun();
+  }
+
   async function syncSystemPromptForRun(): Promise<Started> {
     if (systemPromptRevision === toolRegistryRevision) return ok;
     const rebuild = options.extensions?.rebuildSystemPrompt;
@@ -2231,7 +2281,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   // Extension Message: the queue never batches one. A refused open or start puts them all back at
   // the head of the queue with a Session notice (ADR 0009 §3.3).
   function runFollowUps(items: readonly QueuedItem[]): void {
-    if (systemPromptRevision === toolRegistryRevision) {
+    if (!runNeedsPreparing()) {
       openAndStartFollowUps(items);
       return;
     }
@@ -2244,9 +2294,12 @@ export function createSessionController(options: SessionControllerOptions): Sess
     idle ??= Promise.withResolvers<void>();
     const expectedSession = sessionGeneration;
     const expectedReload = reloadGeneration;
-    void syncSystemPromptForRun()
+    openingFollowUps = items.length;
+    void prepareRun()
       .then((synced) => {
-        if (stopping) return;
+        openingFollowUps = 0;
+        // A Quit or a switch to another Session counted these Follow-ups and discarded them.
+        if (stopping || expectedSession !== sessionGeneration) return;
         if (!synced.ok) {
           restoreFollowUps(items);
           notify(followUpRefusedNotice(synced.message, items.length));
@@ -2261,7 +2314,6 @@ export function createSessionController(options: SessionControllerOptions): Sess
           transitioning ||
           reloading ||
           signingIn() ||
-          expectedSession !== sessionGeneration ||
           expectedReload !== reloadGeneration
         ) {
           queue.putBackAll(items);
@@ -2271,6 +2323,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
         openAndStartFollowUps(items);
       })
       .finally(() => {
+        openingFollowUps = 0;
         syncingFollowUps = false;
         settleIdle();
       });
@@ -2317,7 +2370,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
       | Reply<object, RunActive | Compacting | FollowUpsWaiting | Failed | Stopping>
       | Promise<Reply<object, RunActive | Compacting | FollowUpsWaiting | Failed | Stopping>>,
   ): ControllerActions["session.submit"]["reply"] {
-    const count = queue.followUps();
+    const count = waitingFollowUps();
     if (count > 0) {
       return { ok: true, handled: true, clientAction: { type: confirmType, count } };
     }
@@ -2557,10 +2610,10 @@ export function createSessionController(options: SessionControllerOptions): Sess
     }
     // With no run active, either kind runs at once, whatever waits (ADR 0009 §3.8). A failed open
     // adds no Session notice: the reply says why.
-    if (systemPromptRevision !== toolRegistryRevision) {
+    if (runNeedsPreparing()) {
       const expectedSession = sessionGeneration;
       const expectedReload = reloadGeneration;
-      const synced = await syncSystemPromptForRun();
+      const synced = await prepareRun();
       const afterSync = submitGuard();
       if (afterSync !== undefined) return afterSync;
       if (expectedSession !== sessionGeneration) return failed(SWITCH_UNDER_WAY);
@@ -2665,7 +2718,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     // To quit during a Manual Compaction, cancel it first.
     if (compaction !== undefined) return refused("compacting");
     // With no run active, the Prompt Queue holds only Follow-ups (ADR 0009 §3.4).
-    const count = queue.followUps();
+    const count = waitingFollowUps();
     if (count > 0 && discard !== count) {
       return { ok: false, reason: { code: "follow_ups_waiting", count } };
     }
@@ -2785,7 +2838,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (active !== undefined) return { code: "run_active" };
     if (compaction !== undefined) return { code: "compacting" };
     // With no run active, the Prompt Queue holds only Follow-ups (ADR 0009 §3.4).
-    const count = queue.followUps();
+    const count = waitingFollowUps();
     if (count > 0 && discard !== count) return { code: "follow_ups_waiting", count };
     return undefined;
   }
@@ -2825,6 +2878,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (stopping) return refused("stopping");
     const list = options.models?.list;
     if (list === undefined) return failed("Model listing is unavailable");
+    await checkCredentials();
+    if (stopping) return refused("stopping");
     try {
       return { ok: true, ...list(session.model) };
     } catch (error) {
@@ -3700,7 +3755,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   }): Promise<ExtensionCommandActionResult> {
     const blocked = commandIdleGuard();
     if (blocked !== undefined) return blocked;
-    const followUps = queue.followUps();
+    const followUps = waitingFollowUps();
     if (followUps > 0 && opts?.discardFollowUps !== true) {
       return pendingFollowUpsResult(followUps);
     }
@@ -3737,10 +3792,19 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (active === undefined && session.model === undefined) {
       return { ok: false, code: "failed", message: NO_MODEL_SELECTED };
     }
-    if (active === undefined && systemPromptRevision !== toolRegistryRevision) {
-      const synced = await syncSystemPromptForRun();
+    if (active === undefined && runNeedsPreparing()) {
+      const expectedSession = sessionGeneration;
+      const expectedReload = reloadGeneration;
+      const synced = await prepareRun();
       const blocked = commandOperationalGuard();
       if (blocked !== undefined) return blocked;
+      // A switch or reload that ended during the wait leaves this turn without its Session.
+      if (expectedSession !== sessionGeneration) {
+        return { ok: false, code: "transitioning", message: SWITCH_UNDER_WAY };
+      }
+      if (expectedReload !== reloadGeneration) {
+        return { ok: false, code: "reloading", message: RELOADED_DURING_SUBMIT };
+      }
       if (!synced.ok) return { ok: false, code: "failed", message: redact(synced.message) };
     }
     if (active !== undefined) {

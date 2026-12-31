@@ -2918,6 +2918,187 @@ function fakeSwitcher(
 
 const secret = "sk-secret";
 
+// ADR 0025 §9: another Session or process can change the Credentials File between runs.
+it("checks the Credentials File before each Agent Run and tells only of a change", async () => {
+  const checks: number[] = [];
+  const started = start({
+    checkCredentials: async () => {
+      checks.push(started.requests.length);
+      return checks.length === 2
+        ? { changed: true, notice: "Ignored the sign-in for xai." }
+        : { changed: false };
+    },
+  });
+  await runTask(started, "first", "cancel");
+  await runTask(started, "second", "cancel");
+  await runTask(started, "third", "cancel");
+  // Each check ran before its run sent a request.
+  expect(checks).toEqual([0, 1, 2]);
+  expect(notices(started.log())).toEqual(["Ignored the sign-in for xai."]);
+  started.controller.stop();
+});
+
+it("checks the Credentials File before a Follow-up opens its Agent Run", async () => {
+  const checks: number[] = [];
+  const started = start({
+    checkCredentials: async () => {
+      checks.push(started.requests.length);
+      return { changed: false };
+    },
+  });
+  const { controller, log } = started;
+  const first = runIdOf(await controller.act("session.submit", { text: "first", kind: "steer" }));
+  itemIdOf(await controller.act("session.submit", { text: "later", kind: "followUp" }));
+  const approvalId = await approvalOf(log, first);
+  await controller.act("run.resolveApproval", { runId: first, approvalId, decision: "allow" });
+  await waitFor(() => started.requests.length === 2, "the Follow-up's run");
+  const followUp = controller.state().run?.id ?? "";
+  await approvalOf(log, followUp);
+  await controller.act("run.cancel", { runId: followUp });
+  await controller.idle();
+  expect(checks).toEqual([0, 1]);
+  controller.stop();
+});
+
+it("opens the Agent Run with the credentials in use when the check fails", async () => {
+  const started = start({
+    checkCredentials: async () => {
+      throw new Error("the disk is gone");
+    },
+  });
+  await runTask(started, "first", "cancel");
+  expect(started.requests).toHaveLength(1);
+  expect(notices(started.log())).toEqual(["Cannot check credentials.json: the disk is gone"]);
+  started.controller.stop();
+});
+
+it("opens the runs of two Coding Tasks in the order they were submitted", async () => {
+  const slowFirstCheck = Promise.withResolvers<void>();
+  let checks = 0;
+  const started = start({
+    checkCredentials: async () => {
+      checks += 1;
+      // Only the first check waits, so a second check that ran beside it would end first.
+      if (checks === 1) await slowFirstCheck.promise;
+      return { changed: false };
+    },
+  });
+  const { controller } = started;
+  const first = controller.act("session.submit", { text: "first", kind: "steer" });
+  const second = controller.act("session.submit", { text: "second", kind: "steer" });
+  await Promise.resolve();
+  slowFirstCheck.resolve();
+  const runId = runIdOf(await first);
+  expect(itemIdOf(await second)).toBeString();
+  expect(controller.state().run?.id).toBe(runId);
+  await controller.act("run.cancel", { runId });
+  await controller.idle();
+  controller.stop();
+});
+
+it("refuses an Extension turn when another Session opened during the credentials check", async () => {
+  const check = Promise.withResolvers<void>();
+  let waitOnCheck = true;
+  const started = start({
+    sessions: fakeSwitcher().sessions,
+    checkCredentials: async () => {
+      if (waitOnCheck) await check.promise;
+      return { changed: false };
+    },
+  });
+  const { controller } = started;
+  const sent = controller.commandActions.sendUserMessage("from the old Session");
+  waitOnCheck = false;
+  expect(await controller.act("session.new", { discard: 0 })).toMatchObject({ ok: true });
+  check.resolve();
+  expect(await sent).toEqual({ ok: false, code: "transitioning", message: SWITCH_UNDER_WAY });
+  expect(started.requests).toHaveLength(0);
+  controller.stop();
+});
+
+// A Follow-up is out of the queue while its run is being prepared, but it still waits.
+describe("a Follow-up whose credentials check has not ended", () => {
+  async function startWithSlowCheck() {
+    const check = Promise.withResolvers<void>();
+    let slow = false;
+    const started = startQueue(undefined, {
+      sessions: fakeSwitcher().sessions,
+      checkCredentials: async () => {
+        if (slow) await check.promise;
+        return { changed: false };
+      },
+    });
+    runIdOf(await started.submit("first", "steer"));
+    itemIdOf(await started.submit("later", "followUp"));
+    slow = true;
+    started.runs[0]?.settle(SUCCEEDED);
+    await waitFor(() => started.queue().items.length === 0, "the Follow-up out of the queue");
+    return { ...started, endCheck: () => check.resolve() };
+  }
+
+  it("is counted by /new, and is not put into the new Session's queue", async () => {
+    const started = await startWithSlowCheck();
+    const { controller } = started;
+    expect(await controller.act("session.new", { discard: 0 })).toEqual({
+      ok: false,
+      reason: { code: "follow_ups_waiting", count: 1 },
+    });
+    expect(await controller.act("session.submit", { text: "/new", kind: "steer" })).toEqual({
+      ok: true,
+      handled: true,
+      clientAction: { type: "confirm_new", count: 1 },
+    });
+    expect(await controller.act("session.new", { discard: 1 })).toMatchObject({ ok: true });
+    started.endCheck();
+    await controller.idle();
+    expect(started.queue()).toEqual({ items: [] });
+    expect(started.runs).toHaveLength(1);
+    controller.stop();
+  });
+
+  it("is counted by /quit, and opens no run after the Quit", async () => {
+    const started = await startWithSlowCheck();
+    const { controller } = started;
+    expect(controller.act("app.quit", { discard: 0 })).toEqual({
+      ok: false,
+      reason: { code: "follow_ups_waiting", count: 1 },
+    });
+    expect(controller.act("app.quit", { discard: 1 })).toEqual({ ok: true });
+    started.endCheck();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(started.runs).toHaveLength(1);
+  });
+});
+
+it("tells of the Credentials File problems again when the file changed", async () => {
+  const problem = {
+    id: "login_file:credentials.json",
+    code: "login_file_invalid",
+    source: "login_file",
+    message: "credentials.json has an entry for xai that is not valid.",
+    blocking: false,
+  } as const;
+  const owner = createProviderDirectoryOwner(captureCredentialSnapshot({}), {
+    providers: [],
+    problems: [problem],
+  });
+  let checks = 0;
+  const started = start({
+    providerDirectory: owner.reader,
+    checkCredentials: async () => {
+      checks += 1;
+      return { changed: checks === 2 };
+    },
+  });
+  const told = () => notices(started.log()).filter((notice) => notice === problem.message);
+  await runTask(started, "first", "cancel");
+  expect(told()).toEqual([]);
+  await runTask(started, "second", "cancel");
+  expect(told()).toEqual([problem.message]);
+  started.controller.stop();
+});
+
 it("opens the resumed Session with its auth notice without appending to the old Session", async () => {
   const provider = createOpenAIProvider();
   const model = provider.getModels()[0];
@@ -3790,6 +3971,48 @@ describe("cache warming through the Session Controller", () => {
         clock.fireDue();
         await settlePendingRefresh();
         expect(sent).toHaveLength(1);
+      },
+    );
+  });
+
+  it("cancels idle warming when another process changed the Credentials File", async () => {
+    await withProvider(
+      inOrder([() => anthropicSseResponse(400_000), () => anthropicSseResponse(400_000)]),
+      async (sent) => {
+        const clock = new FakeWarmingClock();
+        const check = Promise.withResolvers<void>();
+        let checks = 0;
+        const started = start({
+          openRun: openWarmingRun(),
+          model: { provider: "anthropic", id: "claude-sonnet-5" },
+          cacheRetention: "short",
+          cacheWarming: { mode: "idle", clock },
+          checkCredentials: async () => {
+            checks += 1;
+            if (checks === 1) return { changed: false };
+            // Held, so the state between the check and the next run's open can be read.
+            await check.promise;
+            return { changed: true };
+          },
+        });
+
+        await started.controller.act("session.submit", { text: "hi", kind: "steer" });
+        await started.controller.idle();
+        expect(started.controller.cacheWarmingStatus().state).toBe("scheduled");
+
+        const next = started.controller.act("session.submit", { text: "again", kind: "steer" });
+        await waitFor(() => checks === 2, "the second check");
+        expect(started.controller.cacheWarmingStatus().state).toBe("scheduled");
+        check.resolve();
+        await next;
+
+        // The refresh of the old credential never fires.
+        expect(clock.pending).toBe(0);
+        clock.advanceBy(270_000);
+        clock.fireDue();
+        await settlePendingRefresh();
+        expect(sent.every((request) => request.body.max_tokens !== 1)).toBe(true);
+        started.controller.stop();
       },
     );
   });
