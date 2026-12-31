@@ -617,3 +617,35 @@ describe("attachTui Extension UI wiring", () => {
     detach();
   });
 });
+
+// ADR 0025 §4.2: when the Client cannot answer dialogs, each one gets its no-answer value at once.
+describe("Extension UI store without a Client that answers dialogs", () => {
+  it("settles every dialog with its no-answer value at once and never queues it", async () => {
+    let changes = 0;
+    const ui = createExtensionUiStore({ hasUI: false, onNotify: () => undefined });
+    ui.subscribe(() => {
+      changes += 1;
+    });
+    const extUi = ui.contextFor("ext-a");
+
+    expect(await extUi.confirm("Deploy?")).toBe(false);
+    expect(await extUi.select("Pick", ["a", "b"])).toBeUndefined();
+    expect(await extUi.input("Name")).toBeUndefined();
+    expect(await extUi.editor("Notes", "prefill")).toBeUndefined();
+
+    expect(ui.state().pendingDialogs).toEqual([]);
+    expect(changes).toBe(0);
+  });
+
+  it("still reports a dialog called with invalid arguments", async () => {
+    const diagnostics: string[] = [];
+    const ui = createExtensionUiStore({
+      hasUI: false,
+      onNotify: () => undefined,
+      onDiagnostic: (_extensionId, message) => diagnostics.push(message),
+    });
+
+    expect(await ui.contextFor("ext-a").confirm(42 as unknown as string)).toBe(false);
+    expect(diagnostics).toEqual(["ctx.ui.confirm was called with invalid arguments"]);
+  });
+});

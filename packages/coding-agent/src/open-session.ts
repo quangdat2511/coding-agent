@@ -190,6 +190,9 @@ export interface OpenSessionOptions {
   readonly telemetry?: TelemetryContext;
   readonly installTelemetryReporter?: InstallTelemetryReporter;
   readonly args: InteractiveArgs;
+  // Whether the Client can answer Extension Dialogs, which `ctx.hasUI` says (ADR 0025 §4.2): true
+  // for the Full-screen TUI. When it is false, each dialog gets its no-answer value at once.
+  readonly hasUI: boolean;
   readonly cwd: string;
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly credentials?: CredentialSnapshot;
@@ -699,6 +702,7 @@ export async function openSession(
     });
 
     const extensionUi = createExtensionUiStore({
+      hasUI: options.hasUI,
       loadOrder: () => extensionRuntime?.listLoadedExtensionIds() ?? [],
       onNotify: (extensionId, text, level) => {
         emitExtensionNotice(`[${extensionId}] ${text}`, notifyTone(level));
@@ -773,6 +777,7 @@ export async function openSession(
     extensionRuntime = await createStartupExtensionRuntime({
       ...(options.telemetry && { telemetry: options.telemetry }),
       mode: "interactive",
+      hasUI: options.hasUI,
       sessionId: picked?.id ?? sessionId,
       codingAgentHome: home,
       repoRoot: settings.repoRoot,

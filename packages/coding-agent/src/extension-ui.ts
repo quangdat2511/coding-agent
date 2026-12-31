@@ -118,6 +118,9 @@ export interface ExtensionUiStoreOptions {
   readonly newDialogId?: () => string;
   // The clock the dialog deadline is measured on, in epoch ms. Defaults to the system clock.
   readonly now?: () => number;
+  // Whether the Client can answer Extension Dialogs, as `ctx.hasUI` says (ADR 0025 §4.2). When it
+  // is false, each dialog gets its no-answer value at once and is never queued. Defaults to true.
+  readonly hasUI?: boolean;
 }
 
 const TONES: ReadonlySet<string> = new Set([
@@ -277,6 +280,8 @@ export function createExtensionUiStore(options: ExtensionUiStoreOptions): Extens
   ): Promise<string | boolean | undefined> {
     const signal = isRecord(dialogOptions) ? dialogOptions.signal : undefined;
     const timeout = isRecord(dialogOptions) ? dialogOptions.timeout : undefined;
+    // Nobody can answer, so the answer is no, at once (ADR 0025 §4).
+    if (options.hasUI === false) return Promise.resolve(noAnswer);
     if (signal instanceof AbortSignal && signal.aborted) {
       // Never shown, and never queued.
       return Promise.resolve(noAnswer);

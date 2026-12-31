@@ -122,6 +122,11 @@ export interface ExtensionContext {
   readonly repoRoot: RepoPath;
   readonly runId: string | undefined;
   readonly signal: AbortSignal;
+  /**
+   * True when the Client can answer Extension Dialogs (ADR 0025 §4.2): always in the Full-screen
+   * TUI, never in `coding-agent run`. When it is false, each `ctx.ui` dialog gets its no-answer
+   * value at once. It switches off nothing else.
+   */
   readonly hasUI: boolean;
   readonly ui: ExtensionUIContext;
   readonly session: ExtensionSessionStore;

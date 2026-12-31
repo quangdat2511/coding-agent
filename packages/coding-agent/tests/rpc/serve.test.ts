@@ -629,6 +629,8 @@ describe("a Session from openSession", () => {
             approvalPolicy: "ask",
             extensions,
           },
+          // The test Client sends `dialogs: false` in `initialize` (ADR 0025 §4.2).
+          hasUI: false,
           cwd: home,
           env: {
             CODING_AGENT_HOME: join(home, "agent-home"),

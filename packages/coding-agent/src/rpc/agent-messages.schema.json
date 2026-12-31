@@ -2769,6 +2769,9 @@
           "items": {
             "$ref": "#/definitions/ExtensionWidgetEntry"
           }
+        },
+        "projectTrust": {
+          "$ref": "#/definitions/ControllerProjectTrust"
         }
       },
       "required": ["idle", "session", "queue"]
@@ -3070,6 +3073,56 @@
         }
       },
       "required": ["extensionId", "key", "lines"]
+    },
+    "ControllerProjectTrust": {
+      "type": "object",
+      "properties": {
+        "repoRoot": {
+          "type": "string"
+        },
+        "decision": {
+          "$ref": "#/definitions/ProjectTrustDecision"
+        },
+        "source": {
+          "$ref": "#/definitions/ProjectTrustSource"
+        },
+        "decidedAt": {
+          "type": "string"
+        },
+        "ask": {
+          "type": "boolean"
+        },
+        "resources": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "paths": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": ["id", "label", "paths"]
+          }
+        }
+      },
+      "required": ["repoRoot", "decision", "source", "ask", "resources"]
+    },
+    "ProjectTrustDecision": {
+      "type": "string",
+      "enum": ["trusted", "untrusted", "undecided"]
+    },
+    "ProjectTrustSource": {
+      "type": "string",
+      "enum": ["flag", "saved", "session", "default", "none"]
     },
     "SlashCommandEntry": {
       "type": "object",

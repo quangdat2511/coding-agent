@@ -30,7 +30,10 @@ import { cleanupLine } from "./worktree-removal.ts";
 // new Session or another saved one of the same root, through the Session Controller.
 
 export interface InteractiveOptions
-  extends Omit<OpenSessionOptions, "onProgress" | "beforeOpening" | "keybindings" | "onReload"> {
+  extends Omit<
+    OpenSessionOptions,
+    "hasUI" | "onProgress" | "beforeOpening" | "keybindings" | "onReload"
+  > {
   readonly boundary?: AttachOptions["boundary"];
   // The line printed after the TUI closes: the command that resumes a saved Session, or what
   // cleanup at Quit did to a Worktree.
@@ -72,6 +75,8 @@ export async function runInteractiveWithDirectory(
   const session = await openSession(
     {
       ...options,
+      // A person answers every Extension Dialog in the TUI (ADR 0025 §4.2).
+      hasUI: true,
       onProgress: (message) => stderr(`${message}\n`),
       beforeOpening: () => (options.isTerminal ? undefined : NEEDS_TERMINAL),
       keybindings: { file: await readKeybindings(), reload: readKeybindings },
@@ -147,7 +152,6 @@ async function runTui(
     boundary: options.boundary,
     startInPicker: options.args.pickSession === true,
     cacheWarmingNotices: () => session.settings.getSettings().notices.cacheWarming,
-    projectTrust: session.projectTrust,
     renderersOf: session.renderersOf,
     redact: session.redact,
     requestArgumentCompletions: session.completeArguments,

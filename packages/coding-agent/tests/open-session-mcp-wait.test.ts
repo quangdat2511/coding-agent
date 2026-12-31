@@ -70,6 +70,7 @@ async function openWith(
     signal: new AbortController().signal,
     launcher: launcher(),
     onProgress: () => {},
+    hasUI: true,
     ...(waits ? { waitForMcp: { signIn: true } } : {}),
   } satisfies OpenSessionOptions);
   if (!result.ok) throw new Error(`${result.code}: ${result.message}`);

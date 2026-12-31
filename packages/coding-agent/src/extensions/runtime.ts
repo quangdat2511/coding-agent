@@ -167,7 +167,13 @@ export interface HostedBuiltinExtension extends Omit<BuiltinExtensionDescriptor,
 
 export interface StartupExtensionsOptions {
   readonly telemetry?: TelemetryContext;
+  // "headless" is `coding-agent run` and the commands that load Extensions without a Session
+  // (`coding-agent models`, `coding-agent auth`). Every Session that `openSession` builds is
+  // "interactive" (ADR 0025 §2).
   readonly mode: "headless" | "interactive";
+  // Backs `ctx.hasUI`: whether the Client can answer Extension Dialogs (ADR 0025 §4.2). Defaults to
+  // true in "interactive" mode and is always false in "headless" mode.
+  readonly hasUI?: boolean;
   readonly sessionId: string;
   readonly codingAgentHome: string;
   readonly repoRoot: string;
@@ -778,7 +784,8 @@ export async function createStartupExtensionRuntime(
       ...(options.telemetry && { telemetry: options.telemetry }),
       sessionId: currentSessionId,
       repoRoot: params.workspace.repoRoot as RepoPath,
-      hasUI: options.mode === "interactive",
+      hasUI: options.mode === "interactive" && options.hasUI !== false,
+      headless: options.mode === "headless",
       ui: defaultUI,
       getUI: getUIFor,
       getSessionStore: (extensionId) => entryStore.forExtension(extensionId),

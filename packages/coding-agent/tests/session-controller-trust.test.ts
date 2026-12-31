@@ -526,3 +526,89 @@ describe("Session Controller trust.decide", () => {
     );
   });
 });
+
+// ADR 0025 §4.3, §5.8: the Project Trust question is in the state for every Client, with the
+// resources it is about, and a new state follows each change of Project Trust.
+describe("Session Controller Project Trust state", () => {
+  it("holds the open question with its resources until trust.decide answers it", async () => {
+    const projectTrust = await resolvedTrust();
+    const { controller } = start({
+      projectTrust,
+      options: { redact: (text) => text.replaceAll("repo.ts", "[redacted]") },
+    });
+    const states: unknown[] = [];
+    controller.subscribe((update) => {
+      if (update.type === "state") states.push(update.state.projectTrust);
+    });
+
+    expect(controller.state().projectTrust).toEqual({
+      repoRoot: ROOT,
+      decision: "undecided",
+      source: "none",
+      ask: true,
+      resources: [
+        {
+          id: "extensions",
+          label: "Repository Extensions",
+          paths: [`${ROOT}/.coding-agent/extensions/[redacted]`],
+        },
+      ],
+    });
+
+    expect(await controller.act("trust.decide", { choice: "trust_session" })).toMatchObject({
+      ok: true,
+    });
+    expect(controller.state().projectTrust).toMatchObject({
+      decision: "trusted",
+      source: "session",
+      ask: false,
+    });
+    // The choice was published as a state of its own, before the reload after it ended.
+    expect(states).toContainEqual(
+      expect.objectContaining({ decision: "trusted", source: "session", ask: false }),
+    );
+  });
+
+  it("publishes a change that does not come from trust.decide, such as a refresh", async () => {
+    const store = newStore();
+    const projectTrust = await resolvedTrust(store);
+    const { controller } = start({ projectTrust });
+    const asks: boolean[] = [];
+    controller.subscribe((update) => {
+      if (update.type === "state" && update.state.projectTrust !== undefined) {
+        asks.push(update.state.projectTrust.ask);
+      }
+    });
+
+    // Another process saved a decision; the next resolve reads it.
+    await store.save(ROOT, "untrusted");
+    await projectTrust.refresh();
+
+    expect(asks).toEqual([false]);
+    expect(controller.state().projectTrust).toMatchObject({
+      decision: "untrusted",
+      source: "saved",
+      decidedAt: NOW.toISOString(),
+    });
+  });
+
+  it("stops publishing Project Trust once the controller stops", async () => {
+    const projectTrust = await resolvedTrust();
+    const { controller } = start({ projectTrust });
+    let states = 0;
+    controller.subscribe((update) => {
+      if (update.type === "state") states += 1;
+    });
+    controller.stop("quit");
+    states = 0;
+
+    await projectTrust.decide("later");
+
+    expect(states).toBe(0);
+  });
+
+  it("leaves projectTrust out of the state without a Project Trust", () => {
+    const { controller } = start();
+    expect(controller.state().projectTrust).toBeUndefined();
+  });
+});
