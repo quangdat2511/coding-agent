@@ -1,6 +1,6 @@
 import { homedir } from "node:os";
 import type { AssistantMessageDiagnostic } from "@coding-agent/ai";
-import { diagnostic, type Redact, withoutControls } from "./diagnostics.ts";
+import { diagnostic, type Redact, sanitizeStage3, withoutControls } from "./diagnostics.ts";
 import type { DiscoveryDiagnostic } from "./extensions/discovery.ts";
 import type { FailedExtension, SkippedExtension } from "./extensions/loader.ts";
 import type { ExtensionProviderConflictDetail } from "./extensions/providers.ts";
@@ -50,6 +50,7 @@ export type DiagnosticSubsystem =
   | "instructions"
   | "projection"
   | "mcp"
+  | "package"
   | "ai"
   | "runtime";
 
@@ -128,7 +129,7 @@ export const TUI_STARTUP_NOTICE_CAP = 8;
 const IDENTITY_REDACT: Redact = (text) => text;
 
 function sanitizeText(text: string, redact: Redact): string {
-  return redact(withoutControls(text));
+  return sanitizeStage3(redact(withoutControls(text)));
 }
 
 function sanitizeCollision(collision: ResourceCollision, redact: Redact): ResourceCollision {
@@ -815,6 +816,34 @@ export function fromMcpDiagnosticEvent(
     ...(event.server === undefined ? {} : { origin: event.server }),
     ...(event.path === undefined ? {} : { path: event.path }),
     ...(sessionId === undefined || event.phase !== "runtime" ? {} : { sessionId }),
+  };
+}
+
+// 16. Package manager (`PackageDiagnosticInput`, ADR 0030 §7.1)
+export interface PackageDiagnosticInput {
+  readonly severity: DiagnosticSeverity;
+  readonly code: string;
+  readonly message: string;
+  readonly path?: string;
+  readonly source?: string;
+  readonly origin?: string;
+  readonly fatal?: boolean;
+}
+
+export function fromPackageDiagnostic(
+  diag: PackageDiagnosticInput,
+  phase: DiagnosticPhase,
+): ResourceDiagnosticInput {
+  return {
+    severity: diag.severity,
+    phase,
+    subsystem: "package",
+    code: diag.code,
+    message: diag.message,
+    ...(diag.path === undefined ? {} : { path: diag.path }),
+    ...(diag.source === undefined ? {} : { source: diag.source }),
+    ...(diag.origin === undefined ? {} : { origin: diag.origin }),
+    ...(diag.fatal === undefined ? {} : { fatal: diag.fatal }),
   };
 }
 
