@@ -859,14 +859,15 @@ describe("the two phases", () => {
     await writeFile(join(repo, "big.log"), before);
     const tool = editTool();
     const prepared = await tool.prepare(
-      { path: "big.log", edits: [{ oldText: "old", newText: "new" }] },
+      // The text after is exactly 1 MiB, so only the text before is over the limit.
+      { path: "big.log", edits: [{ oldText: "old\n", newText: "" }] },
       context(),
     );
     if (!prepared.ok) throw new Error(`expected a prepared call, got: ${prepared.message}`);
 
     expect(prepared.prepared).not.toHaveProperty("change");
     expect(await tool.execute(prepared.prepared, context())).toMatchObject({ isError: false });
-    expect(await readFile(join(repo, "big.log"), "utf8")).toBe(`new${before.slice(3)}`);
+    expect(await readFile(join(repo, "big.log"), "utf8")).toBe(before.slice(4));
   });
 
   it("gives no change when the edit makes the text larger than 1 MiB in UTF-8 bytes", async () => {
