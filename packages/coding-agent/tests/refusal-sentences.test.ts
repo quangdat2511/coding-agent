@@ -98,6 +98,7 @@ const EVERY_REFUSAL: EveryRefusal = {
     focus_too_long: { code: "focus_too_long", limit: 2000 },
     nothing_to_compact: { code: "nothing_to_compact" },
     routing_active: { code: "routing_active" },
+    file_exists: { code: "file_exists" },
     ...exportRefusals,
     failed,
     stopping: { code: "stopping" },
@@ -153,6 +154,13 @@ const EVERY_REFUSAL: EveryRefusal = {
     nothing_to_compact: { code: "nothing_to_compact" },
   },
   "compaction.cancel": { settled: { code: "settled" }, stopping: { code: "stopping" } },
+  "debug.write": { write_failed: { code: "write_failed" }, stopping: { code: "stopping" } },
+  "bugReport.write": {
+    invalid_path: { code: "invalid_path" },
+    file_exists: { code: "file_exists" },
+    write_failed: { code: "write_failed" },
+    stopping: { code: "stopping" },
+  },
   "session.export": { ...exportRefusals, stopping: { code: "stopping" } },
   "settings.get": {
     compacting: { code: "compacting" },

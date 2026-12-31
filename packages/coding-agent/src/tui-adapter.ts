@@ -238,6 +238,7 @@ export function attachTui(
         throw new Error(`Unhandled controller update: ${JSON.stringify(unhandled)}`);
       }
     }
+    controller.setSessionViewEntryCount(model.sessionView.length);
     draw();
   }
 

@@ -345,6 +345,17 @@ the picker lists that Worktree's Sessions.
 `src/session-switcher.ts` takes the new Session's lock and opens it. The Session Controller then
 switches to it and releases the previous lock after the previous Session's last line is written.
 
+### Collecting diagnostics
+
+Run `/debug` for a local JSON snapshot in `<CODING_AGENT_HOME>/logs/`. The notice shows
+the path and counts of errors, collisions and warnings. Only the newest five Debug Logs
+are kept, each at most 1 MiB. Keep these files private.
+
+Use `/bug-report [path]` to write a redacted Markdown file for sharing. Both commands work
+during an Agent Run or Manual Compaction and before a Session is saved or a model selected.
+The report includes up to 100 diagnostics and a recent Crash Log, with a total limit of
+256 KiB. Review the file before sharing it. Free text in crash messages can still be sensitive.
+
 ### Exporting a Session
 
 `/export [path]` writes the Session as one HTML page that a browser opens without a network
@@ -1372,6 +1383,22 @@ creates nor recreates the Worktree. It exits 2 with "No worktree fix-login" when
 folder is gone, even if its branch is kept, and with "--worktree needs a git repository" outside
 one. To find the Worktree folder it runs git, so this form goes through the
 [process hardening](#process-hardening) first and starts git as the interactive path does.
+
+## Writing a Bug Report after a crash
+
+```sh
+coding-agent bug-report [--output <file>] [--session <id>] [--repo-root <dir>]
+```
+
+This offline command reads local files without starting Extensions, running Key Commands,
+or locking a Session. It reads Repository Settings only for a trusted root. Pass `--session`
+to include counts for a saved Session under that root. A damaged Session is marked unavailable.
+For live diagnostics, use [`/bug-report`](#collecting-diagnostics) in the TUI.
+
+Both commands default to `coding-agent-bug-report-<timestamp>.md` in the working directory.
+A supplied path must end in `.md`. Missing parent directories are created. Existing files
+are never overwritten. The CLI prints the absolute path and exits with 0 on success, 1 on
+write failure, or 2 for invalid arguments, a missing Session or an existing output file.
 
 ## Exporting a saved Session
 

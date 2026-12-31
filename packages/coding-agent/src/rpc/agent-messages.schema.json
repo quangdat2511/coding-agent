@@ -3762,6 +3762,21 @@
             },
             "commandId": {
               "type": "string"
+            },
+            "debugLog": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "counts": {
+                  "$ref": "#/definitions/DiagnosticCounts"
+                }
+              },
+              "required": ["path", "counts"]
+            },
+            "bugReportPath": {
+              "type": "string"
             }
           },
           "required": ["handled"]
@@ -3880,6 +3895,21 @@
           "required": ["type", "count"]
         }
       ]
+    },
+    "DiagnosticCounts": {
+      "type": "object",
+      "properties": {
+        "errors": {
+          "type": "number"
+        },
+        "collisions": {
+          "type": "number"
+        },
+        "warnings": {
+          "type": "number"
+        }
+      },
+      "required": ["errors", "collisions", "warnings"]
     },
     "RpcRefusals": {
       "type": "object",
@@ -4068,6 +4098,9 @@
             },
             {
               "$ref": "#/definitions/ExportRefusal"
+            },
+            {
+              "$ref": "#/definitions/BugReportRefusal"
             },
             {
               "type": "object",
@@ -4936,6 +4969,46 @@
             "code": {
               "type": "string",
               "const": "task_starting"
+            }
+          },
+          "required": ["code"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "code": {
+              "type": "string",
+              "const": "write_failed"
+            },
+            "errno": {
+              "type": "string"
+            }
+          },
+          "required": ["code"]
+        }
+      ]
+    },
+    "BugReportRefusal": {
+      "$ref": "#/definitions/BugReportWriteRefusal"
+    },
+    "BugReportWriteRefusal": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "code": {
+              "type": "string",
+              "const": "invalid_path"
+            }
+          },
+          "required": ["code"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "code": {
+              "type": "string",
+              "const": "file_exists"
             }
           },
           "required": ["code"]

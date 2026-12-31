@@ -59,7 +59,7 @@ function sanitizer({ home, repoRoot, redact }: CrashContext): Redact {
   };
 }
 
-function bounded(text: string, limit: number) {
+export function bounded(text: string, limit: number) {
   return text.length > limit ? `${text.slice(0, limit)}[truncated]` : text;
 }
 
@@ -121,7 +121,7 @@ function retainNewest(directory: string) {
   } catch {}
 }
 
-function terminalEnv(env: CrashContext["env"], clean: Redact) {
+export function terminalEnv(env: CrashContext["env"], clean: Redact) {
   const { TERM, TERM_PROGRAM, COLORTERM, NO_COLOR, CI, SHELL, CODING_AGENT_OFFLINE } = env;
   const allowed = {
     TERM,

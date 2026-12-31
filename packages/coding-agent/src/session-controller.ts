@@ -433,6 +433,8 @@ export type SubmitOutcome =
       readonly exportedPath?: string;
       // The Extension Command that the text started, which `extensionCommands` lists until it ends.
       readonly commandId?: string;
+      readonly debugLog?: { readonly path: string; readonly counts: DiagnosticCounts };
+      readonly bugReportPath?: string;
     };
 // An Action named an id that is no longer queued (ADR 0009 §3.7): a run took it as a Steer, it
 // started as a Follow-up, or it was deleted, dequeued, discarded or never issued.
@@ -662,7 +664,7 @@ export interface ControllerActions {
   readonly "debug.write": {
     readonly args: Readonly<Record<string, never>>;
     readonly reply: Promise<
-      Reply<
+      ActionReply<
         { readonly path: string; readonly counts: DiagnosticCounts },
         DebugWriteRefusal | Stopping
       >
@@ -670,7 +672,7 @@ export interface ControllerActions {
   };
   readonly "bugReport.write": {
     readonly args: { readonly path?: string };
-    readonly reply: Promise<Reply<{ readonly path: string }, BugReportRefusal | Stopping>>;
+    readonly reply: Promise<ActionReply<{ readonly path: string }, BugReportRefusal | Stopping>>;
   };
   readonly "settings.get": {
     readonly args: Readonly<Record<string, never>>;
@@ -704,6 +706,7 @@ export interface SessionController {
   readonly modelSettings?: ModelSettings;
   readonly sessionId: string;
   state(): ControllerState;
+  setSessionViewEntryCount(count: number): void;
   setGitBranch(branch: string | null): void;
   settingsChanged(): void;
   // Records that the active Extension Tool Registry changed dynamically so the next Agent Run
@@ -1344,7 +1347,9 @@ export function createSessionController(options: SessionControllerOptions): Sess
     id: K,
     reply: R,
   ): Worded<R> {
-    if (reply.ok) return reply as Worded<R>;
+    // A Slash Command may already have worded a refusal for its own Action. Its code
+    // alone cannot distinguish an invalid Bug Report path from an invalid export path.
+    if (reply.ok || "message" in reply) return reply as Worded<R>;
     const { reason } = reply as unknown as { readonly reason: RefusalOf<K> };
     return { ...reply, message: redact(refusalSentence(id, reason)) } as Worded<R>;
   }
@@ -2928,13 +2933,13 @@ export function createSessionController(options: SessionControllerOptions): Sess
               handled: true,
               debugLog: { path: reply.path, counts: reply.counts },
             }
-          : { ok: false, reason: reply.reason };
+          : worded("debug.write", reply);
       }
       case "bug-report": {
         const reply = await writeBugReportAction(path === undefined ? {} : { path });
         return reply.ok
           ? { ok: true, handled: true, bugReportPath: reply.path }
-          : { ok: false, reason: reply.reason };
+          : worded("bugReport.write", reply);
       }
       case "reload": {
         const reply = await reloadExtensions();
@@ -4233,6 +4238,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     return summarizeSessionLog(session.id, log, model);
   }
 
+  let sessionViewEntryCount = 0;
   function currentTuiState(): TuiStateSnapshot {
     const activeOverlay =
       options.logins?.dialog() !== undefined
@@ -4245,11 +4251,11 @@ export function createSessionController(options: SessionControllerOptions): Sess
         ? "running"
         : compaction !== undefined
           ? "compacting"
-          : routing !== undefined
+          : pendingStart !== undefined
             ? "routing"
             : "idle";
     return {
-      sessionViewEntryCount: log.length,
+      sessionViewEntryCount,
       activeOverlay,
       inputMode: queue.editing() === undefined ? "prompt" : "queue_edit",
       activeRunState,
@@ -4258,7 +4264,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
 
   async function writeDebugLogAction(
     _args: ControllerActions["debug.write"]["args"],
-  ): ControllerActions["debug.write"]["reply"] {
+  ): HandlerReply<"debug.write"> {
     if (stopping) return refused("stopping");
     if (options.writeDebugLog === undefined) return { ok: false, reason: { code: "write_failed" } };
     const written = await options.writeDebugLog(currentSessionSummary(), currentTuiState());
@@ -4267,7 +4273,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
 
   async function writeBugReportAction({
     path,
-  }: ControllerActions["bugReport.write"]["args"]): ControllerActions["bugReport.write"]["reply"] {
+  }: ControllerActions["bugReport.write"]["args"]): HandlerReply<"bugReport.write"> {
     if (stopping) return refused("stopping");
     if (options.writeBugReport === undefined)
       return { ok: false, reason: { code: "write_failed" } };
@@ -4586,6 +4592,9 @@ export function createSessionController(options: SessionControllerOptions): Sess
       cacheWarmer.onModeChanged();
       measureContext();
       publishState();
+    },
+    setSessionViewEntryCount(count) {
+      sessionViewEntryCount = count;
     },
     toolRegistryChanged() {
       if (stopping) return;

@@ -56,6 +56,14 @@ export function sessionsFolderName(
   return keyedFolderName(base, root, platform);
 }
 
+export function sessionFolderPrefix(readable: string): string {
+  return Array.from(readable === "" ? "root" : readable, (character) =>
+    /^[A-Za-z0-9._-]$/.test(character) ? character : "_",
+  )
+    .slice(0, FOLDER_BASENAME_LENGTH)
+    .join("");
+}
+
 // §4.3's form for any canonical path: `readable`, sanitized and cut to 40 characters, then `-` and
 // the first 12 hex digits of the SHA-256 of the path's key. A Worktree's folder (§6.1) takes it
 // with a readable part of its own.
@@ -65,11 +73,7 @@ export function keyedFolderName(
   platform: NodeJS.Platform = process.platform,
 ): string {
   // A filesystem or drive root has no basename, and a name that starts with `-` reads as an option.
-  const sanitized = Array.from(readable === "" ? "root" : readable, (character) =>
-    /^[A-Za-z0-9._-]$/.test(character) ? character : "_",
-  )
-    .slice(0, FOLDER_BASENAME_LENGTH)
-    .join("");
+  const sanitized = sessionFolderPrefix(readable);
   const hash = createHash("sha256")
     .update(repoRootKey(path, platform))
     .digest("hex")

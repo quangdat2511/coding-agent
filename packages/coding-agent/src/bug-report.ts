@@ -6,6 +6,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { errnoOf } from "@coding-agent/tools";
 import type { BugReportArgs } from "./bug-report-args.ts";
 import { BUILD_INFO } from "./build-info.ts";
+import { bounded, terminalEnv } from "./crash-log.ts";
 import { readCredentialsFile } from "./credentials-file.ts";
 import { createAddOnlyRedactor, diagnostic, type Redact, withoutControls } from "./diagnostics.ts";
 import type { ExitCode } from "./exit-codes.ts";
@@ -20,10 +21,17 @@ import {
   fromSettingsError,
   type ResourceDiagnostic,
 } from "./resource-diagnostics.ts";
+import { canonicalRepoRoot } from "./run-config.ts";
 import { parseSavedSession } from "./saved-session.ts";
 import { matchSessionId, type SessionRef } from "./session-id.ts";
 import type { SessionLogEntry } from "./session-log.ts";
-import { codingAgentHome, sameRepoRoot, sessionIdOf, sessionsFolder } from "./sessions-folder.ts";
+import {
+  codingAgentHome,
+  sameRepoRoot,
+  sessionFolderPrefix,
+  sessionIdOf,
+  sessionsFolder,
+} from "./sessions-folder.ts";
 import { SETTINGS_CATALOG } from "./settings/catalog.ts";
 import { SettingsManager } from "./settings/manager.ts";
 import type { SettingsObject } from "./settings/objects.ts";
@@ -188,6 +196,15 @@ function safeHostname(): string | undefined {
   }
 }
 
+function repositoryScrubber(name: string): Redact {
+  const prefix = escapeRegExp(sessionFolderPrefix(name));
+  const literal = escapeRegExp(name);
+  // Keep short names from replacing individual letters in every word of a report.
+  const raw = name.length < 3 ? `(?<![a-z0-9_])${literal}(?![a-z0-9_])` : literal;
+  const pattern = new RegExp(`${prefix}(?=-[0-9a-f]{12}\\b)|${raw}`, "gi");
+  return (text) => text.replace(pattern, "<REPO>");
+}
+
 function buildSanitizer(options: PrivacyOptions): Redact {
   const { home, repoRoot, redact, stripIdentifiers, platform } = options;
   const userHome = homedir();
@@ -203,10 +220,7 @@ function buildSanitizer(options: PrivacyOptions): Redact {
 
   const host = stripIdentifiers ? safeHostname() : undefined;
   const username = stripIdentifiers ? safeUsername() : undefined;
-  const repoNamePattern =
-    stripIdentifiers && repoBase.length >= 2
-      ? new RegExp(escapeRegExp(repoBase), platform === "win32" ? "gi" : "g")
-      : undefined;
+  const stripRepo = stripIdentifiers && repoBase ? repositoryScrubber(repoBase) : undefined;
   const hostPattern = host !== undefined ? new RegExp(escapeRegExp(host), "gi") : undefined;
   const userPathPattern =
     username !== undefined
@@ -227,7 +241,7 @@ function buildSanitizer(options: PrivacyOptions): Redact {
     if (stripIdentifiers) {
       if (userPathPattern !== undefined) clean = clean.replace(userPathPattern, "$1<USER>");
       clean = clean.replace(/([\\/]+(?:Users|home)[\\/]+)[^\\/\s]+/gi, "$1<USER>");
-      if (repoNamePattern !== undefined) clean = clean.replace(repoNamePattern, "<REPO>");
+      if (stripRepo) clean = stripRepo(clean);
       if (hostPattern !== undefined) clean = clean.replace(hostPattern, "<HOST>");
     }
     return clean;
@@ -285,30 +299,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-const SECRET_ENV_NAME = /KEY|TOKEN|SECRET|PASSWORD|PASSWD|AUTH|COOKIE|CREDENTIAL/i;
-
-function filterAllowedEnv(
-  env: Readonly<Record<string, string | undefined>>,
-  clean: Redact,
-): Record<string, string> {
-  const allowedEnv: Record<string, string> = {};
-  const add = (key: string, value: string | undefined) => {
-    if (value !== undefined) allowedEnv[key] = clean(value).slice(0, 256);
-  };
-  add("TERM", env.TERM);
-  add("TERM_PROGRAM", env.TERM_PROGRAM);
-  add("COLORTERM", env.COLORTERM);
-  add("NO_COLOR", env.NO_COLOR);
-  add("CI", env.CI);
-  add("SHELL", env.SHELL === undefined ? undefined : basename(env.SHELL));
-  for (const [key, value] of Object.entries(env)) {
-    if (key.startsWith("CODING_AGENT_") && !SECRET_ENV_NAME.test(key)) {
-      add(key, value);
-    }
-  }
-  return allowedEnv;
-}
-
 function terminalInfo(env: Readonly<Record<string, string | undefined>>, clean: Redact) {
   return {
     stdinIsTTY: Boolean(process.stdin.isTTY),
@@ -316,7 +306,7 @@ function terminalInfo(env: Readonly<Record<string, string | undefined>>, clean: 
     stderrIsTTY: Boolean(process.stderr.isTTY),
     ...(process.stdout.columns === undefined ? {} : { columns: process.stdout.columns }),
     ...(process.stdout.rows === undefined ? {} : { rows: process.stdout.rows }),
-    env: filterAllowedEnv(env, clean),
+    env: terminalEnv(env, clean),
   };
 }
 
@@ -434,7 +424,9 @@ function sanitizeDiagnosticForDebug(diag: ResourceDiagnostic, clean: Redact) {
 
 function sanitizeDiagnosticForBugReport(diag: ResourceDiagnostic, clean: Redact) {
   const omitText =
-    diag.subsystem === "ai" || (diag.subsystem === "extension" && diag.phase === "runtime");
+    diag.subsystem === "ai" ||
+    ((diag.subsystem === "extension" || diag.subsystem === "projection") &&
+      diag.phase === "runtime");
   const base: Record<string, unknown> = {
     id: diag.id,
     timestamp: diag.timestamp,
@@ -455,7 +447,8 @@ function sanitizeDiagnosticForBugReport(diag: ResourceDiagnostic, clean: Redact)
     if (diag.ai !== undefined) {
       const details = diag.ai.details;
       const aiSummary: Record<string, unknown> = { type: clean(diag.ai.type) };
-      if (diag.ai.error?.code !== undefined) aiSummary.code = diag.ai.error.code;
+      if (diag.ai.error?.code !== undefined)
+        aiSummary.code = sanitizeJsonValue(diag.ai.error.code, clean);
       if (details !== undefined) {
         for (const key of [
           "provider",
@@ -494,7 +487,10 @@ function pickAllowedFields(
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const key of keys) {
-    if (source[key] !== undefined) out[key] = sanitizeJsonValue(source[key], clean);
+    const value = source[key];
+    if (typeof value === "string") out[key] = clean(value);
+    else if (typeof value === "boolean" || typeof value === "number" || value === null)
+      out[key] = value;
   }
   return out;
 }
@@ -511,7 +507,7 @@ function allowListCrashError(
   for (const key of ["name", "message", "code", "errno", "syscall", "status"]) {
     const val = raw[key];
     if (typeof val === "string") {
-      out[key] = clean(val).slice(0, key === "message" ? 2048 : 256);
+      out[key] = bounded(clean(val), key === "message" ? 2048 : 256);
     } else if (typeof val === "number" && (key === "code" || key === "errno" || key === "status")) {
       out[key] = val;
     }
@@ -519,7 +515,7 @@ function allowListCrashError(
   if (typeof raw.stack === "string") {
     const lines = clean(raw.stack).split("\n", 65);
     if (lines.length > 64) lines.splice(63, 2, "[truncated]");
-    out.stack = lines.join("\n").slice(0, 12000);
+    out.stack = bounded(lines.join("\n"), 12000);
   }
   if (raw.cause !== undefined) out.cause = allowListCrashError(raw.cause, clean, depth + 1, seen);
   if (Array.isArray(raw.aggregateErrors)) {
@@ -570,7 +566,7 @@ function allowListCrashPayload(
       for (const [k, v] of Object.entries(raw.terminal.env)) {
         if (typeof v === "string") envStrings[k] = v;
       }
-      term.env = filterAllowedEnv(envStrings, clean);
+      term.env = terminalEnv(envStrings, clean);
     }
     result.terminal = term;
   }
@@ -660,11 +656,13 @@ function readNewestCrashLogSection(
   if (nowMs - parsedMs > CRASH_LOG_MAX_AGE_MS) {
     return { status: "older_than_7d", timestamp, ...(otherRepository ? { otherRepository } : {}) };
   }
+  const scrub = stripRepoName && otherRepository ? repositoryScrubber(crashRepo) : undefined;
+  const cleanCrash: Redact = scrub ? (text) => scrub(clean(text)) : clean;
   return {
     status: "included",
     timestamp,
     ...(otherRepository ? { otherRepository } : {}),
-    payload: allowListCrashPayload(record, clean, stripRepoName),
+    payload: allowListCrashPayload(record, cleanCrash, stripRepoName),
   };
 }
 
@@ -676,8 +674,14 @@ export function summarizeSessionLog(
   const runsByOutcome: Record<string, number> = {};
   const toolCallsByName: Record<string, number> = {};
   const errorCodes = new Set<string>();
+  const openRuns = new Set<string>();
   for (const entry of entries) {
-    if (entry.type === "run_settled") {
+    if (entry.type === "run_started") openRuns.add(entry.runId);
+    if (entry.type === "interrupted") {
+      openRuns.delete(entry.runId);
+      runsByOutcome.interrupted = (runsByOutcome.interrupted ?? 0) + 1;
+    } else if (entry.type === "run_settled") {
+      openRuns.delete(entry.runId);
       const outcome = entry.data.result.outcome;
       runsByOutcome[outcome] = (runsByOutcome[outcome] ?? 0) + 1;
       if (entry.data.result.outcome === "failed") {
@@ -692,6 +696,7 @@ export function summarizeSessionLog(
       }
     }
   }
+  if (openRuns.size) runsByOutcome.open = openRuns.size;
   const usage = sessionUsageOf(entries);
   return {
     sessionId,
@@ -1028,7 +1033,18 @@ export async function writeBugReport(
   const session =
     options.session === undefined
       ? undefined
-      : (sanitizeJsonValue(options.session, clean) as SessionSummary);
+      : {
+          ...options.session,
+          sessionId: clean(options.session.sessionId),
+          ...(options.session.model === undefined ? {} : { model: clean(options.session.model) }),
+          toolCallsByName: Object.fromEntries(
+            Object.entries(options.session.toolCallsByName).map(([name, count]) => [
+              clean(name),
+              count,
+            ]),
+          ),
+          errorCodes: options.session.errorCodes.map(clean),
+        };
 
   const renderWith = (kept: readonly unknown[], omittedCount: number): string =>
     renderBugReportMarkdown({
@@ -1059,6 +1075,10 @@ export async function writeBugReport(
 
   try {
     await mkdir(dirname(target.path), { recursive: true });
+  } catch (error) {
+    return { ok: false, reason: writeError(error) };
+  }
+  try {
     const create = options.createFile ?? createOwnerOnlyFile;
     create(target.path, markdown);
     return { ok: true, path: target.path };
@@ -1125,7 +1145,7 @@ export async function runStandaloneBugReport(
   const { args, cwd, env } = options;
   const platform = options.platform ?? process.platform;
   const home = codingAgentHome(env, cwd);
-  const repoRoot = resolve(cwd, args.repoRoot);
+
   const redactor = createAddOnlyRedactor(options.initialCredentials);
   const redactionWarnings: string[] = [];
 
@@ -1133,6 +1153,10 @@ export async function runStandaloneBugReport(
     options.stderr(diagnostic(redactor.redact(message)));
     return exitCode;
   };
+
+  const root = await canonicalRepoRoot(cwd, args.repoRoot);
+  if (!root.ok) return fail(2, root.message);
+  const repoRoot = root.value.canonical;
 
   // Validate --output before reading anything expensive or reporting success.
   const target = validateBugReportPath(args.output, cwd, options.now?.() ?? new Date());

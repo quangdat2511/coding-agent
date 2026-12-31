@@ -6,8 +6,10 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { hostname, tmpdir, userInfo } from "node:os";
@@ -23,19 +25,29 @@ import {
 } from "../src/bug-report.ts";
 import { parseCommandLine } from "../src/command-line.ts";
 import { createAddOnlyRedactor } from "../src/diagnostics.ts";
+import { mcpAuthStorePath, updateMcpAuthEntry } from "../src/mcp/auth-store.ts";
 import type { DiagnosticStoreSnapshot, ResourceDiagnostic } from "../src/resource-diagnostics.ts";
 import { createSessionController } from "../src/session-controller.ts";
+import { sessionsFolder } from "../src/sessions-folder.ts";
 import { SettingsManager } from "../src/settings/manager.ts";
 import { buildSlashCommandRegistry, formatHelpGroups } from "../src/slash-commands.ts";
 import { DiskTrustStore } from "../src/trust/store.ts";
 import { noModeBits } from "./support/platform.ts";
+import {
+  headerLine,
+  promptLine,
+  recordLine,
+  runLines,
+  SAVED_SESSION_ID,
+  writeSessionLines,
+} from "./support/session-file.ts";
 
 const tempDirs: string[] = [];
 
 function makeTempDir(prefix = "cda540-"): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   tempDirs.push(dir);
-  return dir;
+  return realpathSync(dir);
 }
 
 afterEach(() => {
@@ -149,7 +161,7 @@ describe("writeDebugLog and writeBugReport", () => {
       const res = await writeDebugLog({
         home,
         repoRoot,
-        env: { TERM: "xterm-256color", SECRET_ENV: "should-not-appear" },
+        env: { TERM: "xterm-256color", CODING_AGENT_VERIFICATION_COMMAND: "should-not-appear" },
         redact,
         entryPoint: "tui:/debug",
         diagnostics: {
@@ -207,8 +219,14 @@ describe("writeDebugLog and writeBugReport", () => {
         timestamp: "2026-12-29T12:00:00.000Z",
         trigger: "uncaughtException",
         exitCode: 70,
-        runtime: { repoRootBasename: "other-secret-repo", version: "0.1.0" },
-        error: { name: "Error", message: "boom ```triple``` token=abc123" },
+        runtime: { repoRootBasename: "Other secret repo", version: "0.1.0" },
+        error: {
+          name: "Error",
+          message:
+            "boom ```triple``` token=abc123 Other secret repo sessions\\Other_secret_repo-a9f101644858",
+          stack: `${"S".repeat(12000)}[truncated]`,
+          cause: { message: `${"M".repeat(2048)}[truncated]` },
+        },
       }),
     );
 
@@ -236,6 +254,14 @@ describe("writeDebugLog and writeBugReport", () => {
         code: "tool_call",
         origin: "ext.demo",
         message: "PRIVATE_EXT_RUNTIME_TEXT",
+      }),
+      makeDiag({
+        id: "projection",
+        phase: "runtime",
+        subsystem: "projection",
+        code: "tool_renderer",
+        origin: "ext.demo",
+        message: "renderCall failed: PRIVATE_RENDER_TEXT",
       }),
       makeDiag({
         id: "info-1",
@@ -272,7 +298,10 @@ describe("writeDebugLog and writeBugReport", () => {
     expect(Buffer.byteLength(md, "utf8")).toBeLessThanOrEqual(BUG_REPORT_MAX_BYTES);
     expect(md).toContain("Review this file before sharing");
     expect(md).not.toContain("my-private-repo-xyz");
-    expect(md).not.toContain("other-secret-repo");
+    expect(md).not.toContain("Other secret repo");
+    expect(md).not.toContain("Other_secret_repo");
+    expect(md).toContain("SSSS[truncated]");
+    expect(md).toContain("MMMM[truncated]");
     expect(md).toContain("another repository");
     expect(md).not.toContain("PRIVATE_AI_ERROR_TEXT");
     expect(md).not.toContain("PRIVATE_AI_STACK");
@@ -283,7 +312,9 @@ describe("writeDebugLog and writeBugReport", () => {
     expect(md).toContain("429");
     expect(md).toContain("token=[redacted]");
     expect(md).toContain("````json");
-    expect(md).toContain("- omittedCount: 7");
+    expect(md).toContain("- omittedCount: 8");
+    expect(md).toContain("tool_renderer");
+    expect(md).not.toContain("PRIVATE_RENDER_TEXT");
     if (userInfo().username.length >= 2) {
       expect(md).not.toContain(`/home/${userInfo().username}/`);
     }
@@ -446,10 +477,12 @@ describe("SessionController debug.write and bugReport.write", () => {
     expect(await controller.act("debug.write", {})).toEqual({
       ok: false,
       reason: { code: "stopping" },
+      message: expect.any(String),
     });
     expect(await controller.act("bugReport.write", {})).toEqual({
       ok: false,
       reason: { code: "stopping" },
+      message: expect.any(String),
     });
   });
 });
@@ -471,6 +504,14 @@ describe("runStandaloneBugReport", () => {
     if (!noModeBits) chmodSync(credsPath, 0o600);
     const credsBefore = readFileSync(credsPath, "utf8");
 
+    await updateMcpAuthEntry(home, "server|https://example.com", () => ({
+      tokens: {
+        accessToken: "private-mcp-access",
+        refreshToken: "private-mcp-refresh",
+        tokenType: "Bearer",
+      },
+    }));
+    const authBefore = readFileSync(mcpAuthStorePath(home), "utf8");
     // Put untrusted repo settings and verify they are not read.
     mkdirSync(join(repoRoot, ".coding-agent"), { recursive: true });
     writeFileSync(
@@ -487,8 +528,16 @@ describe("runStandaloneBugReport", () => {
       JSON.stringify({
         schemaVersion: 1,
         timestamp: "2026-12-29T00:00:00.000Z",
-        runtime: { version: "0.1.0", unexpectedField: "DROP_ME_RUNTIME" },
-        error: { name: "Error", message: "leak sk-cred-file-secret", secretProp: "DROP_ME_ERR" },
+        runtime: {
+          version: "0.1.0",
+          unexpectedField: "DROP_ME_RUNTIME",
+          flags: { profile: { secret: "DROP_NESTED" } },
+        },
+        error: {
+          name: "Error",
+          message: "leak sk-cred-file-secret private-mcp-access private-mcp-refresh",
+          secretProp: "DROP_ME_ERR",
+        },
       }),
     );
 
@@ -500,7 +549,8 @@ describe("runStandaloneBugReport", () => {
       cwd,
       env: {
         CODING_AGENT_HOME: home,
-        CODING_AGENT_PROFILE: "default",
+        CODING_AGENT_OFFLINE: "1",
+        CODING_AGENT_VERIFICATION_COMMAND: "DB_URL=private-db",
         CODING_AGENT_SECRET_TOKEN: "SHOULD_DROP",
       },
       initialCredentials: [],
@@ -515,8 +565,14 @@ describe("runStandaloneBugReport", () => {
     const md = readFileSync(outPath, "utf8");
     expect(md).not.toContain("sk-cred-file-secret");
     expect(md).not.toContain("DROP_ME_RUNTIME");
+    expect(md).not.toContain("DROP_NESTED");
     expect(md).not.toContain("DROP_ME_ERR");
-    expect(md).toContain("CODING_AGENT_PROFILE");
+    expect(md).toContain("CODING_AGENT_OFFLINE");
+    expect(md).not.toContain("private-db");
+    expect(md).not.toContain("CODING_AGENT_VERIFICATION_COMMAND");
+    expect(md).toContain("leak ");
+    expect(md).not.toContain("private-mcp-");
+    expect(readFileSync(mcpAuthStorePath(home), "utf8")).toBe(authBefore);
     expect(md).not.toContain("CODING_AGENT_SECRET_TOKEN");
     expect(md).not.toContain("SHOULD_DROP");
     expect(md).toContain(
@@ -595,4 +651,73 @@ describe("runStandaloneBugReport", () => {
     expect(trustedCode).toBe(0);
     expect(readFileSync(trustedOut, "utf8")).toContain("Repository Settings File: ok");
   });
+});
+
+it("uses the canonical root for trust and Session counts, even after a crash", async () => {
+  const cwd = makeTempDir(),
+    home = makeTempDir(),
+    root = makeTempDir();
+  const alias = join(cwd, "alias");
+  symlinkSync(root, alias, process.platform === "win32" ? "junction" : "dir");
+  await new DiskTrustStore({ home }).save(root, "trusted");
+  mkdirSync(join(root, ".coding-agent"));
+  writeFileSync(join(root, ".coding-agent", "settings.json"), "{}");
+  const file = await writeSessionLines(sessionsFolder(home, root), SAVED_SESSION_ID, [
+    headerLine(SAVED_SESSION_ID, root),
+    promptLine(),
+    ...runLines("done", "private task", "11:00"),
+    ...runLines("stopped", "private task", "11:01").slice(0, 1),
+    recordLine("interrupted", {
+      runId: "stopped",
+      outcomeNote: { role: "user", content: "private note" },
+      toolResults: [],
+      workspaceChanged: false,
+    }),
+    ...runLines("open", "private task", "11:02").slice(0, 1),
+  ]);
+  const run = (output: string, repoRoot = alias) =>
+    runStandaloneBugReport({
+      args: { repoRoot, output, session: SAVED_SESSION_ID },
+      cwd,
+      env: { CODING_AGENT_HOME: home },
+      initialCredentials: [],
+      stdout: () => {},
+      stderr: () => {},
+    });
+  expect(await run("valid.md")).toBe(0);
+  const report = readFileSync(join(cwd, "valid.md"), "utf8");
+  expect(report).toContain("Repository Settings File: ok");
+  expect(report).toContain(SAVED_SESSION_ID);
+  expect(report).toContain('Runs by outcome: {"succeeded":1,"interrupted":1,"open":1}');
+  expect(report).not.toContain("private task");
+  expect(await run("valid.md/child.md")).toBe(1);
+  writeFileSync(file, "broken\n");
+  expect(await run("damaged.md")).toBe(0);
+  expect(readFileSync(join(cwd, "damaged.md"), "utf8")).toContain("unavailable (damaged)");
+  expect(await run("missing.md", join(cwd, "missing"))).toBe(2);
+});
+
+it("drops oversized diagnostics and accounts for every omitted entry in both files", async () => {
+  const home = makeTempDir(),
+    cwd = makeTempDir();
+  const diagnostics = {
+    ...emptyDiagnostics(),
+    resourceDiagnostics: Array.from({ length: 90 }, (_, i) =>
+      makeDiag({ id: `large-${i}`, message: "界".repeat(5000) }),
+    ),
+  };
+  const input = { home, cwd, repoRoot: cwd, env: {}, redact: (text: string) => text, diagnostics };
+  const debug = await writeDebugLog({ ...input, entryPoint: "tui:/debug" });
+  const report = await writeBugReport({ ...input, entryPoint: "tui:/bug-report" });
+  if (!debug.ok || !report.ok) throw Error("write failed");
+  const json = readFileSync(debug.path);
+  expect(json.length).toBeLessThanOrEqual(DEBUG_LOG_MAX_BYTES);
+  const d = JSON.parse(json.toString()).diagnostics;
+  expect(d.omittedCount).toBeGreaterThan(0);
+  expect(d.entries.length + d.omittedCount).toBe(90);
+  const md = readFileSync(report.path);
+  expect(md.length).toBeLessThanOrEqual(BUG_REPORT_MAX_BYTES);
+  const omitted = Number(md.toString().match(/omittedCount: (\d+)/)?.[1]);
+  expect(omitted).toBeGreaterThan(0);
+  expect((md.toString().match(/large-/g) ?? []).length + omitted).toBe(90);
 });

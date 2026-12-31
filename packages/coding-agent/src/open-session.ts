@@ -1,4 +1,3 @@
-import {writeBugReport, writeDebugLog} from "./bug-report.ts";
 import { homedir } from "node:os";
 import { resolveCacheRetention, type ThinkingLevel } from "@coding-agent/ai";
 import type { TelemetryContext } from "@coding-agent/ai/telemetry";
@@ -13,6 +12,7 @@ import {
   sessionRunModelOf,
   virtualRunModelOf,
 } from "./agent-run-factory.ts";
+import { writeBugReport, writeDebugLog } from "./bug-report.ts";
 import { BUILD_INFO } from "./build-info.ts";
 import type { WarmingClock } from "./cache-warmer.ts";
 import { systemClock } from "./clock-and-ids.ts";
@@ -1229,6 +1229,18 @@ export async function openSession(
     const invalidateCompletions = (): void => {
       completionGeneration += 1;
     };
+    const diagnosticInput = () => ({
+      home,
+      repoRoot: settings.repoRoot,
+      env: safeEnv,
+      redact,
+      diagnostics: diagnosticStore.snapshot(),
+      settings: {
+        snapshot: settingsManager.getSnapshot(),
+        globalRaw: settingsManager.getGlobalRaw(),
+        repoRaw: settingsManager.getRepoRaw(),
+      },
+    });
     const controller = createSessionController({
       ...(options.telemetry && { telemetry: options.telemetry }),
       session,
@@ -1336,40 +1348,16 @@ export async function openSession(
         buildInfo: BUILD_INFO,
         now: systemClock.now,
       }),
-      writeDebugLog: (sessionSummary, tui) =>
-        writeDebugLog({
-          home,
-          repoRoot: settings.repoRoot,
-          env: safeEnv,
-          redact,
-          entryPoint: "tui:/debug",
-          diagnostics: diagnosticStore.snapshot(),
-          settings: {
-            snapshot: settingsManager.getSnapshot(),
-            globalRaw: settingsManager.getGlobalRaw(),
-            repoRaw: settingsManager.getRepoRaw(),
-          },
-          tui,
-          session: sessionSummary,
-          telemetry: { localTraceEnabled: false },
-        }),
-      writeBugReport: (sessionSummary, tui, outputPath) =>
+      writeDebugLog: (session, tui) =>
+        writeDebugLog({ ...diagnosticInput(), entryPoint: "tui:/debug", tui, session }),
+      writeBugReport: (session, tui, outputPath) =>
         writeBugReport({
-          home,
-          repoRoot: settings.repoRoot,
+          ...diagnosticInput(),
           cwd: options.cwd,
           ...(outputPath === undefined ? {} : { outputPath }),
-          env: safeEnv,
-          redact,
           entryPoint: "tui:/bug-report",
-          diagnostics: diagnosticStore.snapshot(),
-          settings: {
-            snapshot: settingsManager.getSnapshot(),
-            globalRaw: settingsManager.getGlobalRaw(),
-            repoRaw: settingsManager.getRepoRaw(),
-          },
           tui,
-          session: sessionSummary,
+          session,
         }),
       extensionUi,
       ...(keybindings === undefined
