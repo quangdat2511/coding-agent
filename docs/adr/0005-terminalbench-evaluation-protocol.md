@@ -460,8 +460,8 @@ bun build <coding-agent bin entry> --compile --target=bun-linux-arm64 \
 - x86-64 covers cloud backends, and arm64 covers Docker smoke jobs on Apple Silicon hosts. The
   adapter selects the executable from the container's architecture (§6). The x86-64 build uses
   Bun's `baseline` target, so it does not require AVX2 on whichever CPU the backend assigns.
-- Each executable needs glibc 2.17 or newer and no other runtime. Bun 1.3.14, the version in
-  `.bun-version`, cross-compiles both targets from macOS. Installing Bun or Node in each task
+- Each executable needs glibc 2.17 or newer and no other runtime. Bun (pinned in `.bun-version`,
+  currently 1.4.2; originally verified on 1.3.14) cross-compiles both targets from macOS. Installing Bun or Node in each task
   container is rejected: it needs a package manager and network during setup and makes
   installation depend on the task image.
 - Autoloading `.env` and `bunfig.toml` is disabled, so files in a task's working directory cannot

@@ -188,6 +188,35 @@ describe("package store layout", () => {
     }
   });
 
+  it("refuses symlinked store directories (packages, npm, git) without modifying files outside the store", async () => {
+    if (await symlinksDisallowed()) return;
+    const outsideDir = join(root, "outside-store-target");
+    await mkdir(outsideDir, { recursive: true });
+    const outsideBunfig = join(outsideDir, "bunfig.toml");
+    await writeFile(outsideBunfig, "do-not-touch");
+
+    // 1. Symlinked `npm` directory inside repository store.
+    const repoLayout = resolvePackageStoreLayout({ scope: "repository", repoRoot });
+    await mkdir(repoLayout.storeRoot, { recursive: true });
+    await symlink(outsideDir, repoLayout.npmDir);
+
+    await expect(ensureNpmStore(repoLayout)).rejects.toThrow(/symbolic link/);
+    await expect(ensureGitStore(repoLayout)).rejects.toThrow(/symbolic link/);
+    expect(await readFile(outsideBunfig, "utf8")).toBe("do-not-touch");
+
+    // 2. Symlinked `git` directory.
+    await rm(repoLayout.npmDir);
+    await symlink(outsideDir, repoLayout.gitDir);
+    await expect(ensureGitStore(repoLayout)).rejects.toThrow(/symbolic link/);
+    expect(await readFile(outsideBunfig, "utf8")).toBe("do-not-touch");
+
+    // 3. Symlinked `packages` root directory.
+    await rm(repoLayout.storeRoot, { recursive: true, force: true });
+    await symlink(outsideDir, repoLayout.storeRoot);
+    await expect(ensureNpmStore(repoLayout)).rejects.toThrow(/symbolic link/);
+    expect(await readFile(outsideBunfig, "utf8")).toBe("do-not-touch");
+  });
+
   it("creates repository .gitignore with * and !.gitignore and managed bunfig.toml in ensureGitStore", async () => {
     const layout = resolvePackageStoreLayout({
       scope: "repository",

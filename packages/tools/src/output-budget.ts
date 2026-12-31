@@ -8,7 +8,7 @@ export const MAX_TOOL_OUTPUT_BYTES = 40_960;
 // ADR 0001 §3's marker, counted against the budget.
 export const TOOL_OUTPUT_TRUNCATION_MARKER = "\n[...output truncated...]\n";
 
-// Bun 1.3.14, the version pinned in .bun-version, miscounts some long strings: TextEncoder.encode
+// Bun 1.3.14 miscounts some long strings: TextEncoder.encode
 // reports 40,960 bytes for "a".repeat(40_959) + "é" (with a trailing zero byte) instead of 40,961,
 // and Buffer.byteLength reports 40,000 bytes for 20,000 lone surrogates whose U+FFFD replacements
 // encode to 60,000. Encoding once with Buffer.from gives the real bytes for both the check and the

@@ -2125,7 +2125,7 @@ after the drop is not. To run it on a local machine with Docker:
 
 ```sh
 docker run --rm --cap-add=SYS_PTRACE -e HOME=/tmp -v "$PWD:/repo" \
-  -w /repo/packages/coding-agent oven/bun:1.3.14 \
+  -w /repo/packages/coding-agent oven/bun:1.4.2 \
   bun test tests/ptrace-capability-proc.test.ts
 ```
 

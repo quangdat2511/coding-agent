@@ -176,7 +176,30 @@ export function bunCacheDir(
   return join(codingAgentHome, "cache", "bun");
 }
 
+async function assertNotSymlinkDir(dir: string): Promise<void> {
+  try {
+    const info = await lstat(dir);
+    if (info.isSymbolicLink()) {
+      throw new Error(`Refusing to use symbolic link for package store directory ${dir}.`);
+    }
+    if (!info.isDirectory()) {
+      throw new Error(`Package store path ${dir} is not a directory.`);
+    }
+  } catch (error) {
+    if (errnoOf(error) !== "ENOENT") throw error;
+  }
+}
+
 async function writeIfMissing(path: string, content: string): Promise<void> {
+  try {
+    const info = await lstat(path);
+    if (info.isSymbolicLink()) {
+      throw new Error(`Refusing to use symbolic link at ${path}.`);
+    }
+    return;
+  } catch (error) {
+    if (errnoOf(error) !== "ENOENT") throw error;
+  }
   try {
     await writeFile(path, content, { encoding: "utf8", flag: "wx" });
   } catch (error) {
@@ -212,10 +235,23 @@ async function ensureRepositoryGitignore(layout: PackageStoreLayout): Promise<vo
   await writeIfMissing(layout.gitignorePath, REPOSITORY_PACKAGES_GITIGNORE);
 }
 
+async function ensureStoreAncestorsSafe(layout: PackageStoreLayout): Promise<void> {
+  if (layout.scope === "repository") {
+    await assertNotSymlinkDir(dirname(layout.storeRoot));
+  }
+  await assertNotSymlinkDir(layout.storeRoot);
+  if (layout.scope === "temporary") {
+    await assertNotSymlinkDir(dirname(layout.entryDir));
+    await assertNotSymlinkDir(layout.entryDir);
+  }
+}
+
 export async function ensureNpmStore(
   layout: PackageStoreLayout,
   platform: NodeJS.Platform = process.platform,
 ): Promise<void> {
+  await ensureStoreAncestorsSafe(layout);
+  await assertNotSymlinkDir(layout.npmDir);
   if (layout.scope === "temporary") {
     await ensurePrivateDir(layout.npmDir, platform);
   } else {
@@ -230,6 +266,9 @@ export async function ensureGitStore(
   layout: PackageStoreLayout,
   platform: NodeJS.Platform = process.platform,
 ): Promise<void> {
+  await ensureStoreAncestorsSafe(layout);
+  await assertNotSymlinkDir(layout.gitDir);
+  await assertNotSymlinkDir(dirname(layout.bunfigPath));
   if (layout.scope === "temporary") {
     await ensurePrivateDir(layout.gitDir, platform);
   } else {

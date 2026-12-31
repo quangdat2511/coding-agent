@@ -25,8 +25,10 @@ export const DEFAULT_GIT_SSH_COMMAND = "ssh -o BatchMode=yes";
 const HIGH_PRIORITY_ERROR_PATTERN = /(?:^|\s)(?:fatal|error|err!):/i;
 const SECONDARY_ERROR_PATTERN = /\b(?:failed|cannot|unable|denied|not found|enoent)\b/i;
 
-// Host `GIT_*` variables that override `cwd`, repository discovery, config, or protocol hardening
-// must be removed from child `git` environments (ADR 0030 §§2.2, 3.4).
+// Host `GIT_*` variables that override `cwd`, repository discovery, or protocol hardening must be
+// removed from child `git` environments (ADR 0030 §§2.2, 3.4). `GIT_CONFIG_*` variables are kept
+// intact so CI/private-repo auth (such as `http.extraHeader` via `GIT_CONFIG_COUNT`) still works;
+// explicit `-c` hardening flags on the command line take precedence over them.
 export const STRIPPED_GIT_ENV_VARS: Readonly<Record<string, undefined>> = {
   GIT_DIR: undefined,
   GIT_WORK_TREE: undefined,
@@ -34,11 +36,6 @@ export const STRIPPED_GIT_ENV_VARS: Readonly<Record<string, undefined>> = {
   GIT_INDEX_FILE: undefined,
   GIT_OBJECT_DIRECTORY: undefined,
   GIT_ALTERNATE_OBJECT_DIRECTORIES: undefined,
-  GIT_CONFIG: undefined,
-  GIT_CONFIG_PARAMETERS: undefined,
-  GIT_CONFIG_COUNT: undefined,
-  GIT_CONFIG_GLOBAL: undefined,
-  GIT_CONFIG_SYSTEM: undefined,
   GIT_ALLOW_PROTOCOL: undefined,
   GIT_EXEC_PATH: undefined,
   GIT_TEMPLATE_DIR: undefined,

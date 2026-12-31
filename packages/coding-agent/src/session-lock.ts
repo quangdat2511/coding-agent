@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync, statSync, unlinkSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync } from "node:fs";
 import { hostname, uptime } from "node:os";
 import { join } from "node:path";
 import { errnoOf } from "@coding-agent/tools";
@@ -168,6 +168,8 @@ export interface LockFiles {
   remove(path: string): void;
   // The names in the folder, or none when it does not exist.
   list(path: string): readonly string[];
+  // True when `path` itself is a symbolic link (or junction on Windows); false when absent.
+  isSymbolicLink?(path: string): boolean;
 }
 
 const ignoreMissing = (action: () => void): void => {
@@ -200,6 +202,14 @@ export const nodeLockFiles: LockFiles = {
       return readdirSync(path);
     } catch (error) {
       if (errnoOf(error) === "ENOENT") return [];
+      throw error;
+    }
+  },
+  isSymbolicLink(path) {
+    try {
+      return lstatSync(path).isSymbolicLink();
+    } catch (error) {
+      if (errnoOf(error) === "ENOENT") return false;
       throw error;
     }
   },

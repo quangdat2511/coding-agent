@@ -200,8 +200,18 @@ export async function acquirePackageStoreLock(
       instanceId,
     });
 
-  const create = (path: string, text: string) =>
-    createExclusive(files, path, text, { platform, sleep });
+  const assertNotSymlink = (path: string): void => {
+    if (files.isSymbolicLink?.(path)) {
+      throw new Error(`Refusing to use symbolic link at ${path}.`);
+    }
+  };
+
+  const create = (path: string, text: string) => {
+    // Reject symlinks before `wx` on all platforms: on Windows, `wx` can follow a dangling
+    // symlink and create a file outside the package store.
+    assertNotSymlink(path);
+    return createExclusive(files, path, text, { platform, sleep });
+  };
 
   const removeIfOwned = (path: string): void => {
     try {
@@ -294,7 +304,10 @@ export async function acquirePackageStoreLock(
   let vanishedLocks = 0;
 
   try {
+    assertNotSymlink(storeDir);
     files.makeFolder(storeDir);
+    assertNotSymlink(lockPath);
+    assertNotSymlink(guardPath);
 
     for (;;) {
       if (signal?.aborted) return aborted();

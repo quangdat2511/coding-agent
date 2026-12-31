@@ -274,10 +274,11 @@ describe("package store lock", () => {
     result.lock.release();
   });
 
-  it("fails cleanly instead of hanging when .lock is a dangling symlink", async () => {
+  it("fails cleanly without following target when .lock or .guard is a dangling symlink", async () => {
     if (await symlinksDisallowed()) return;
     const lockPath = join(tempDir, ".lock");
-    await symlink(join(tempDir, "does-not-exist"), lockPath);
+    const targetPath = join(tempDir, "does-not-exist");
+    await symlink(targetPath, lockPath);
 
     const result = await acquirePackageStoreLock(tempDir, {
       timeoutMs: 1_000,
@@ -287,7 +288,21 @@ describe("package store lock", () => {
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.code).toBe("failed");
-    expect(result.message).toContain("dangling symlink");
+    expect(result.message).toContain("symbolic link");
+    expect(await stat(targetPath).catch(() => undefined)).toBeUndefined();
+
+    await rm(lockPath);
+    const guardPath = join(tempDir, ".guard");
+    await symlink(targetPath, guardPath);
+    const guardResult = await acquirePackageStoreLock(tempDir, {
+      timeoutMs: 1_000,
+      sleep: async () => {},
+    });
+    expect(guardResult.ok).toBe(false);
+    if (guardResult.ok) return;
+    expect(guardResult.code).toBe("failed");
+    expect(guardResult.message).toContain("symbolic link");
+    expect(await stat(targetPath).catch(() => undefined)).toBeUndefined();
   });
 
   it("retries Windows pending-delete EPERM up to 3 times on wx create", async () => {

@@ -298,11 +298,13 @@ describe("runBun and runGit", () => {
     expect(missingCwdResult.errorCode).toBe("spawn_failed");
   });
 
-  it("strips host GIT_DIR and GIT_ALLOW_PROTOCOL in real child processes", async () => {
+  it("strips host GIT_DIR and GIT_ALLOW_PROTOCOL while preserving GIT_CONFIG_COUNT in real child processes", async () => {
     const savedGitDir = process.env.GIT_DIR;
     const savedAllow = process.env.GIT_ALLOW_PROTOCOL;
+    const savedConfigCount = process.env.GIT_CONFIG_COUNT;
     process.env.GIT_DIR = "/host/override/git-dir";
     process.env.GIT_ALLOW_PROTOCOL = "file";
+    process.env.GIT_CONFIG_COUNT = "1";
     try {
       const configured = createChildProcessLauncher(["CDA_TEST_CREDENTIAL"]);
       if (!configured.ok) throw new Error(configured.message);
@@ -314,7 +316,7 @@ describe("runBun and runGit", () => {
               process.execPath,
               "--no-env-file",
               "-e",
-              `console.log(JSON.stringify({ gitDir: process.env.GIT_DIR ?? null, allow: process.env.GIT_ALLOW_PROTOCOL ?? null, prompt: process.env.GIT_TERMINAL_PROMPT }));`,
+              `console.log(JSON.stringify({ gitDir: process.env.GIT_DIR ?? null, allow: process.env.GIT_ALLOW_PROTOCOL ?? null, configCount: process.env.GIT_CONFIG_COUNT ?? null, prompt: process.env.GIT_TERMINAL_PROMPT }));`,
             ],
             options,
           ),
@@ -329,6 +331,7 @@ describe("runBun and runGit", () => {
       expect(JSON.parse(result.stdout)).toEqual({
         gitDir: null,
         allow: null,
+        configCount: "1",
         prompt: "0",
       });
     } finally {
@@ -336,6 +339,8 @@ describe("runBun and runGit", () => {
       else process.env.GIT_DIR = savedGitDir;
       if (savedAllow === undefined) delete process.env.GIT_ALLOW_PROTOCOL;
       else process.env.GIT_ALLOW_PROTOCOL = savedAllow;
+      if (savedConfigCount === undefined) delete process.env.GIT_CONFIG_COUNT;
+      else process.env.GIT_CONFIG_COUNT = savedConfigCount;
     }
   });
 
