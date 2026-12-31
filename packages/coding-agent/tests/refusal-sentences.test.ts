@@ -1,12 +1,13 @@
 import { describe, expect, it } from "bun:test";
 import { PROVIDER_CREDENTIAL_ENV_VARS_BY_PROVIDER } from "@coding-agent/ai";
 import {
+  NO_MODEL_SELECTED,
   NO_MODEL_SENTENCE,
   namesTuiControl,
   type RefusalOf,
   refusalSentence,
 } from "../src/refusal-sentences.ts";
-import { type ActionId, NO_MODEL_SELECTED } from "../src/session-controller.ts";
+import type { ActionId } from "../src/session-controller.ts";
 
 // A detail that a refusal may carry from elsewhere, and that names a Slash Command and a key.
 const TUI_DETAIL = "Sign-in for anthropic has expired. Run /login anthropic, or press Ctrl+L";
@@ -220,6 +221,16 @@ describe("refusalSentence", () => {
     );
     expect(refusalSentence("session.export", { code: "write_failed" })).toBe(
       "The page could not be written.",
+    );
+  });
+
+  it("does not speak of a Coding Task when a submit fails, as it can be a Slash Command", () => {
+    const message = "the Extension Runner could not start";
+    expect(refusalSentence("session.submit", { code: "failed", message })).toBe(
+      "That could not be done: the Extension Runner could not start.",
+    );
+    expect(refusalSentence("session.submit", { code: "stopping" })).toBe(
+      "Coding Agent is stopping; nothing was sent.",
     );
   });
 });

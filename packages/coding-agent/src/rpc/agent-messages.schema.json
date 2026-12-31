@@ -2337,7 +2337,10 @@
         "mcp_not_configured",
         "mcp_usage",
         "mcp_auth_store_ignored",
-        "diagnostics_omitted"
+        "diagnostics_omitted",
+        "skill_catalog_truncated",
+        "slash_command_help",
+        "powershell_omitted"
       ]
     },
     "RpcAssistantMessage": {

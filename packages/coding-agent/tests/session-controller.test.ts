@@ -3099,6 +3099,7 @@ describe("a Follow-up whose credentials check has not ended", () => {
     expect(await controller.act("session.new", { discard: 0 })).toEqual({
       ok: false,
       reason: { code: "follow_ups_waiting", count: 1 },
+      message: expect.any(String),
     });
     expect(await controller.act("session.submit", { text: "/new", kind: "steer" })).toEqual({
       ok: true,
@@ -3119,6 +3120,7 @@ describe("a Follow-up whose credentials check has not ended", () => {
     expect(controller.act("app.quit", { discard: 0 })).toEqual({
       ok: false,
       reason: { code: "follow_ups_waiting", count: 1 },
+      message: expect.any(String),
     });
     expect(controller.act("app.quit", { discard: 1 })).toEqual({ ok: true });
     started.endCheck();
@@ -4078,10 +4080,17 @@ describe("cache warming through the Session Controller", () => {
       inOrder([() => anthropicSseResponse(400_000), () => anthropicSseResponse(400_000)]),
       async (sent) => {
         const clock = new FakeWarmingClock();
+        // The timers that are left when each run opens: the check ends before the second run
+        // opens, and that run's own refresh is set only once its turn starts.
+        const pendingAtOpen: number[] = [];
+        const open = openWarmingRun();
         const check = Promise.withResolvers<void>();
         let checks = 0;
         const started = start({
-          openRun: openWarmingRun(),
+          openRun: (request) => {
+            pendingAtOpen.push(clock.pending);
+            return open(request);
+          },
           model: { provider: "anthropic", id: "claude-sonnet-5" },
           cacheRetention: "short",
           cacheWarming: { mode: "idle", clock },
@@ -4104,11 +4113,10 @@ describe("cache warming through the Session Controller", () => {
         check.resolve();
         await next;
 
-        // The refresh of the old credential never fires.
-        expect(clock.pending).toBe(0);
-        clock.advanceBy(270_000);
-        clock.fireDue();
-        await settlePendingRefresh();
+        // The refresh of the old credential is cancelled before the second run opens, so it never
+        // fires.
+        expect(pendingAtOpen).toEqual([0, 0]);
+        await started.controller.idle();
         expect(sent.every((request) => request.body.max_tokens !== 1)).toBe(true);
         started.controller.stop();
       },

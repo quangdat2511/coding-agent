@@ -1,5 +1,5 @@
 import { PROVIDER_CREDENTIAL_ENV_VARS_BY_PROVIDER } from "@coding-agent/ai";
-import { type ActionId, type ControllerActions, NO_MODEL_SELECTED } from "./session-controller.ts";
+import type { ActionId, ControllerActions } from "./session-controller.ts";
 
 // The sentence for a person that every refusal of an Action carries (ADR 0025 §6). It names no key
 // and no Slash Command, so that any Client can show it: RPC mode puts it in the `message` of its
@@ -24,6 +24,11 @@ const KEY = /\b(?:Ctrl|Alt|Shift|Cmd|Meta|Option)\+|\b(?:Esc|Escape)\b|\bpress\b
 const CREDENTIAL_VARIABLES = Object.values(PROVIDER_CREDENTIAL_ENV_VARS_BY_PROVIDER).map(
   ([first]) => first,
 );
+
+// The message of a refusal while no model is selected, where the reply has no `no_model` code. It
+// is here, not in session-controller.ts, so that this file imports only types from there.
+export const NO_MODEL_SELECTED =
+  "No model is selected. Run /login to sign in, then /model to choose one.";
 
 export const NO_MODEL_SENTENCE =
   "No model is selected. Set the API key of a Model Provider in the environment, such as " +
@@ -166,10 +171,11 @@ function submitSentence(reason: RefusalOf<"session.submit">): string {
     case "task_starting":
     case "write_failed":
       return exportSentence(reason);
+    // A Slash Command can fail too, such as `/reload`, so these two do not speak of a Coding Task.
     case "failed":
-      return failedSentence("The Coding Task could not start", reason.message);
+      return failedSentence("That could not be done", reason.message);
     case "stopping":
-      return "Coding Agent is stopping; the Coding Task was not started.";
+      return "Coding Agent is stopping; nothing was sent.";
   }
 }
 

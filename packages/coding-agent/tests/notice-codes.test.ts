@@ -10,8 +10,27 @@ import { ProviderLoginExpiredError } from "../src/provider-directory.ts";
 import { namesTuiControl } from "../src/refusal-sentences.ts";
 import { reloadAfterTrustNotice } from "../src/session-controller.ts";
 import { UNTRUSTED_REPO_SETTINGS_REASON } from "../src/settings/trust.ts";
+import { formatHelpGroups } from "../src/slash-commands.ts";
+import { resolveBuiltInTools } from "../src/tools-settings.ts";
 
 const keep = (text: string) => text;
+
+// One group of the `/help` output for each source of Slash Commands.
+const HELP_GROUPS = formatHelpGroups([
+  { name: "reload", source: { kind: "builtin" }, description: "Reload" },
+  { name: "deploy", source: { kind: "extension", extensionId: "x" }, description: "" },
+  { name: "skill:review", source: { kind: "skill", origin: "repo" }, description: "" },
+  { name: "fix", source: { kind: "prompt", origin: "user" }, description: "", argumentHint: "<n>" },
+]);
+
+// The notice of the Built-in Tools when PowerShell is left out on Linux and no shell is left.
+function powershellNotice(): string {
+  const resolved = resolveBuiltInTools({
+    settingsDefaultTools: ["read", "powershell"],
+    platform: "linux",
+  });
+  return resolved.ok ? (resolved.notices[0] ?? "") : resolved.message;
+}
 
 // Each notice that names a Slash Command or a flag of the TUI, from the code that builds it where
 // that code is exported, and otherwise as that code words it.
@@ -60,6 +79,16 @@ const NOTICES: readonly (readonly [NoticeCode, string])[] = [
   ["mcp_auth_required", 'MCP server "docs" requires authentication. Run /mcp login docs.'],
   ["mcp_auth_required", 'MCP server "docs" needs auth. Run /mcp login docs.'],
   ["mcp_connect_failed", 'MCP server "docs" failed to connect. Run /mcp status docs for details.'],
+  // `/mcp login` puts the state of the server after its own sentence. tests/mcp/command.test.ts
+  // gets the first of these from the command itself.
+  [
+    "mcp_auth_required",
+    'Signed in to MCP server "docs". MCP server "docs" needs auth. Run /mcp login docs.',
+  ],
+  [
+    "mcp_connect_failed",
+    'Signed in to MCP server "docs". MCP server "docs" failed to connect. Run /mcp status docs for details.',
+  ],
   [
     "mcp_reconnect_failed",
     'MCP server "docs" failed to reconnect after 5 attempts. Run /mcp reconnect docs.',
@@ -77,6 +106,17 @@ const NOTICES: readonly (readonly [NoticeCode, string])[] = [
   ],
   // resource-diagnostics.ts
   ["diagnostics_omitted", "... and 3 more diagnostics (run /debug to view all)"],
+  // system-prompt.ts
+  [
+    "skill_catalog_truncated",
+    "Skill Catalog truncated: omitted 2 of 9 model-visible skills (7 included). Invoke omitted skills explicitly via /skill:<name>.",
+  ],
+  [
+    "skill_catalog_truncated",
+    "Skill Catalog omitted completely: 1 model-visible skill was too large for the 8192-byte catalog limit. Invoke it explicitly via /skill:<name>.",
+  ],
+  ...HELP_GROUPS.map((text) => ["slash_command_help", text] as const),
+  ["powershell_omitted", powershellNotice()],
 ];
 
 describe("noticeCodeOf", () => {
@@ -91,6 +131,7 @@ describe("noticeCodeOf", () => {
   });
 
   it("has a notice above for every code", () => {
+    expect(HELP_GROUPS).toHaveLength(4);
     expect([...new Set(NOTICES.map(([code]) => code))].sort()).toEqual([...NOTICE_CODES].sort());
   });
 
@@ -100,6 +141,8 @@ describe("noticeCodeOf", () => {
       "This Session is no longer saved: ENOSPC",
       'MCP server "docs" is connected (3 tools).',
       "A tool did not stop when the Coding Task was cancelled and may still be changing the repository.",
+      'Signed in to MCP server "docs". MCP server "docs" is connected (3 tools).',
+      'Tool "powershell" was omitted because it is only available on Windows.',
     ]) {
       expect({ text, code: noticeCodeOf(text) }).toEqual({ text, code: undefined });
     }

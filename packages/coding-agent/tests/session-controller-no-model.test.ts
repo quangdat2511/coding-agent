@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
-import { NO_MODEL_SENTENCE } from "../src/refusal-sentences.ts";
+import { NO_MODEL_SELECTED, NO_MODEL_SENTENCE } from "../src/refusal-sentences.ts";
 import { RUN_LIMITS_BY_PROFILE } from "../src/run-config.ts";
-import { createSessionController, NO_MODEL_SELECTED } from "../src/session-controller.ts";
+import { createSessionController } from "../src/session-controller.ts";
 import type { SessionFile } from "../src/session-file.ts";
 
 const noModel = { ok: false, reason: { code: "no_model" }, message: NO_MODEL_SENTENCE } as const;

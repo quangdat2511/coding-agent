@@ -73,7 +73,7 @@ import {
 } from "./prompt-templates.ts";
 import { findModel, type ProviderDirectoryReader } from "./provider-directory.ts";
 import type { LoginCommand, LoginDialog, ProviderLogins } from "./provider-logins.ts";
-import { type RefusalOf, refusalSentence } from "./refusal-sentences.ts";
+import { NO_MODEL_SELECTED, type RefusalOf, refusalSentence } from "./refusal-sentences.ts";
 import {
   type DiagnosticStore,
   formatTuiDiagnosticNotices,
@@ -893,9 +893,6 @@ export function reloadAfterTrustNotice(reason: RunActive | Compacting | Failed):
 // The message of a refusal while a `/login` or `/logout` is still running.
 export const SIGN_IN_UNDER_WAY = "a sign-in is under way; try again once it ends";
 
-// The message of a refusal while no model is selected, where the reply has no `no_model` code.
-export const NO_MODEL_SELECTED =
-  "No model is selected. Run /login to sign in, then /model to choose one.";
 // The message of a refusal while a Virtual Model picks the model of a Coding Task.
 export const ROUTING_UNDER_WAY = "a Virtual Model is still picking a model; try again once it ends";
 
