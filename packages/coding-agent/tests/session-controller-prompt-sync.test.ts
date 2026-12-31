@@ -626,4 +626,60 @@ describe("SessionController revision-locked systemPrompt synchronization", () =>
     agent.last().succeed();
     await controller.idle();
   });
+
+  // ADR 0025 §8 and ADR 0009 §7.3 as CDA-578 amended it: the servers that connect during the wait
+  // for MCP Servers change the tools, and the system prompt is rebuilt before the run opens. A
+  // cancel without a run id during that rebuild opens no run and leaves nothing behind.
+  it("opens no run when a cancel comes while the system prompt is rebuilt after the wait for MCP Servers", async () => {
+    const mcp = Promise.withResolvers<void>();
+    const rebuilding = Promise.withResolvers<void>();
+    let waits = 0;
+    let rebuildCalls = 0;
+    const { controller, agent, seenPrompts, notices } = setupController({
+      waitBeforeRun: () => (++waits === 1 ? mcp.promise : undefined),
+      extensions: {
+        dispatchInput: async (event) => ({
+          action: "continue",
+          text: event.text,
+          transformed: false,
+        }),
+        rebuildSystemPrompt: async () => {
+          rebuildCalls += 1;
+          await rebuilding.promise;
+          return { ok: true, systemPrompt: `prompt-v${rebuildCalls}`, toolNames: ["read", "mcp"] };
+        },
+      },
+    });
+
+    const first = controller.act("session.submit", { text: "first", kind: "steer" });
+    await Bun.sleep(1);
+    // A server connected during the wait and registered its tools.
+    controller.toolRegistryChanged();
+    mcp.resolve();
+    for (let tries = 0; rebuildCalls === 0 && tries < 500; tries += 1) await Bun.sleep(1);
+    expect(controller.state().idle).toBe(false);
+    expect(await controller.act("run.cancel", {})).toEqual({ ok: true });
+    rebuilding.resolve();
+    expect(await first).toMatchObject({ ok: false });
+    expect(seenPrompts).toEqual([]);
+    expect(controller.state().idle).toBe(true);
+
+    // No cancel is left behind: a Follow-up whose run is being prepared later starts as usual.
+    expect(await controller.act("session.submit", { text: "second", kind: "steer" })).toMatchObject(
+      {
+        ok: true,
+      },
+    );
+    expect(
+      await controller.act("session.submit", { text: "third", kind: "followUp" }),
+    ).toMatchObject({ ok: true });
+    controller.toolRegistryChanged();
+    agent.last().succeed();
+    for (let tries = 0; seenPrompts.length < 2 && tries < 500; tries += 1) await Bun.sleep(1);
+    expect(seenPrompts).toHaveLength(2);
+    expect(controller.state().queue).not.toMatchObject({ waiting: "cancelled" });
+    agent.last().succeed();
+    await controller.idle();
+    expect(notices()).toEqual([]);
+  });
 });

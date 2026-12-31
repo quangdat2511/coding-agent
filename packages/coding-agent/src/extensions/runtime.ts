@@ -67,6 +67,7 @@ import {
   type CacheWarmingDecisionDispatchOutcome,
   createExtensionRunner,
   type ExtensionCommandActionsPort,
+  type ExtensionCommandOutcome,
   type ExtensionDiagnostic,
   type ExtensionNotice,
   type ExtensionRunner,
@@ -310,7 +311,8 @@ export interface StartupExtensionRuntime {
     name: string,
     args: string,
     invokedName?: string,
-  ): Promise<void>;
+    signal?: AbortSignal,
+  ): Promise<ExtensionCommandOutcome>;
   renderersOf(toolName: string): ExtensionToolRenderers | undefined;
   waitForObservers(graceMs?: number): Promise<void>;
   shutdown(reason: SessionShutdownReason): Promise<void>;
@@ -680,7 +682,7 @@ export async function createStartupExtensionRuntime(
       dispatchShortcut: async () => undefined,
       listCommands: () => [],
       getCommandArgumentCompletions: async () => null,
-      dispatchCommand: async () => undefined,
+      dispatchCommand: async () => ({ ok: true }),
       renderersOf: () => undefined,
       waitForObservers: async () => undefined,
       shutdown: async () => undefined,
@@ -1161,9 +1163,10 @@ export async function createStartupExtensionRuntime(
       name: string,
       args: string,
       invokedName?: string,
-    ): Promise<void> {
-      if (runner === undefined) return Promise.resolve();
-      return runner.dispatchCommand(extensionId, name, args, invokedName);
+      signal?: AbortSignal,
+    ): Promise<ExtensionCommandOutcome> {
+      if (runner === undefined) return Promise.resolve({ ok: true });
+      return runner.dispatchCommand(extensionId, name, args, invokedName, signal);
     },
     renderersOf(toolName: string): ExtensionToolRenderers | undefined {
       return toolManager?.renderersOf(toolName);

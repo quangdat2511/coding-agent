@@ -1917,7 +1917,7 @@ describe("ExtensionRunner — Extension Commands (ADR 0014 §3)", () => {
     // Fire-and-isolate: handler does NOT run synchronously on dispatchCommand's stack
     const workflowDone = runner.dispatchCommand("ext-cmd", "workflow", "arg1 arg2");
     expect(calls).toEqual([]);
-    await workflowDone;
+    expect(await workflowDone).toEqual({ ok: true });
 
     expect(calls).toEqual([
       "handler:arg1 arg2:sess-1:run-42",
@@ -1931,8 +1931,13 @@ describe("ExtensionRunner — Extension Commands (ADR 0014 §3)", () => {
     ]);
 
     // Sync throw and async rejection are caught and reported as error notices naming extensionId and command
-    await runner.dispatchCommand("ext-cmd", "sync-boom", "");
-    await runner.dispatchCommand("ext-cmd", "async-boom", "", "async-boom:1");
+    // Each resolves with the failure, which the Session Controller reports (ADR 0025 §6).
+    const syncEnd = await runner.dispatchCommand("ext-cmd", "sync-boom", "");
+    expect(syncEnd).toEqual({ ok: false, message: notices[0]?.message ?? "" });
+    expect(await runner.dispatchCommand("ext-cmd", "async-boom", "", "async-boom:1")).toEqual({
+      ok: false,
+      message: 'Extension "ext-cmd" command "/async-boom:1" failed: async failure',
+    });
 
     expect(notices).toHaveLength(2);
     expect(notices[0]).toMatchObject({ level: "error", extensionId: "ext-cmd" });
@@ -1946,6 +1951,41 @@ describe("ExtensionRunner — Extension Commands (ADR 0014 §3)", () => {
     expect(notices[1]?.message).toContain("/async-boom:1");
     expect(notices[1]?.message).toContain("async failure");
     expect(diagnostics).toHaveLength(2);
+  });
+
+  it("aborts ctx.signal when the cancel signal given to dispatchCommand aborts", async () => {
+    const runner = createExtensionRunner({
+      sessionId: "sess-cancel",
+      repoRoot: REPO_ROOT,
+      hasUI: true,
+      ui: createStubUI(),
+      cancelRun: async () => false,
+    });
+    const tx = runner.beginExtensionLoad("ext-cancel", "user");
+    let signal: AbortSignal | undefined;
+    tx.api.registerCommand("wait", {
+      description: "Waits until it is cancelled",
+      async handler(_args, ctx) {
+        signal = ctx.signal;
+        await new Promise((resolve) => ctx.signal.addEventListener("abort", resolve));
+      },
+    });
+    tx.commit();
+
+    const cancel = new AbortController();
+    const done = runner.dispatchCommand("ext-cancel", "wait", "", undefined, cancel.signal);
+    await Bun.sleep(0);
+    expect(signal?.aborted).toBe(false);
+    cancel.abort();
+    expect(await done).toEqual({ ok: true });
+    expect(signal?.aborted).toBe(true);
+
+    // A cancel that came first stops the handler before it runs.
+    signal = undefined;
+    expect(
+      await runner.dispatchCommand("ext-cancel", "wait", "", undefined, AbortSignal.abort()),
+    ).toEqual({ ok: true });
+    expect(signal).toBeUndefined();
   });
 
   it("aborts in-flight command signals (and open dialogs) on transitionShutdown and shutdown, and throws synchronously on stale ExtensionCommandContext handles", async () => {
