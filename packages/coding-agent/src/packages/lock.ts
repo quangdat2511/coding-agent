@@ -2,18 +2,18 @@ import { join } from "node:path";
 import { errnoOf } from "@coding-agent/tools";
 import { messageOf } from "../diagnostics.ts";
 import {
-  BOOT_TIME_TOLERANCE_MS,
   createExclusive,
   GUARD_MAX_AGE_MS,
   GUARD_RETRY_MS,
   GUARD_WAIT_MS,
   type HostProbes,
+  judgeLockRecord,
   type LockFiles,
   type LockProbes,
   nodeHostProbes,
   nodeLockFiles,
   PROCESS_INSTANCE_ID,
-  UNWRITTEN_LOCK_GRACE_MS,
+  VANISHED_LOCK_ATTEMPTS,
 } from "../session-lock.ts";
 
 // Per-store `wx` (0o600) process-liveness lock with fingerprinted `.guard` stale takeover,
@@ -124,22 +124,7 @@ export function parseStoreLockRecord(
 }
 
 export function judgeStoreLock(text: string, probes: StoreLockProbes): StoreLockJudgement {
-  const parsed = parseStoreLockRecord(text);
-  if (parsed === undefined) {
-    return probes.now - probes.mtimeMs < UNWRITTEN_LOCK_GRACE_MS
-      ? { state: "held" }
-      : { state: "stale" };
-  }
-  if ("newerVersion" in parsed) return { state: "held" };
-  const held = { state: "held", owner: parsed } as const;
-  if (parsed.hostname !== probes.hostname) return held;
-  if (Math.abs(parsed.bootTime - probes.bootTime) > BOOT_TIME_TOLERANCE_MS) {
-    return { state: "stale" };
-  }
-  if (parsed.pid === probes.pid) {
-    return parsed.instanceId === probes.instanceId ? held : { state: "stale" };
-  }
-  return probes.kill(parsed.pid) === "ESRCH" ? { state: "stale" } : held;
+  return judgeLockRecord(text, probes, parseStoreLockRecord);
 }
 
 function formatHeldMessage(
@@ -253,6 +238,7 @@ export async function acquirePackageStoreLock(
 
   async function takeGuard(text: string): Promise<"acquired" | "busy" | "aborted"> {
     const deadline = host.now() + GUARD_WAIT_MS;
+    let vanishedGuards = 0;
     for (;;) {
       if (signal?.aborted) return "aborted";
       try {
@@ -263,7 +249,13 @@ export async function acquirePackageStoreLock(
       }
       if (host.now() >= deadline) return "busy";
       const found = files.read(guardPath);
-      if (found === undefined) continue;
+      if (found === undefined) {
+        vanishedGuards++;
+        if (vanishedGuards >= VANISHED_LOCK_ATTEMPTS) return "busy";
+        if (!(await sleepInterruptible(GUARD_RETRY_MS, signal, sleep))) return "aborted";
+        continue;
+      }
+      vanishedGuards = 0;
       if (judge(found).state === "stale" || host.now() - found.mtimeMs > GUARD_MAX_AGE_MS) {
         files.remove(guardPath);
         continue;
@@ -299,6 +291,7 @@ export async function acquirePackageStoreLock(
 
   const deadline = host.now() + timeoutMs;
   let pollDelayMs = POLL_INITIAL_MS;
+  let vanishedLocks = 0;
 
   try {
     files.makeFolder(storeDir);
@@ -317,7 +310,31 @@ export async function acquirePackageStoreLock(
       }
 
       const found = files.read(lockPath);
-      if (found === undefined) continue;
+      if (found === undefined) {
+        vanishedLocks++;
+        if (vanishedLocks >= VANISHED_LOCK_ATTEMPTS) {
+          return {
+            ok: false,
+            code: "failed",
+            path: lockPath,
+            message: `Package store lock ${lockPath} could not be read after ${VANISHED_LOCK_ATTEMPTS} attempts (vanished or dangling symlink).`,
+          };
+        }
+        const remaining = deadline - host.now();
+        if (remaining <= 0) {
+          return {
+            ok: false,
+            code: "failed",
+            path: lockPath,
+            message: `Package store lock ${lockPath} could not be read before timeout.`,
+          };
+        }
+        const waitMs = Math.min(pollDelayMs, remaining);
+        pollDelayMs = Math.min(pollDelayMs + POLL_STEP_MS, POLL_MAX_MS);
+        if (!(await sleepInterruptible(waitMs, signal, sleep))) return aborted();
+        continue;
+      }
+      vanishedLocks = 0;
 
       const judged = judge(found);
       if (judged.state === "stale") {

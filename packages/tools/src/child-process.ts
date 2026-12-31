@@ -9,8 +9,9 @@ export interface ChildLaunchOptions {
   /**
    * Credential-safe overrides applied over inherited host env and defaultEnv, before fixed
    * execution settings (`CI=1`, `TERM=dumb`) and credential stripping (ADR 0004 §10).
+   * Setting a key to `undefined` removes it (and any case-insensitive alias on Windows).
    */
-  readonly overrideEnv?: Readonly<Record<string, string>>;
+  readonly overrideEnv?: Readonly<Record<string, string | undefined>>;
   /** Request a separate process group/session on POSIX; does not unref or terminate the child. */
   readonly detached?: boolean;
   /** Exclude a process intended to outlive Coding Agent from terminateAll(). */
@@ -38,7 +39,7 @@ export function withDefaultEnvironment(
 
 export function withOverrideEnvironment(
   parent: Readonly<Record<string, string | undefined>>,
-  overrides: Readonly<Record<string, string>> | undefined,
+  overrides: Readonly<Record<string, string | undefined>> | undefined,
   platform: NodeJS.Platform,
 ): Record<string, string | undefined> {
   const result = { ...parent };
@@ -49,7 +50,9 @@ export function withOverrideEnvironment(
         delete result[existing];
       }
     }
-    result[name] = value;
+    if (value !== undefined) {
+      result[name] = value;
+    }
   }
   return result;
 }

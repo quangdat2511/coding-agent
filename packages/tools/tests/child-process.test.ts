@@ -242,11 +242,11 @@ describe("launching a child process", () => {
     });
   });
 
-  it("applies overrides over existing values and replaces Windows aliases case-insensitively", () => {
+  it("applies overrides over existing values, removes undefined entries, and replaces Windows aliases case-insensitively", () => {
     expect(
       withOverrideEnvironment(
-        { bun_be_bun: "0", GIT_TERMINAL_PROMPT: "1", KEPT: "yes" },
-        { BUN_BE_BUN: "1", GIT_TERMINAL_PROMPT: "0" },
+        { bun_be_bun: "0", GIT_TERMINAL_PROMPT: "1", git_dir: "/wrong", KEPT: "yes" },
+        { BUN_BE_BUN: "1", GIT_TERMINAL_PROMPT: "0", GIT_DIR: undefined },
         "win32",
       ),
     ).toEqual({
@@ -256,8 +256,8 @@ describe("launching a child process", () => {
     });
     expect(
       withOverrideEnvironment(
-        { BUN_BE_BUN: "0", KEPT: "yes" },
-        { BUN_BE_BUN: "1", ADDED: "ok" },
+        { BUN_BE_BUN: "0", GIT_DIR: "/wrong", KEPT: "yes" },
+        { BUN_BE_BUN: "1", GIT_DIR: undefined, ADDED: "ok" },
         "linux",
       ),
     ).toEqual({

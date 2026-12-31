@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -16,6 +16,7 @@ import {
   type LockFiles,
   WINDOWS_EPERM_RETRIES,
 } from "../src/session-lock.ts";
+import { symlinksDisallowed } from "./support/platform.ts";
 
 function errnoError(code: string, message = code): NodeJS.ErrnoException {
   const err = new Error(message) as NodeJS.ErrnoException;
@@ -212,7 +213,7 @@ describe("package store lock", () => {
     expect(store.has(lockPath)).toBe(false);
   });
 
-  it("reclaims a stale lock via fingerprinted .guard and removes .guard afterward", async () => {
+  it("reclaims a stale lock via fingerprinted .guard created before unlinking .lock and removed afterward", async () => {
     let clock = 2_000_000;
     const { files, store } = createMemoryLockFiles(() => clock);
     const lockPath = join("/store", ".lock");
@@ -221,6 +222,24 @@ describe("package store lock", () => {
       text: JSON.stringify(makeRecord({ pid: 77777, hostname: "host-a" })),
       mtimeMs: clock - 1_000,
     });
+
+    const ops: string[] = [];
+    const trackedFiles: LockFiles = {
+      ...files,
+      create(path, text) {
+        try {
+          files.create(path, text);
+          ops.push(`create:${path}`);
+        } catch (error) {
+          ops.push(`create_err:${path}`);
+          throw error;
+        }
+      },
+      remove(path) {
+        ops.push(`remove:${path}`);
+        files.remove(path);
+      },
+    };
 
     const probes: HostProbes = {
       kill: () => "ESRCH",
@@ -231,7 +250,7 @@ describe("package store lock", () => {
     };
 
     const result = await acquirePackageStoreLock("/store", {
-      files,
+      files: trackedFiles,
       probes,
       instanceId: "reclaimer-1",
       sleep: async (ms) => {
@@ -244,7 +263,31 @@ describe("package store lock", () => {
     expect(result.lock.record.instanceId).toBe("reclaimer-1");
     expect(store.has(guardPath)).toBe(false);
     expect(store.has(lockPath)).toBe(true);
+    const guardCreateIdx = ops.indexOf(`create:${guardPath}`);
+    const lockRemoveIdx = ops.indexOf(`remove:${lockPath}`);
+    const lockCreateIdx = ops.indexOf(`create:${lockPath}`);
+    const guardRemoveIdx = ops.indexOf(`remove:${guardPath}`);
+    expect(guardCreateIdx).toBeGreaterThanOrEqual(0);
+    expect(lockRemoveIdx).toBeGreaterThan(guardCreateIdx);
+    expect(lockCreateIdx).toBeGreaterThan(lockRemoveIdx);
+    expect(guardRemoveIdx).toBeGreaterThan(lockCreateIdx);
     result.lock.release();
+  });
+
+  it("fails cleanly instead of hanging when .lock is a dangling symlink", async () => {
+    if (await symlinksDisallowed()) return;
+    const lockPath = join(tempDir, ".lock");
+    await symlink(join(tempDir, "does-not-exist"), lockPath);
+
+    const result = await acquirePackageStoreLock(tempDir, {
+      timeoutMs: 1_000,
+      sleep: async () => {},
+    });
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.code).toBe("failed");
+    expect(result.message).toContain("dangling symlink");
   });
 
   it("retries Windows pending-delete EPERM up to 3 times on wx create", async () => {

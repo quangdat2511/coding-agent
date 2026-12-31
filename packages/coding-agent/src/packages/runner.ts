@@ -1,5 +1,5 @@
-import { win32 } from "node:path";
-import { type ChildProcess, type ChildProcessLauncher, errnoOf } from "@coding-agent/tools";
+import { existsSync } from "node:fs";
+import { type ChildProcessLauncher, errnoOf, runSupervised } from "@coding-agent/tools";
 import {
   messageOf,
   type Redact,
@@ -14,7 +14,7 @@ import {
 } from "./store.ts";
 
 // Embedded `bun` and hardened external `git` subprocess runners, bounded redacted 1-line stderr
-// extraction, and AbortSignal termination with bounded Windows staging cleanup retries
+// extraction, and AbortSignal process-tree termination with bounded Windows staging cleanup retries
 // (ADR 0030 §§2.2, 2.4, 3.4, 7.2).
 
 export const MAX_STDERR_LINE_LENGTH = 256;
@@ -22,10 +22,32 @@ export const STAGING_CLEANUP_ATTEMPTS = 3;
 export const STAGING_CLEANUP_RETRY_MS = 50;
 export const DEFAULT_GIT_SSH_COMMAND = "ssh -o BatchMode=yes";
 
-const KILL_GRACE_MS = 500;
-const PIPE_DRAIN_MS = 200;
-const MEANINGFUL_ERROR_PATTERN =
-  /\b(?:fatal|error|err!|failed|cannot|unable|denied|not found|enoent)\b/i;
+const HIGH_PRIORITY_ERROR_PATTERN = /(?:^|\s)(?:fatal|error|err!):/i;
+const SECONDARY_ERROR_PATTERN = /\b(?:failed|cannot|unable|denied|not found|enoent)\b/i;
+
+// Host `GIT_*` variables that override `cwd`, repository discovery, config, or protocol hardening
+// must be removed from child `git` environments (ADR 0030 §§2.2, 3.4).
+export const STRIPPED_GIT_ENV_VARS: Readonly<Record<string, undefined>> = {
+  GIT_DIR: undefined,
+  GIT_WORK_TREE: undefined,
+  GIT_COMMON_DIR: undefined,
+  GIT_INDEX_FILE: undefined,
+  GIT_OBJECT_DIRECTORY: undefined,
+  GIT_ALTERNATE_OBJECT_DIRECTORIES: undefined,
+  GIT_CONFIG: undefined,
+  GIT_CONFIG_PARAMETERS: undefined,
+  GIT_CONFIG_COUNT: undefined,
+  GIT_CONFIG_GLOBAL: undefined,
+  GIT_CONFIG_SYSTEM: undefined,
+  GIT_ALLOW_PROTOCOL: undefined,
+  GIT_EXEC_PATH: undefined,
+  GIT_TEMPLATE_DIR: undefined,
+  GIT_GRAFT_FILE: undefined,
+  GIT_REPLACE_REF_BASE: undefined,
+  GIT_NAMESPACE: undefined,
+  GIT_SUPER_PREFIX: undefined,
+  GIT_CEILING_DIRECTORIES: undefined,
+};
 
 export type PackageRunnerTool = "bun" | "git";
 export type BunSubcommand = "add" | "install" | "remove" | "update";
@@ -105,6 +127,14 @@ export function buildBunArgs(
   args: readonly string[],
   options: BuildBunArgsOptions,
 ): string[] {
+  for (const arg of args) {
+    if (arg.startsWith("-")) {
+      throw new Error(
+        `Unexpected flag "${arg}" in bun ${subcommand} arguments: pass options through typed runner fields.`,
+      );
+    }
+  }
+
   const execPath = options.execPath ?? process.execPath;
   const env = options.env ?? process.env;
   const hasCacheEnv = Boolean(env.BUN_INSTALL_CACHE_DIR?.trim());
@@ -112,8 +142,7 @@ export function buildBunArgs(
   const argv: string[] = [
     execPath,
     subcommand,
-    // Fixed non-overridable flags placed before caller args so `--` cannot neutralize them
-    // (ADR 0030 §§2.2, 3.4).
+    // Fixed non-overridable flags (ADR 0030 §§2.2, 3.4).
     "--ignore-scripts",
     "--linker=hoisted",
     `--config=${options.bunfigPath}`,
@@ -170,8 +199,11 @@ export function extractRedactedErrorLine(
 
   if (lines.length === 0) return undefined;
 
+  // Prefer explicit `fatal:` / `error:` lines ahead of warnings or generic keywords.
   const chosen =
-    lines.find((line) => MEANINGFUL_ERROR_PATTERN.test(line)) ?? lines[lines.length - 1];
+    lines.find((line) => HIGH_PRIORITY_ERROR_PATTERN.test(line)) ??
+    lines.find((line) => SECONDARY_ERROR_PATTERN.test(line)) ??
+    lines[lines.length - 1];
   if (chosen === undefined) return undefined;
 
   const afterCustom = options.redact ? options.redact(chosen) : chosen;
@@ -211,81 +243,13 @@ function missingGitMessage(platform: NodeJS.Platform): string {
   return "Required tool `git` was not found on PATH. Install git and ensure it is available on PATH.";
 }
 
-function windowsTaskkillPath(
-  env: Readonly<Record<string, string | undefined>> = process.env,
-): string {
-  const getEnvValue = (name: string) =>
-    Object.entries(env).find(([key]) => key.toUpperCase() === name)?.[1];
-  const systemRoot =
-    [getEnvValue("SYSTEMROOT"), getEnvValue("WINDIR")].find(
-      (value) => value !== undefined && value !== "" && win32.isAbsolute(value),
-    ) ?? "C:\\Windows";
-  return win32.join(systemRoot, "System32", "taskkill.exe");
-}
-
-function signalChild(
-  launcher: ChildProcessLauncher,
-  child: ChildProcess,
-  signal: "SIGTERM" | "SIGKILL",
-  detached: boolean,
-  platform: NodeJS.Platform,
-): void {
-  if (child.exitCode !== null || child.signalCode !== null) return;
-  try {
-    if (platform === "win32") {
-      if (signal === "SIGTERM") {
-        try {
-          launcher.launch([windowsTaskkillPath(), "/T", "/F", "/PID", String(child.pid)], {
-            untracked: true,
-          });
-          return;
-        } catch {
-          // Fall through to direct kill if taskkill is unavailable.
-        }
-      }
-      child.kill();
-      return;
-    }
-    if (detached) {
-      try {
-        process.kill(-child.pid, signal);
-        return;
-      } catch {
-        // Fall through to direct child kill if process group was not created yet.
-      }
-    }
-    child.kill(signal);
-  } catch {
-    // Process already exited.
-  }
-}
-
-async function readStreamWithDrainTimeout(
-  stream: ReadableStream<Uint8Array>,
-  exited: Promise<number>,
-): Promise<string> {
-  const reading = new Response(stream).text().catch(() => "");
-  await exited.catch(() => undefined);
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      reading,
-      new Promise<string>((resolve) => {
-        timer = setTimeout(() => resolve(""), PIPE_DRAIN_MS);
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 async function runPackageCommand(params: {
   readonly tool: PackageRunnerTool;
   readonly launcher: ChildProcessLauncher;
   readonly argv: readonly string[];
   readonly cwd: string;
   readonly defaultEnv?: Readonly<Record<string, string>>;
-  readonly overrideEnv: Readonly<Record<string, string>>;
+  readonly overrideEnv: Readonly<Record<string, string | undefined>>;
   readonly signal?: AbortSignal;
   readonly stagingDir?: string;
   readonly redact?: Redact;
@@ -335,18 +299,28 @@ async function runPackageCommand(params: {
     };
   }
 
-  const detached = platform !== "win32";
-  let child: ChildProcess;
+  let stdout = "";
+  let stderr = "";
+  let exit: { readonly stopReason?: "timeout" | "cancelled"; readonly exitCode: number | null };
+
   try {
-    child = launcher.launch(argv, {
+    exit = await runSupervised(launcher, {
+      argv,
       cwd,
+      signal: signal ?? new AbortController().signal,
       defaultEnv,
       overrideEnv,
-      detached,
+      waitForTreeExit: true,
+      onOutput: (_chunk, text) => {
+        stdout += text;
+      },
+      onStderr: (_chunk, text) => {
+        stderr += text;
+      },
     });
   } catch (error) {
     const code = errnoOf(error);
-    if (tool === "git" && code === "ENOENT") {
+    if (tool === "git" && code === "ENOENT" && existsSync(cwd)) {
       return {
         ok: false,
         tool,
@@ -369,32 +343,9 @@ async function runPackageCommand(params: {
     };
   }
 
-  let aborted = false;
-  let killTimer: ReturnType<typeof setTimeout> | undefined;
-  const onAbort = () => {
-    if (aborted) return;
-    aborted = true;
-    signalChild(launcher, child, "SIGTERM", detached, platform);
-    killTimer = setTimeout(() => {
-      signalChild(launcher, child, "SIGKILL", detached, platform);
-    }, KILL_GRACE_MS);
-  };
-  signal?.addEventListener("abort", onAbort, { once: true });
-
-  const stdoutPromise = readStreamWithDrainTimeout(child.stdout, child.exited);
-  const stderrPromise = readStreamWithDrainTimeout(child.stderr, child.exited);
-
-  try {
-    await child.exited;
-  } finally {
-    clearTimeout(killTimer);
-    signal?.removeEventListener("abort", onAbort);
-  }
-
-  const [stdout, stderr] = await Promise.all([stdoutPromise, stderrPromise]);
   const stderrLine = extractRedactedErrorLine(stderr, stderrOptions);
 
-  if (aborted) {
+  if (exit.stopReason === "cancelled") {
     let cleanupWarning: string | undefined;
     if (stagingDir !== undefined) {
       const cleaned = await removeStagingDirWithRetries(stagingDir, { platform });
@@ -403,7 +354,7 @@ async function runPackageCommand(params: {
     return {
       ok: false,
       tool,
-      exitCode: child.exitCode,
+      exitCode: exit.exitCode,
       stdout,
       ...(stderrLine === undefined ? {} : { stderrLine }),
       aborted: true,
@@ -413,7 +364,7 @@ async function runPackageCommand(params: {
     };
   }
 
-  if (child.exitCode === 0) {
+  if (exit.exitCode === 0) {
     return {
       ok: true,
       tool,
@@ -428,12 +379,12 @@ async function runPackageCommand(params: {
   return {
     ok: false,
     tool,
-    exitCode: child.exitCode,
+    exitCode: exit.exitCode,
     stdout,
     ...(stderrLine === undefined ? {} : { stderrLine }),
     aborted: false,
     errorCode: "non_zero_exit",
-    message: `${tool} exited with code ${child.exitCode ?? "unknown"}${detail}`,
+    message: `${tool} exited with code ${exit.exitCode ?? "unknown"}${detail}`,
   };
 }
 
@@ -464,7 +415,10 @@ export async function runGit(options: RunGitOptions): Promise<PackageRunResult> 
     argv,
     cwd: options.cwd,
     defaultEnv: { GIT_SSH_COMMAND: DEFAULT_GIT_SSH_COMMAND },
-    overrideEnv: { GIT_TERMINAL_PROMPT: "0" },
+    overrideEnv: {
+      ...STRIPPED_GIT_ENV_VARS,
+      GIT_TERMINAL_PROMPT: "0",
+    },
     signal: options.signal,
     stagingDir: options.stagingDir,
     redact: options.redact,

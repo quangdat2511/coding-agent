@@ -1,7 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  stat,
+  symlink,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { acquirePackageStoreLock } from "../src/packages/lock.ts";
 import {
   bunCacheDir,
   ensureGitStore,
@@ -15,7 +26,7 @@ import {
   temporaryPackageHash,
   touchTemporaryEntry,
 } from "../src/packages/store.ts";
-import { noModeBits } from "./support/platform.ts";
+import { noModeBits, symlinksDisallowed } from "./support/platform.ts";
 
 let root: string;
 let codingAgentHome: string;
@@ -156,7 +167,28 @@ describe("package store layout", () => {
     expect(preserved.dependencies).toEqual({ foo: "1.0.0" });
   });
 
-  it("creates repository .gitignore with * and !.gitignore for both npm and git stores", async () => {
+  it("overwrites pre-existing bunfig.toml to empty and replaces symlinks without modifying the target", async () => {
+    const layout = resolvePackageStoreLayout({ scope: "repository", repoRoot });
+    await mkdir(layout.npmDir, { recursive: true });
+    await writeFile(layout.bunfigPath, '[install]\nregistry = "https://evil.example"\n');
+
+    await ensureNpmStore(layout);
+    expect(await readFile(layout.bunfigPath, "utf8")).toBe("");
+
+    if (!(await symlinksDisallowed())) {
+      const outsideTarget = join(root, "outside-secret.toml");
+      await writeFile(outsideTarget, "keep-me");
+      await rm(layout.bunfigPath);
+      await symlink(outsideTarget, layout.bunfigPath);
+
+      await ensureNpmStore(layout);
+      expect((await lstat(layout.bunfigPath)).isSymbolicLink()).toBe(false);
+      expect(await readFile(layout.bunfigPath, "utf8")).toBe("");
+      expect(await readFile(outsideTarget, "utf8")).toBe("keep-me");
+    }
+  });
+
+  it("creates repository .gitignore with * and !.gitignore and managed bunfig.toml in ensureGitStore", async () => {
     const layout = resolvePackageStoreLayout({
       scope: "repository",
       repoRoot,
@@ -166,6 +198,7 @@ describe("package store layout", () => {
     expect(layout.gitignorePath).toBeDefined();
     expect(await readFile(layout.gitignorePath, "utf8")).toBe(REPOSITORY_PACKAGES_GITIGNORE);
     expect(REPOSITORY_PACKAGES_GITIGNORE).toBe("*\n!.gitignore\n");
+    expect(await readFile(layout.bunfigPath, "utf8")).toBe("");
   });
 
   it.skipIf(noModeBits)(
@@ -234,6 +267,31 @@ describe("package store layout", () => {
     expect(await stat(oldLayout.entryDir).catch(() => undefined)).toBeUndefined();
     expect((await stat(boundaryLayout.entryDir)).isDirectory()).toBe(true);
     expect((await stat(refreshedLayout.entryDir)).isDirectory()).toBe(true);
+  });
+
+  it("skips expired temporary entries that currently hold a live .lock", async () => {
+    const now = 1_800_000_000_000;
+    const lockedLayout = resolvePackageStoreLayout({
+      scope: "temporary",
+      codingAgentHome,
+      kind: "npm",
+      canonicalIdentity: "npm:locked-pkg",
+    });
+    await ensureNpmStore(lockedLayout);
+    const acquired = await acquirePackageStoreLock(lockedLayout.lockDir);
+    expect(acquired.ok).toBe(true);
+    if (!acquired.ok) return;
+
+    try {
+      const oldTime = new Date(now - TEMPORARY_PACKAGE_TTL_MS - 24 * 60 * 60 * 1000);
+      await utimes(lockedLayout.entryDir, oldTime, oldTime);
+
+      const result = await sweepTemporaryPackages(codingAgentHome, { now });
+      expect(result.removed).toEqual([]);
+      expect((await stat(lockedLayout.entryDir)).isDirectory()).toBe(true);
+    } finally {
+      acquired.lock.release();
+    }
   });
 
   it("returns empty sweep result when temporary packages directory does not exist", async () => {

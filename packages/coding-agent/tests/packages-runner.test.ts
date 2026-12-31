@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdir, mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -16,7 +16,9 @@ import {
   removeStagingDirWithRetries,
   runBun,
   runGit,
+  STRIPPED_GIT_ENV_VARS,
 } from "../src/packages/runner.ts";
+import { noSignalHandlers } from "./support/platform.ts";
 
 function errnoError(code: string, message = code): NodeJS.ErrnoException {
   const err = new Error(message) as NodeJS.ErrnoException;
@@ -73,6 +75,19 @@ describe("package runner argument builders", () => {
     expect(argv).toContain("--omit=dev");
     expect(argv).toContain("--offline");
     expect(argv.some((arg) => arg.startsWith("--cache-dir="))).toBe(false);
+  });
+
+  it("rejects flag arguments in bun args so fixed flags cannot be overridden", () => {
+    expect(() =>
+      buildBunArgs("add", ["--linker=isolated", "my-pkg"], {
+        bunfigPath: "/store/npm/bunfig.toml",
+      }),
+    ).toThrow(/Unexpected flag "--linker=isolated"/);
+    expect(() =>
+      buildBunArgs("add", ["--", "my-pkg"], {
+        bunfigPath: "/store/npm/bunfig.toml",
+      }),
+    ).toThrow(/Unexpected flag "--"/);
   });
 
   it("constructs hardened git argv for POSIX and Windows", () => {
@@ -146,6 +161,16 @@ describe("extractRedactedErrorLine", () => {
     expect(line).toBeDefined();
     expect(line?.length).toBeLessThanOrEqual(MAX_STDERR_LINE_LENGTH);
     expect(line?.endsWith("...")).toBe(true);
+  });
+
+  it("prioritizes fatal:/error: lines ahead of warning lines containing secondary keywords", () => {
+    const stderr = [
+      "warning: unable to access '/root/.config/git/attributes': Permission denied",
+      "fatal: repository 'https://github.com/org/missing.git' not found",
+    ].join("\n");
+    expect(extractRedactedErrorLine(stderr)).toBe(
+      "fatal: repository 'https://github.com/org/missing.git' not found",
+    );
   });
 
   it("returns undefined for blank stderr", () => {
@@ -252,14 +277,174 @@ describe("runBun and runGit", () => {
       platform: "win32",
     });
 
-    expect(seenOptions?.overrideEnv).toEqual({ GIT_TERMINAL_PROMPT: "0" });
+    expect(seenOptions?.overrideEnv).toEqual({
+      ...STRIPPED_GIT_ENV_VARS,
+      GIT_TERMINAL_PROMPT: "0",
+    });
     expect(seenOptions?.defaultEnv).toEqual({ GIT_SSH_COMMAND: "ssh -o BatchMode=yes" });
     expect(winResult.ok).toBe(false);
     expect(winResult.errorCode).toBe("git_not_found");
     expect(winResult.message).toContain("git");
     expect(winResult.message).toContain("PATH");
     expect(winResult.message).toContain("Git for Windows");
+
+    const missingCwdResult = await runGit({
+      launcher: missingGitLauncher,
+      args: ["status"],
+      cwd: join(tempDir, "does-not-exist"),
+      platform: "win32",
+    });
+    expect(missingCwdResult.ok).toBe(false);
+    expect(missingCwdResult.errorCode).toBe("spawn_failed");
   });
+
+  it("strips host GIT_DIR and GIT_ALLOW_PROTOCOL in real child processes", async () => {
+    const savedGitDir = process.env.GIT_DIR;
+    const savedAllow = process.env.GIT_ALLOW_PROTOCOL;
+    process.env.GIT_DIR = "/host/override/git-dir";
+    process.env.GIT_ALLOW_PROTOCOL = "file";
+    try {
+      const configured = createChildProcessLauncher(["CDA_TEST_CREDENTIAL"]);
+      if (!configured.ok) throw new Error(configured.message);
+      const envPrinter: ChildProcessLauncher = {
+        terminateAll: () => configured.launcher.terminateAll(),
+        launch: (_command, options) =>
+          configured.launcher.launch(
+            [
+              process.execPath,
+              "--no-env-file",
+              "-e",
+              `console.log(JSON.stringify({ gitDir: process.env.GIT_DIR ?? null, allow: process.env.GIT_ALLOW_PROTOCOL ?? null, prompt: process.env.GIT_TERMINAL_PROMPT }));`,
+            ],
+            options,
+          ),
+      };
+
+      const result = await runGit({
+        launcher: envPrinter,
+        args: ["status"],
+        cwd: tempDir,
+      });
+      expect(result.ok).toBe(true);
+      expect(JSON.parse(result.stdout)).toEqual({
+        gitDir: null,
+        allow: null,
+        prompt: "0",
+      });
+    } finally {
+      if (savedGitDir === undefined) delete process.env.GIT_DIR;
+      else process.env.GIT_DIR = savedGitDir;
+      if (savedAllow === undefined) delete process.env.GIT_ALLOW_PROTOCOL;
+      else process.env.GIT_ALLOW_PROTOCOL = savedAllow;
+    }
+  });
+
+  it("blocks network requests when runBun runs with offline: true", async () => {
+    const configured = createChildProcessLauncher(["CDA_TEST_CREDENTIAL"]);
+    if (!configured.ok) throw new Error(configured.message);
+
+    let hits = 0;
+    const server = Bun.serve({
+      port: 0,
+      fetch() {
+        hits++;
+        return new Response("not found", { status: 404 });
+      },
+    });
+    try {
+      const bunfigPath = join(tempDir, "bunfig.toml");
+      await writeFile(
+        join(tempDir, "package.json"),
+        JSON.stringify({ name: "offline-test", private: true }),
+      );
+      await writeFile(bunfigPath, `[install]\nregistry = "http://127.0.0.1:${server.port}"\n`);
+
+      const result = await runBun({
+        launcher: configured.launcher,
+        subcommand: "add",
+        args: ["nonexistent-offline-test-pkg@1.0.0"],
+        cwd: tempDir,
+        bunfigPath,
+        cacheDir: join(tempDir, "empty-cache"),
+        offline: true,
+        env: {},
+      });
+
+      expect(result.ok).toBe(false);
+      expect(hits).toBe(0);
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  it("preserves already-received stdout when a background descendant holds pipes open", async () => {
+    const configured = createChildProcessLauncher(["CDA_TEST_CREDENTIAL"]);
+    if (!configured.ok) throw new Error(configured.message);
+
+    const leakyLauncher: ChildProcessLauncher = {
+      terminateAll: () => configured.launcher.terminateAll(),
+      launch: (_command, options) =>
+        configured.launcher.launch(
+          [
+            process.execPath,
+            "--no-env-file",
+            "-e",
+            `console.log("hello"); Bun.spawn([process.execPath, "--no-env-file", "-e", "await Bun.sleep(600)"], { stdio: ["ignore", "inherit", "inherit"] }).unref();`,
+          ],
+          options,
+        ),
+    };
+
+    const result = await runBun({
+      launcher: leakyLauncher,
+      subcommand: "install",
+      args: [],
+      cwd: tempDir,
+      bunfigPath: join(tempDir, "bunfig.toml"),
+    });
+
+    expect(result.ok).toBe(true);
+    expect(result.stdout.trim()).toBe("hello");
+  });
+
+  it.skipIf(noSignalHandlers)(
+    "escalates to SIGKILL and waits for a process that ignores SIGTERM before returning on abort",
+    async () => {
+      const configured = createChildProcessLauncher(["CDA_TEST_CREDENTIAL"]);
+      if (!configured.ok) throw new Error(configured.message);
+      const markerPath = join(tempDir, "after-abort.txt");
+      const controller = new AbortController();
+
+      const stubbornLauncher: ChildProcessLauncher = {
+        terminateAll: () => configured.launcher.terminateAll(),
+        launch: (_command, options) =>
+          configured.launcher.launch(
+            [
+              process.execPath,
+              "--no-env-file",
+              "-e",
+              `process.on("SIGTERM", () => {}); console.log("ready"); await Bun.sleep(5000); await Bun.write(${JSON.stringify(markerPath)}, "leaked");`,
+            ],
+            options,
+          ),
+      };
+
+      setTimeout(() => controller.abort(), 80);
+      const result = await runBun({
+        launcher: stubbornLauncher,
+        subcommand: "install",
+        args: [],
+        cwd: tempDir,
+        bunfigPath: join(tempDir, "bunfig.toml"),
+        signal: controller.signal,
+      });
+
+      expect(result.ok).toBe(false);
+      expect(result.aborted).toBe(true);
+      await Bun.sleep(150);
+      expect(await stat(markerPath).catch(() => undefined)).toBeUndefined();
+    },
+  );
 
   it("terminates subprocess and cleans stagingDir when AbortSignal fires", async () => {
     const stagingDir = join(tempDir, "staging");

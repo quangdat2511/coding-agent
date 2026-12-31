@@ -1,8 +1,21 @@
 import { createHash } from "node:crypto";
-import { chmod, mkdir, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import {
+  chmod,
+  lstat,
+  mkdir,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  unlink,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { errnoOf } from "@coding-agent/tools";
 import { messageOf } from "../diagnostics.ts";
+import { type HostProbes, nodeHostProbes, PROCESS_INSTANCE_ID } from "../session-lock.ts";
+import { judgeStoreLock } from "./lock.ts";
 
 // Short per-scope managed package store layout, shared Bun cache, and temporary-store 7-day
 // lazy sweep (ADR 0030 §2.1).
@@ -171,6 +184,21 @@ async function writeIfMissing(path: string, content: string): Promise<void> {
   }
 }
 
+async function writeManagedEmptyFile(path: string): Promise<void> {
+  try {
+    const info = await lstat(path);
+    if (info.isDirectory()) {
+      throw new Error(`Managed file path ${path} is a directory.`);
+    }
+    // Always unlink existing file or symlink first so we never write through a symlink and
+    // always reset managed bunfig.toml to empty (ADR 0030 §2.1).
+    await unlink(path);
+  } catch (error) {
+    if (errnoOf(error) !== "ENOENT") throw error;
+  }
+  await writeFile(path, "", { encoding: "utf8", flag: "wx" });
+}
+
 async function ensurePrivateDir(dir: string, platform: NodeJS.Platform): Promise<void> {
   await mkdir(dir, { recursive: true, mode: 0o700 });
   if (platform !== "win32") {
@@ -195,7 +223,7 @@ export async function ensureNpmStore(
     await mkdir(layout.npmDir, { recursive: true });
   }
   await writeIfMissing(layout.packageJsonPath, MANAGED_PACKAGE_JSON);
-  await writeIfMissing(layout.bunfigPath, "");
+  await writeManagedEmptyFile(layout.bunfigPath);
 }
 
 export async function ensureGitStore(
@@ -204,11 +232,12 @@ export async function ensureGitStore(
 ): Promise<void> {
   if (layout.scope === "temporary") {
     await ensurePrivateDir(layout.gitDir, platform);
-    await writeIfMissing(layout.bunfigPath, "");
   } else {
     await ensureRepositoryGitignore(layout);
     await mkdir(layout.gitDir, { recursive: true });
+    await mkdir(dirname(layout.bunfigPath), { recursive: true });
   }
+  await writeManagedEmptyFile(layout.bunfigPath);
 }
 
 export async function touchTemporaryEntry(
@@ -224,6 +253,8 @@ export interface SweepTemporaryPackagesOptions {
   readonly ttlMs?: number;
   readonly platform?: NodeJS.Platform;
   readonly sleep?: (ms: number) => Promise<void>;
+  readonly probes?: HostProbes;
+  readonly instanceId?: string;
 }
 
 export interface SweepTemporaryPackagesResult {
@@ -275,6 +306,31 @@ export async function removeDirWithRetries(
   return { ok: true };
 }
 
+async function isEntryLockHeld(
+  entryPath: string,
+  now: number,
+  probes: HostProbes,
+  instanceId: string,
+): Promise<boolean> {
+  const lockPath = join(entryPath, ".lock");
+  try {
+    const [text, info] = await Promise.all([readFile(lockPath, "utf8"), stat(lockPath)]);
+    return (
+      judgeStoreLock(text, {
+        kill: probes.kill,
+        hostname: probes.hostname(),
+        bootTime: probes.bootTime(),
+        now,
+        mtimeMs: info.mtimeMs,
+        pid: probes.pid,
+        instanceId,
+      }).state === "held"
+    );
+  } catch (error) {
+    return errnoOf(error) !== "ENOENT";
+  }
+}
+
 export async function sweepTemporaryPackages(
   codingAgentHome: string,
   options: SweepTemporaryPackagesOptions = {},
@@ -283,6 +339,8 @@ export async function sweepTemporaryPackages(
   const ttlMs = options.ttlMs ?? TEMPORARY_PACKAGE_TTL_MS;
   const platform = options.platform ?? process.platform;
   const sleep = options.sleep ?? ((ms: number) => Bun.sleep(ms));
+  const probes = options.probes ?? nodeHostProbes;
+  const instanceId = options.instanceId ?? PROCESS_INSTANCE_ID;
 
   const tmpPackagesRoot = join(codingAgentHome, "tmp", "packages");
   const removed: string[] = [];
@@ -311,6 +369,7 @@ export async function sweepTemporaryPackages(
       }
 
       if (now - mtimeMs <= ttlMs) continue;
+      if (await isEntryLockHeld(entryPath, now, probes, instanceId)) continue;
 
       const removal = await removeDirWithRetries(entryPath, {
         label: "temporary package directory",

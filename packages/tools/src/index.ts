@@ -38,6 +38,13 @@ export type { BoundedOutput } from "./output-budget.ts";
 export { boundToolOutput } from "./output-budget.ts";
 export { normalizeWindowsShellPath } from "./paths.ts";
 export { PowerShellParams, powershellTool } from "./powershell.ts";
+export type {
+  ProcessKillFn,
+  StopReason,
+  SupervisedExit,
+  SupervisedRun,
+} from "./process-run.ts";
+export { runSupervised, taskkillExecutable } from "./process-run.ts";
 export { ReadParams, readTool } from "./read.ts";
 export { BUILT_IN_TOOL_NAMES, createDefaultTools, DEFAULT_TOOL_NAMES } from "./registry.ts";
 export type { ShellHost } from "./shell.ts";
