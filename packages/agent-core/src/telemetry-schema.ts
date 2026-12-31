@@ -326,7 +326,7 @@ export const AGENT_CORE_TELEMETRY_SCHEMA = {
         "coding_agent.compaction.outcome": {
           type: "string",
           description: "Compaction outcome.",
-          values: ["completed", "failed", "cancelled", "nothing_to_compact"],
+          values: ["completed", "failed", "cancelled", "nothing_to_compact", "pruned"],
           cardinality: "low",
         },
         "coding_agent.compaction.cut_point": {

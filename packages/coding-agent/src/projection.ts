@@ -286,6 +286,10 @@ function projectManualCompaction(compaction: SessionCompaction, prev: TuiModel):
 }
 
 function compactionOutcomeOf(data: CompactionCompletedEvent["data"]): CompactionOutcomeView {
+  if (data.outcome === "pruned") {
+    // A prune has no usage, so no cost, and no notes (ADR 0013 §18.11).
+    return { status: "pruned", ...prunedDetailsOf(data.details) };
+  }
   const turn = data.usage === undefined ? undefined : calculateTurnCost(data.usage);
   const cost = turn?.known === true ? { costUsd: turn.costUsd } : {};
   switch (data.outcome) {
@@ -302,6 +306,26 @@ function compactionOutcomeOf(data: CompactionCompletedEvent["data"]): Compaction
   }
 }
 
+const isCount = (value: unknown): value is number =>
+  typeof value === "number" && Number.isFinite(value);
+
+// The fields of ADR 0013 §18.8's `details` of a prune that have the right type.
+function prunedDetailsOf(
+  details: Readonly<Record<string, unknown>> | undefined,
+): Pick<
+  CompactionView,
+  "contextTokensBefore" | "contextTokensAfter" | "prunedFailed" | "prunedLong"
+> {
+  if (details === undefined) return {};
+  const { prunedFailed, prunedLong, contextTokensBefore, contextTokensAfter } = details;
+  return {
+    ...(isCount(contextTokensBefore) ? { contextTokensBefore } : {}),
+    ...(isCount(contextTokensAfter) ? { contextTokensAfter } : {}),
+    ...(isCount(prunedFailed) ? { prunedFailed } : {}),
+    ...(isCount(prunedLong) ? { prunedLong } : {}),
+  };
+}
+
 // The fields of ADR 0013 §10's `details` that have the right type. An Extension can return
 // `details` of another shape, so each field is read on its own.
 function compactionDetailsOf(
@@ -312,8 +336,6 @@ function compactionDetailsOf(
 > {
   if (details === undefined) return {};
   const { notes, readFiles, modifiedFiles, contextTokensBefore, contextTokensAfter } = details;
-  const isCount = (value: unknown): value is number =>
-    typeof value === "number" && Number.isFinite(value);
   const isPaths = (value: unknown): value is readonly string[] =>
     Array.isArray(value) && value.every((path) => typeof path === "string");
   return {

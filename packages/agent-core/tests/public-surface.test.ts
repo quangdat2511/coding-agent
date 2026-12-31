@@ -1008,10 +1008,11 @@ describe("run events", () => {
 });
 
 describe("public runtime surface", () => {
-  it("exports only the telemetry schema and four public functions", () => {
+  it("exports only the telemetry schema and five public functions", () => {
     expect(Object.keys(surface)).toEqual([
       "AGENT_CORE_TELEMETRY_SCHEMA",
       "applyCompaction",
+      "applyPruning",
       "openAgentRun",
       "transcriptFromRunEvents",
       "withoutBoundReasoning",

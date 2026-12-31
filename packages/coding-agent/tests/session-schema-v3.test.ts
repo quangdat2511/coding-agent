@@ -90,8 +90,8 @@ const routingCompleted = {
 };
 
 describe("the writer", () => {
-  it("is schema version 3 for the reader", () => {
-    expect(SCHEMA_VERSION).toBe(3);
+  it("is schema version 4 for the reader", () => {
+    expect(SCHEMA_VERSION).toBe(4);
   });
 
   it("creates no file for a selection kept in memory, and the first Coding Task creates it with the selection before the prompt", async () => {

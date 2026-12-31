@@ -108,8 +108,10 @@ export interface AgentRunRequest {
   // Called with every real Model Turn's exact request, so a Cache Warmer can keep its prompt cache
   // entry warm (ADR 0012 §4). The naming request and warm refreshes never reach it.
   readonly onWarmableRequest?: (captured: WarmableModelRequest) => void;
-  // The latest compaction of the carried Transcript, as the Session's file folds it.
+  // The latest summary compaction of the carried Transcript, as the Session's file folds it.
   readonly latestCompaction?: LatestCompaction;
+  // Where the messages after the latest compaction of either form begin, as the file folds it.
+  readonly firstAfterCompaction?: number;
   // The indices of the Person Messages in `transcript`, as the Session's file folds them. Left out
   // with a carried Transcript, every user message with string content counts, the safe side.
   readonly personMessages?: readonly number[];
@@ -138,8 +140,9 @@ export interface CompactorInput {
   readonly systemPromptAndToolsTokens: number;
   readonly request: Pick<
     AgentRunRequest,
-    "transcript" | "latestCompaction" | "personMessages" | "compaction"
+    "transcript" | "latestCompaction" | "firstAfterCompaction" | "personMessages" | "compaction"
   >;
+  readonly redact?: (text: string) => string;
   readonly summaryModel?: TranscriptCompactorBinding["summaryModel"];
 }
 
@@ -154,6 +157,7 @@ export function compactorFor({
   systemPromptAndToolsTokens,
   request,
   summaryModel,
+  redact,
 }: CompactorInput): RunTranscriptCompactor | undefined {
   if (!settings.enabled || request.compaction === undefined) return undefined;
   const carried = request.transcript ?? [];
@@ -169,6 +173,11 @@ export function compactorFor({
     systemPromptAndToolsTokens,
     carriedMessages: carried.length,
     latestCompaction: request.latestCompaction,
+    ...(request.firstAfterCompaction === undefined
+      ? {}
+      : { firstAfterCompaction: request.firstAfterCompaction }),
+    toolResultPruning: settings.toolResultPruning,
+    redact: redact ?? ((text) => text),
     carriedPersonMessages:
       request.personMessages ??
       stringUserMessages(carried, request.latestCompaction === undefined ? 0 : 1),
@@ -567,6 +576,7 @@ export async function prepareAgentRuns(
             systemPromptAndToolsTokens: systemPromptAndToolsTokens(systemPrompt),
             request,
             summaryModel,
+            ...(config.redact === undefined ? {} : { redact: config.redact }),
           });
           const compaction = compactor === undefined ? {} : { compactor };
           // The port learns the text of each Steer the run takes, to find it in the Transcript.

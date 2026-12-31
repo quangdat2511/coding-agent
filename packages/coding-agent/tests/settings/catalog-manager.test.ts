@@ -161,6 +161,7 @@ describe("Stage 4 SettingsSnapshot", () => {
       ["Compaction", "compaction.thresholdPercent"],
       ["Compaction", "compaction.outputReserve"],
       ["Compaction", "compaction.keptMessagesBudget"],
+      ["Compaction", "compaction.toolResultPruning"],
       ["Transport Retry", "retry.enabled"],
       ["Transport Retry", "retry.maxRetries"],
       ["Models", "defaultModel"],
@@ -367,6 +368,7 @@ describe("Stage 4 headless refusal", () => {
         "compaction.thresholdPercent",
         "compaction.outputReserve",
         "compaction.keptMessagesBudget",
+        "compaction.toolResultPruning",
       ]);
       expect(manager.getSnapshot().repoFile).toMatchObject({ exists: false, trusted: false });
     });

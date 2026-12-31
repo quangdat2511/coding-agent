@@ -1029,6 +1029,36 @@ describe("compaction rows", () => {
     });
   });
 
+  it("sets the status and the counts of a prune, with no cost and no notes", () => {
+    const model = projectSessionLogEntry(
+      event("compaction_completed", {
+        compactionId: "k1",
+        outcome: "pruned",
+        prunedToolResults: [{ index: 2, providerToolCallId: "call-1", content: "[pruned]" }],
+        details: {
+          prunedFailed: 3,
+          prunedLong: "2",
+          contextTokensBefore: 152_300,
+          contextTokensAfter: 111_200,
+          notes: "not a prune's",
+        },
+      }),
+      running,
+    );
+
+    expect(model.sessionView.at(-1)).toEqual({
+      kind: "compaction",
+      id: "s1/compaction/k1",
+      reason: "threshold",
+      status: "pruned",
+      prunedFailed: 3,
+      contextTokensBefore: 152_300,
+      contextTokensAfter: 111_200,
+    });
+    // Every Tool Call row keeps its original output: a prune changes only what the model sees.
+    expect(model.sessionView.slice(0, -1)).toEqual(running.sessionView.slice(0, -1));
+  });
+
   it("sets the failure of a failed compaction, and no cost when it is not known", () => {
     const overflow = runEvents("s2");
     const model = project([

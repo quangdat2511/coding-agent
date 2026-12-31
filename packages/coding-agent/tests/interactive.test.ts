@@ -843,12 +843,13 @@ describe("the Settings File", () => {
         thresholdPercent: 60,
         outputReserve: 8_192,
         keptMessagesBudget: 30_000,
+        toolResultPruning: true,
       },
     ]);
     await finish(run);
   });
 
-  it("gives five notices when compaction is not an object", async () => {
+  it("gives six notices when compaction is not an object", async () => {
     await writeFile(settingsPath(), JSON.stringify({ compaction: true }));
     const configs: AgentRunsConfig[] = [];
     const run = start({ prepare: scriptedAgent({ configs }).prepare });
@@ -860,6 +861,7 @@ describe("the Settings File", () => {
       "Ignored compaction.thresholdPercent in settings.json: it must be a whole number from 50 to 100. Using 75.",
       "Ignored compaction.outputReserve in settings.json: it must be a whole number above zero. Using 16,384.",
       "Ignored compaction.keptMessagesBudget in settings.json: it must be a whole number above zero. Using 20,000.",
+      "Ignored compaction.toolResultPruning in settings.json: it must be true or false. Using true.",
     ]);
     expect(configs.map(({ getSettings }) => getSettings().compaction)).toEqual([
       {
@@ -868,6 +870,7 @@ describe("the Settings File", () => {
         thresholdPercent: 75,
         outputReserve: 16_384,
         keptMessagesBudget: 20_000,
+        toolResultPruning: true,
       },
     ]);
     await finish(run);

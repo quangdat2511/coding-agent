@@ -1,8 +1,8 @@
-import type { CompactionOutcome } from "@coding-agent/agent-core";
 import type {
   CompactSession,
   ManualCompactionRequest,
 } from "../../src/compaction/manual-compaction.ts";
+import type { SummaryCompactionOutcome } from "../../src/compaction/run-compaction.ts";
 
 /**
  * A Manual Compaction port whose compactions start whatever the Transcript holds and end when the
@@ -10,10 +10,10 @@ import type {
  */
 export function heldCompactions() {
   const requests: ManualCompactionRequest[] = [];
-  let pending: PromiseWithResolvers<CompactionOutcome> | undefined;
+  let pending: PromiseWithResolvers<SummaryCompactionOutcome> | undefined;
   const compact: CompactSession = (request, signal) => {
     requests.push(request);
-    const outcome = Promise.withResolvers<CompactionOutcome>();
+    const outcome = Promise.withResolvers<SummaryCompactionOutcome>();
     pending = outcome;
     signal.addEventListener("abort", () => outcome.resolve({ outcome: "cancelled" }), {
       once: true,
@@ -23,7 +23,7 @@ export function heldCompactions() {
   return {
     compact,
     requests,
-    end(outcome: CompactionOutcome = { outcome: "cancelled" }) {
+    end(outcome: SummaryCompactionOutcome = { outcome: "cancelled" }) {
       pending?.resolve(outcome);
     },
   };

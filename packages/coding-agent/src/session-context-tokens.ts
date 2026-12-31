@@ -38,7 +38,9 @@ export function sessionContextTokensOf(
   if (!folded.ok) return undefined;
   const { tokens, estimated } = measureContextTokens({
     transcript: folded.transcript,
-    firstAfterCompaction: folded.latestCompaction?.lengthAfter ?? 0,
+    // A prune moves this mark but not latestCompaction, so the usage from before it is not read
+    // (ADR 0013 §18.11).
+    firstAfterCompaction: folded.firstAfterCompaction ?? folded.latestCompaction?.lengthAfter ?? 0,
     systemPromptAndToolsTokens,
   });
   return { tokens, ...(window === undefined ? {} : { window }), estimated };

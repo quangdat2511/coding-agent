@@ -140,6 +140,20 @@ function isWellFormedCompaction(compaction: Fields): boolean {
         Number.isSafeInteger(compaction.cutPoint) &&
         (compaction.details === undefined || isObject(compaction.details))
       );
+    case "pruned": {
+      const { prunedToolResults, details } = compaction;
+      return (
+        Array.isArray(prunedToolResults) &&
+        prunedToolResults.length > 0 &&
+        prunedToolResults.every(
+          (entry: unknown) =>
+            isObject(entry) &&
+            Number.isSafeInteger(entry.index) &&
+            areStrings(entry.providerToolCallId, entry.content),
+        ) &&
+        (details === undefined || isObject(details))
+      );
+    }
     case "failed":
       return isObject(compaction.failure) && areStrings(compaction.failure.message);
     case "cancelled":

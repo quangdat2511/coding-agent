@@ -1312,6 +1312,7 @@ describe("a headless run of the named task on Google", () => {
             thresholdPercent: 75,
             outputReserve: 16_384,
             keptMessagesBudget: 20_000,
+            toolResultPruning: true,
           },
         });
       },
@@ -2090,6 +2091,7 @@ describe("a headless run and the Settings File", () => {
               contextWindow: 200_000,
               thresholdPercent: 60,
               keptMessagesBudget: 30_000,
+              toolResultPruning: true,
             },
           }),
         ),
@@ -2116,6 +2118,7 @@ describe("a headless run and the Settings File", () => {
       thresholdPercent: 60,
       outputReserve: 16_384,
       keptMessagesBudget: 30_000,
+      toolResultPruning: true,
     };
     expect(bound).toEqual({ default: expected, terminalbench: expected });
   });
@@ -2140,6 +2143,7 @@ describe("a headless run and the Settings File", () => {
       thresholdPercent: 75,
       outputReserve: 16_384,
       keptMessagesBudget: 20_000,
+      toolResultPruning: true,
     });
   });
 
@@ -2338,6 +2342,7 @@ describe("a headless run that compacts", () => {
           thresholdPercent: 75,
           outputReserve: 16_384,
           keptMessagesBudget: 20,
+          toolResultPruning: true,
         });
       },
       { prepare: smallWindow(), env: { CODING_AGENT_COMPACTION: "false" } },
@@ -2367,6 +2372,7 @@ describe("a headless run that compacts", () => {
         thresholdPercent: 75,
         outputReserve: 16_384,
         keptMessagesBudget: 20,
+        toolResultPruning: true,
       },
       {
         enabled: true,
@@ -2374,6 +2380,7 @@ describe("a headless run that compacts", () => {
         thresholdPercent: 75,
         outputReserve: 16_384,
         keptMessagesBudget: 20,
+        toolResultPruning: true,
       },
     ]);
   });
@@ -2465,6 +2472,7 @@ describe("headless extension defaults and --extension wiring", () => {
             thresholdPercent: 75,
             outputReserve: 16_384,
             keptMessagesBudget: 20_000,
+            toolResultPruning: true,
           },
           retry: { enabled: true, maxRetries: 4 },
           cacheWarming: "off",

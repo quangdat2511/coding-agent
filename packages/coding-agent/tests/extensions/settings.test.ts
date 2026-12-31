@@ -11,6 +11,7 @@ const edited: ExtensionSettingsSnapshot = {
     thresholdPercent: 60,
     outputReserve: 8_000,
     keptMessagesBudget: 10_000,
+    toolResultPruning: true,
   },
   retry: { enabled: true, maxRetries: 5 },
   cacheWarming: "streaming",

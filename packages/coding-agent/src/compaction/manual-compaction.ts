@@ -1,4 +1,3 @@
-import type { CompactionOutcome } from "@coding-agent/agent-core";
 import { AGENT_CORE_TELEMETRY_SCHEMA } from "@coding-agent/agent-core";
 import type { Message } from "@coding-agent/ai";
 import type { TelemetryContext } from "@coding-agent/ai/telemetry";
@@ -8,7 +7,7 @@ import type { LatestCompaction } from "../session-transcript.ts";
 import { stringUserMessages } from "./compactor.ts";
 import { estimateMessages } from "./context-tokens.ts";
 import { findCutPoint, keepFromOf, keptMessagesBudgetFor } from "./cut-point.ts";
-import { runCompaction } from "./run-compaction.ts";
+import { runCompaction, type SummaryCompactionOutcome } from "./run-compaction.ts";
 
 export interface ManualCompactionBinding {
   // The Session's model, which the summary request goes to.
@@ -26,6 +25,8 @@ export interface ManualCompactionRequest {
   readonly transcript: readonly Message[];
   // The latest compaction of the Transcript, when message 0 is its Compaction Summary.
   readonly latestCompaction: LatestCompaction | undefined;
+  // Where the messages after the latest compaction of either form begin, as the fold gives it.
+  readonly firstAfterCompaction?: number;
   // The indices of the Person Messages in `transcript`, as the Session file folds them. Left out,
   // every user message with string content counts, the safe side.
   readonly personMessages?: readonly number[];
@@ -35,7 +36,8 @@ export interface ManualCompactionRequest {
 
 export type ManualCompactionStart =
   | { readonly started: false }
-  | { readonly started: true; readonly outcome: Promise<CompactionOutcome> };
+  // Manual Compaction never prunes (ADR 0013 §18.9).
+  | { readonly started: true; readonly outcome: Promise<SummaryCompactionOutcome> };
 
 /**
  * Starts a Manual Compaction, or decides with no model call that there is nothing to compact.
@@ -68,7 +70,15 @@ function hasNothingToCompact({
 
 export function createManualCompaction(binding: ManualCompactionBinding): CompactSession {
   const begin: CompactSession = (
-    { systemPrompt, transcript, latestCompaction, personMessages, focus, telemetry },
+    {
+      systemPrompt,
+      transcript,
+      latestCompaction,
+      firstAfterCompaction,
+      personMessages,
+      focus,
+      telemetry,
+    },
     signal,
   ) => {
     const budget = keptMessagesBudgetFor(binding.keptMessagesBudget, binding.contextWindow);
@@ -82,6 +92,7 @@ export function createManualCompaction(binding: ManualCompactionBinding): Compac
       contextWindow: binding.contextWindow,
       repoRoot: binding.repoRoot,
       latestCompaction,
+      ...(firstAfterCompaction === undefined ? {} : { firstAfterCompaction }),
       // A Manual Compaction runs between Coding Tasks, so it has no current prompt. The earlier
       // prompts and Steers go in `<user_messages>`.
       currentTask: undefined,
@@ -124,7 +135,7 @@ export function createManualCompaction(binding: ManualCompactionBinding): Compac
           return result.outcome.then((out) => {
             if (out.outcome === "failed") return failed();
             if (out.outcome === "cancelled") {
-              span.setAttributes({ "coding_agent.compaction.outcome": "cancelled" });
+              span.setAttributes({ "coding_agent.compaction.outcome": out.outcome });
               return;
             }
             span.setAttributes({

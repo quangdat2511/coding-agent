@@ -73,9 +73,24 @@ export type CompactionOutcome = { readonly subscriptionBacked?: boolean } & (
       readonly usage?: UsageTotals;
       readonly details?: Readonly<Record<string, JsonValue>>;
     }
+  | {
+      // A prune: it replaces the content of chosen Tool Results and calls no model (ADR 0013 §18).
+      readonly outcome: "pruned";
+      readonly prunedToolResults: readonly PrunedToolResult[];
+      readonly details?: Readonly<Record<string, JsonValue>>;
+    }
   | { readonly outcome: "failed"; readonly message: string; readonly usage?: UsageTotals }
   | { readonly outcome: "cancelled"; readonly usage?: UsageTotals }
 );
+
+export interface PrunedToolResult {
+  /** The message in request.transcript that holds the tool_result block. */
+  readonly index: number;
+  /** The block's toolCallId, which the provider assigned (ADR 0013 §18.6). */
+  readonly providerToolCallId: string;
+  /** The new content of the block. */
+  readonly content: string;
+}
 
 export interface TranscriptCompactor {
   /** Synchronous, with no side effects: is a compaction due before this Model Turn? */

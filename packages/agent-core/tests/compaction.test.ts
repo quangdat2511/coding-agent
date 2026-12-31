@@ -837,3 +837,106 @@ describe("folding the Run Events of a run that compacted", () => {
     );
   });
 });
+
+describe("a prune", () => {
+  const pruned: CompactionOutcome = {
+    outcome: "pruned",
+    prunedToolResults: [{ index: 2, providerToolCallId: "call-0", content: "[pruned]" }],
+    details: { prunedFailed: 0, prunedLong: 1 },
+  };
+  const prunedCarried = (): Message[] =>
+    carried().with(2, toolResultMessage("call-0", "[pruned]", false));
+
+  it("commits the pruned Transcript with no usage, and the fold of its events equals it", async () => {
+    const compactor = fakeCompactor({ compactions: [pruned] });
+    const { run, model } = openTestRun({
+      transcript: carried(),
+      compactor,
+      model: { turns: [textTurn("Added the test.")] },
+    });
+
+    await run.dispatch({ type: "start", task });
+    const result = await run.result();
+    const events = await collect(run.events());
+
+    expect(events[2]?.data).toEqual({
+      compactionId: "compaction-1",
+      outcome: "pruned",
+      prunedToolResults: pruned.outcome === "pruned" ? pruned.prunedToolResults : [],
+      details: { prunedFailed: 0, prunedLong: 1 },
+    });
+    expect(model.requests[0]?.context.messages).toEqual([...prunedCarried(), taskMessage]);
+    expect(transcriptFromRunEvents(carried(), events)).toEqual([...run.snapshot().transcript]);
+    expect(run.snapshot().transcript).toHaveLength(carried().length + 2);
+    expect(result.outcome).toBe("succeeded");
+  });
+
+  it("ignores usage on a prune, so Usage Totals do not change", async () => {
+    const compactor = fakeCompactor({
+      compactions: [{ ...pruned, usage: { inputTokens: 900, outputTokens: 100 } } as never],
+    });
+    const { run } = openTestRun({
+      transcript: carried(),
+      compactor,
+      model: { turns: [textTurn("Added the test.")] },
+    });
+
+    await run.dispatch({ type: "start", task });
+    const result = await run.result();
+    const events = await collect(run.events());
+
+    expect(events[2]?.data).not.toHaveProperty("usage");
+    const plain = openTestRun({
+      transcript: carried(),
+      model: { turns: [textTurn("Added the test.")] },
+    }).run;
+    await plain.dispatch({ type: "start", task });
+    expect(result.usage).toEqual((await plain.result()).usage);
+  });
+
+  it("fails like a refused summary compaction, and is not asked again with reason threshold", async () => {
+    const compactor = fakeCompactor({
+      compactions: [
+        {
+          outcome: "pruned",
+          prunedToolResults: [{ index: 0, providerToolCallId: "x", content: "y" }],
+        },
+      ],
+    });
+    const { run } = openTestRun({
+      transcript: carried(),
+      compactor,
+      model: {
+        turns: [toolCallTurn({ toolCallId: "call-1", name: "echo", input: {} }), textTurn("Done.")],
+      },
+    });
+
+    await run.dispatch({ type: "start", task });
+    const result = await run.result();
+    const events = await collect(run.events());
+
+    expect(events[2]?.data).toMatchObject({ compactionId: "compaction-1", outcome: "failed" });
+    expect(run.snapshot().transcript.slice(0, 4)).toEqual(carried());
+    expect(compactor.checked).toHaveLength(1);
+    expect(result.outcome).toBe("succeeded");
+  });
+
+  it("refuses a pruned outcome without a list as an unusable outcome", async () => {
+    const compactor = fakeCompactor({ compactions: [{ outcome: "pruned" } as never] });
+    const { run } = openTestRun({
+      transcript: carried(),
+      compactor,
+      model: { turns: [textTurn("Added the test.")] },
+    });
+
+    await run.dispatch({ type: "start", task });
+    await run.result();
+    const events = await collect(run.events());
+
+    expect(events[2]?.data).toEqual({
+      compactionId: "compaction-1",
+      outcome: "failed",
+      failure: { message: "TranscriptCompactor.compact returned an unusable outcome" },
+    });
+  });
+});

@@ -18,6 +18,7 @@ export function extensionSettingsSnapshot(
       thresholdPercent: compaction.thresholdPercent,
       outputReserve: compaction.outputReserve,
       keptMessagesBudget: compaction.keptMessagesBudget,
+      toolResultPruning: compaction.toolResultPruning,
     }),
     retry: Object.freeze({ enabled: retry.enabled, maxRetries: retry.maxRetries }),
     cacheWarming: settings.cacheWarming,

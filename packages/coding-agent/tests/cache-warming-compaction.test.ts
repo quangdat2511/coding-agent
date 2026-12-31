@@ -1,6 +1,5 @@
 import { describe, expect, it } from "bun:test";
 import {
-  type CompactionOutcome,
   type ExecutableTool,
   type ModelPort,
   openAgentRun,
@@ -22,6 +21,7 @@ import type {
 import { BashParams } from "@coding-agent/tools";
 import type { OpenAgentRun } from "../src/agent-run-factory.ts";
 import type { CacheWarmingStatus } from "../src/cache-warmer.ts";
+import type { SummaryCompactionOutcome } from "../src/compaction/run-compaction.ts";
 import { RUN_LIMITS_BY_PROFILE } from "../src/run-config.ts";
 import {
   createSessionController,
@@ -833,7 +833,7 @@ describe("CacheWarmer compaction coordination in SessionController", () => {
     "keeps idle warming armed when Manual Compaction ends %s",
     async (outcome) => {
       const clock = new FakeWarmingClock();
-      const gate = Promise.withResolvers<CompactionOutcome>();
+      const gate = Promise.withResolvers<SummaryCompactionOutcome>();
       const controller = startController({
         clock,
         openRun: createWarmingAgent({

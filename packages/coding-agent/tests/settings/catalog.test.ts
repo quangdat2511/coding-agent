@@ -131,6 +131,15 @@ describe("Stage 4 settings catalog", () => {
         kind: "integer",
       },
       {
+        key: "compaction.toolResultPruning",
+        defaultValue: true,
+        globalOnly: true,
+        headlessRelevant: true,
+        envVar: "CODING_AGENT_COMPACTION_PRUNING",
+        applies: "next_run",
+        kind: "boolean",
+      },
+      {
         key: "retry.enabled",
         defaultValue: true,
         globalOnly: true,
@@ -404,6 +413,12 @@ describe("Stage 4 problem texts", () => {
           message: `Ignored compaction.${key} in settings.json: it ${rule}. Using ${used}.`,
           refusal: `invalid configuration: compaction.${key} in settings.json ${rule}`,
         })),
+        {
+          message:
+            "Ignored compaction.toolResultPruning in settings.json: it must be true or false. Using true.",
+          refusal:
+            "invalid configuration: compaction.toolResultPruning in settings.json must be true or false",
+        },
       ]);
     }
   });
@@ -436,6 +451,7 @@ describe("Stage 4 problem texts", () => {
       thresholdPercent: 75,
       outputReserve: 4_096,
       keptMessagesBudget: 20_000,
+      toolResultPruning: true,
     });
   });
 
@@ -479,6 +495,7 @@ describe("Stage 4 problem texts", () => {
       thresholdPercent: 50,
       outputReserve: 1_000_000,
       keptMessagesBudget: 999_999,
+      toolResultPruning: true,
     };
     const manager = await loaded({ compaction });
     expect(manager.getSettings().compaction).toEqual(compaction);
@@ -607,6 +624,7 @@ describe("Stage 4 typed Effective Settings", () => {
         thresholdPercent: 75,
         outputReserve: 16_384,
         keptMessagesBudget: 20_000,
+        toolResultPruning: true,
       },
       retry: { enabled: true, maxRetries: 2 },
       defaultModel: undefined,
@@ -645,6 +663,7 @@ describe("Stage 4 typed Effective Settings", () => {
         thresholdPercent: 60,
         outputReserve: 8_000,
         keptMessagesBudget: 4_000,
+        toolResultPruning: true,
       },
       retry: { enabled: false, maxRetries: 7 },
       defaultModel: "a/b",

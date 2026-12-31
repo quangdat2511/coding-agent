@@ -1,5 +1,6 @@
 import { describe, expect, it, onTestFinished } from "bun:test";
 import type { ProposedChange, RunEvent, RunLimits } from "@coding-agent/agent-core";
+import { DENIED_APPROVAL_PREFIX } from "../src/compaction/tool-result-pruning.ts";
 import { RUN_LIMITS_BY_PROFILE } from "../src/run-config.ts";
 import {
   type ControllerUpdate,
@@ -231,8 +232,9 @@ describe("who decided an Approval", () => {
     await controller.idle();
 
     expect(ofType(log(), "approval_resolved")[0]?.data.decidedBy).toBe("user");
-    expect(ofType(log(), "tool_call_completed")[0]?.data.result.content).toBe(
-      "approval denied by user",
-    );
+    const content = ofType(log(), "tool_call_completed")[0]?.data.result.content;
+    expect(content).toBe("approval denied by user");
+    // A prune keeps a denied Approval by this text (ADR 0013 §18.3).
+    expect(content?.startsWith(DENIED_APPROVAL_PREFIX)).toBe(true);
   });
 });

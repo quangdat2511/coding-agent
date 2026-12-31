@@ -25,14 +25,20 @@ import { sessionFileName } from "./sessions-folder.ts";
 import { isStored, versionedSerializer } from "./stored-events.ts";
 import { CODING_AGENT_TELEMETRY_SCHEMA } from "./telemetry-schema.ts";
 
-export const SCHEMA_VERSION = 3;
+// The newest version that this build reads. It writes it only on the lines of a prune.
+export const SCHEMA_VERSION = 4;
 
 // Only compaction lines are version 2, so a Session that never compacted opens in an older build.
 // Only the lines of the selection and of the Coding Tasks are version 3 (ADR 0009 §4.2), so an
 // older build refuses to resume a Session that has them instead of choosing a model without them.
+// Only the lines of a prune are version 4 (ADR 0013 §18.7). An older build would send the original
+// Tool Results again, so it must refuse the resume, but a Session that never pruned stays readable.
 const LINE_VERSION = 1;
 const COMPACTION_LINE_VERSION = 2;
 const SELECTION_LINE_VERSION = 3;
+export const PRUNED_LINE_VERSION = 4;
+// The Extension Message lines that the Session Controller writes itself.
+export const EXTENSION_MESSAGE_LINE_VERSION = SELECTION_LINE_VERSION;
 
 const WINDOWS_RETRIES = 3;
 const WINDOWS_RETRY_MS = 33;
@@ -202,6 +208,12 @@ const isCompactionLine = (record: SessionFileRecord): boolean =>
   (record.record === "event" &&
     (record.type === "compaction_started" || record.type === "compaction_completed"));
 
+const isPrunedLine = (record: SessionFileRecord): boolean =>
+  (record.record === "compaction" && record.outcome === "pruned") ||
+  (record.record === "event" &&
+    record.type === "compaction_completed" &&
+    record.data.outcome === "pruned");
+
 const SELECTION_RECORDS: ReadonlySet<string> = new Set([
   "session_model_selected",
   "coding_task_submitted",
@@ -218,7 +230,9 @@ function serializer(redact: Redact): (record: SessionFileRecord) => string {
   const line = versionedSerializer(LINE_VERSION, redact);
   const compactionLine = versionedSerializer(COMPACTION_LINE_VERSION, redact);
   const selectionLine = versionedSerializer(SELECTION_LINE_VERSION, redact);
+  const prunedLine = versionedSerializer(PRUNED_LINE_VERSION, redact);
   return (record) => {
+    if (isPrunedLine(record)) return prunedLine(record);
     if (isSelectionLine(record)) return selectionLine(record);
     return (isCompactionLine(record) ? compactionLine : line)(record);
   };

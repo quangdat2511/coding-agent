@@ -379,14 +379,27 @@ function compactionLines(entry: Entry<"compaction">, columns: number, view: Disp
   return [...lines, ...compactionNotesLines(entry, columns)];
 }
 
+// "3 failed and 2 long tool results", with a count of zero left out.
+function prunedCounts({ prunedFailed = 0, prunedLong = 0 }: Entry<"compaction">): string {
+  const parts = [
+    ...(prunedFailed > 0 ? [`${prunedFailed} failed`] : []),
+    ...(prunedLong > 0 ? [`${prunedLong} long`] : []),
+  ];
+  if (parts.length === 0) return "";
+  return `${parts.join(" and ")} tool result${prunedFailed + prunedLong === 1 ? "" : "s"}`;
+}
+
 export function compactionStatusLines(entry: Entry<"compaction">, columns: number): Line[] {
   const { contextTokensBefore: before, contextTokensAfter: after } = entry;
   const tokens =
-    entry.status === "completed" && before !== undefined && after !== undefined
+    (entry.status === "completed" || entry.status === "pruned") &&
+    before !== undefined &&
+    after !== undefined
       ? `${formatTokens(before)} → ${formatTokens(after)} tokens`
       : undefined;
   const cost = entry.costUsd === undefined ? undefined : formatCost(entry.costUsd);
-  const figures = [tokens, cost].filter(Boolean).join(" · ");
+  const pruned = entry.status === "pruned" ? prunedCounts(entry) : "";
+  const figures = [tokens, pruned, cost].filter(Boolean).join(" · ");
   const status = compactionStatus(entry.status, entry.reason);
   const lines = plain(wrap(figures === "" ? status : `${status} ${figures}`, columns));
   if (entry.status === "failed") {
