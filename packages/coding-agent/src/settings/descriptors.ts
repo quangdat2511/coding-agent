@@ -40,7 +40,8 @@ export interface SettingKeyDescriptor<T = unknown> {
   readonly envOverride?: SettingEnvOverride<T>;
   readonly defaultValue: T | undefined;
   readonly applies: SettingApplies;
-  validate(value: unknown): SettingValidation<T>;
+  // `scope` is the Settings File the value comes from, for a rule that differs between the two.
+  validate(value: unknown, scope?: SettingScope): SettingValidation<T>;
   // Applies a validated file tier to the lower tiers, starting from the default.
   // Environment overrides, when present, still replace the result.
   combine?(base: T | undefined, tier: T): T;

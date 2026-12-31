@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { createDirectoryDiscoverySource } from "../extensions/discovery.ts";
+import { repositoryPackagePaths } from "../packages/detect.ts";
 import type { DefaultProjectTrust } from "../settings/default-project-trust.ts";
 import { DiskSettingsStorage } from "../settings/disk-storage.ts";
 import {
@@ -10,7 +11,7 @@ import {
 } from "./project-trust.ts";
 import { DiskTrustStore } from "./store.ts";
 
-// The two Gated Resources that Coding Agent registers itself (ADR 0020 §1, §5).
+// The Gated Resources that Coding Agent registers itself (ADR 0020 §1, §5).
 
 // Repository Extensions: the candidates that discovery finds in `<root>/.coding-agent/extensions/`,
 // before any trust decision, so the Trust dialog can list what trusting would load.
@@ -52,6 +53,19 @@ export function repositorySettingsResource(options: {
   };
 }
 
+// The Packages that the Repository Settings File lists or that are already in the repository's
+// package store (ADR 0030 §3.2). No setting is applied here.
+export function repositoryPackagesResource(options: {
+  readonly home: string;
+  readonly platform?: NodeJS.Platform;
+}): GatedResource {
+  return {
+    id: "packages",
+    label: "Repository Packages",
+    detect: (repoRoot) => repositoryPackagePaths({ ...options, repoRoot }),
+  };
+}
+
 export interface CodingAgentProjectTrustOptions {
   readonly home: string;
   readonly repoRoot: string;
@@ -62,7 +76,7 @@ export interface CodingAgentProjectTrustOptions {
 }
 
 // The ProjectTrust of an interactive process, over the Trust Store in CODING_AGENT_HOME, with
-// `"extensions"` and `"settings"` registered. Other features register theirs before `refresh()`.
+// `"extensions"`, `"settings"` and `"packages"` registered. Other features register theirs before `refresh()`.
 export function createCodingAgentProjectTrust(
   options: CodingAgentProjectTrustOptions,
 ): ProjectTrustService {
@@ -78,6 +92,9 @@ export function createCodingAgentProjectTrust(
   projectTrust.registerResource(repositoryExtensionsResource(platform));
   projectTrust.registerResource(
     repositorySettingsResource({ home, ...(platform === undefined ? {} : { platform }) }),
+  );
+  projectTrust.registerResource(
+    repositoryPackagesResource({ home, ...(platform === undefined ? {} : { platform }) }),
   );
   return projectTrust;
 }

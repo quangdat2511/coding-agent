@@ -169,6 +169,7 @@ describe("Stage 4 SettingsSnapshot", () => {
       ["Models", "scopedModels"],
       ["Project Trust", "defaultProjectTrust"],
       ["Tools", "defaultTools"],
+      ["Packages", "packages"],
       ["Telemetry", "enableInstallTelemetry"],
       ["Telemetry", "enableLocalTelemetryTrace"],
     ]);

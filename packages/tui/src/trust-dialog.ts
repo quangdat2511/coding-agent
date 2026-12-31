@@ -53,7 +53,7 @@ export interface TrustDialogLayout {
 }
 
 const TITLE = "Trust this folder?";
-const ALWAYS_LOADED = "Skills, Prompt Templates and AGENTS.md load either way.";
+const ALWAYS_LOADED = "Standalone Skills, Prompt Templates and AGENTS.md load either way.";
 const TOO_SHORT = "Enlarge the terminal to decide.";
 const INDENT = "  ";
 const MAX_PATHS = 3;

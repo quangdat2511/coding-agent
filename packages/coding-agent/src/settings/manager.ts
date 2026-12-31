@@ -1,4 +1,5 @@
 import { errnoOf } from "@coding-agent/tools";
+import { PACKAGES_SETTING, type PackageEntry, type PackageSettings } from "../packages/settings.ts";
 import { type EffectiveSettings, effectiveSettingsOf, SETTINGS_CATALOG } from "./catalog.ts";
 import type {
   SettingKeyDescriptor,
@@ -273,6 +274,12 @@ export class SettingsManager {
     return this.#typed.settings;
   }
 
+  getPackages(): PackageSettings {
+    const resolution = this.#resolutions.get(PACKAGES_SETTING.key);
+    const listOf = (value: unknown) => (value ?? []) as readonly PackageEntry[];
+    return { global: listOf(resolution?.globalValue), repository: listOf(resolution?.repoValue) };
+  }
+
   getSnapshot(): SettingsSnapshot {
     const { global, repo } = this.#files;
     const globalError = this.#loadErrors.global;
@@ -335,7 +342,7 @@ export class SettingsManager {
 
   set(key: string, value: unknown, scope: SettingScope): Promise<SettingsWriteOutcome> {
     const descriptor = this.#writable(key, scope);
-    const validation = descriptor.validate(value);
+    const validation = descriptor.validate(value, scope);
     if (!validation.ok) throw new SettingsWriteError("invalid_value", `${key} ${validation.rule}`);
     if (value === null || value === undefined) {
       throw new SettingsWriteError("invalid_value", `${key} must not be null`);
