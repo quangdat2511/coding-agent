@@ -243,6 +243,12 @@ export function modelSelectorLayout(
     );
     problems.push({ text: lead + names + hint, warning: false });
   }
+  const noneAvailable = [
+    "No available models.",
+    ...(keys.toggle === undefined
+      ? []
+      : [`${keys.toggle} lists every model with its credential status.`]),
+  ];
   if (models.length === 0) {
     const searching = query.text.trim() !== "";
     const empty = searching
@@ -254,12 +260,7 @@ export function modelSelectorLayout(
         ]
       : all
         ? ["No models to list."]
-        : [
-            "No available models.",
-            ...(keys.toggle === undefined
-              ? []
-              : [`${keys.toggle} lists every model with its credential status.`]),
-          ];
+        : noneAvailable;
     return result([
       ...header,
       ...problems.slice(0, Math.max(0, height - header.length - empty.length)),
@@ -271,7 +272,11 @@ export function modelSelectorLayout(
   const details = selected === undefined ? [] : wrap(oneLine(detail(selected.model)), columns);
   // Reserve a provider heading, at least one model row, and the selected model's detail: all of it
   // when it says why the model cannot be used.
-  const reserved = 3 + (selected?.model.refusal == null ? 1 : details.length);
+  const detailRows = selected?.model.refusal == null ? 1 : details.length;
+  // The Scoped Models group can hold only models that cannot be used now, which leaves the rest of
+  // the list empty. The group must not hide that, so it is said under the group.
+  const empty = models.every(({ inScope }) => inScope) ? noneAvailable : [];
+  const reserved = 3 + detailRows + empty.length;
   header.push(...problems.slice(0, Math.max(0, height - header.length - reserved)));
   const tags = new Map(models.map((item) => [item, tagOf(item)]));
   const row = selectorColumns(
@@ -340,8 +345,14 @@ export function modelSelectorLayout(
     groupAt.push(key);
   }
 
-  const detailRoom = Math.max(0, height - header.length - 2);
-  const footer = details.slice(0, detailRoom).map((text) => ({ text }));
+  // A model row under its heading stays in view, then that nothing is available, then the detail.
+  const underGroup = Math.max(0, height - header.length - 2);
+  const detailRoom = Math.max(0, underGroup - Math.min(1, empty.length));
+  const shownDetails = details.slice(0, detailRoom);
+  const footer: ModelSelectorRow[] = [
+    ...empty.slice(0, underGroup - shownDetails.length).map((text) => ({ text, dimmed: true })),
+    ...shownDetails.map((text) => ({ text })),
+  ];
   const room = Math.max(0, height - header.length - footer.length);
   let top = Math.min(previousTop, Math.max(0, body.length - room), selectedRow);
   if (selectedRow >= top + room) top = selectedRow - room + 1;

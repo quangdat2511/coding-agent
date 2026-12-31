@@ -239,6 +239,9 @@ export interface MountedTui extends TuiHandle {
 // left it. Moving it to the top-left corner makes the Session view start on the first row.
 const CURSOR_HOME = "\u001b[H";
 const WHEEL_ROWS = 3;
+// The fewest rows in which the Model selector shows a model under its heading and search, so Enter
+// selects one the person can see.
+const MIN_LIST_ROWS = 3;
 
 // The hints of each kind of Extension Dialog.
 const DIALOG_HINTS: { readonly [K in DialogKind]: HintMode } = {
@@ -537,15 +540,13 @@ export function mountTui(
     // The Session picker and /settings take the place of the Session view and the Queue strip, and an
     // Extension Dialog, like the Approval overlay, gets the rows the strip and the Extension Widgets
     // would take.
-    const stripHidden =
-      approvalOpen ||
-      mode === "dialog" ||
-      mode === "trust" ||
+    const listOpen =
       mode === "picker" ||
       mode === "modelSelector" ||
       mode === "thinkingLevel" ||
       mode === "scopedModels" ||
       isSettingsMode(mode);
+    const stripHidden = approvalOpen || mode === "dialog" || mode === "trust" || listOpen;
     const widgets = stripHidden ? [] : widgetRows(model.widgets, inner);
     const statuses = extensionStatusSpans(model.statuses, inner);
     // The selected item expands, and an edit grows, to as many rows as the Prompt does.
@@ -644,6 +645,10 @@ export function mountTui(
         strip = stripView(edited);
         frame = layoutFor(strip);
       }
+    }
+    // The scope row gives way to a full-height list too short to work in.
+    if (listOpen && frame.scopeRow && frame.sessionViewHeight < MIN_LIST_ROWS) {
+      frame = layoutFor(strip, undefined, undefined, false);
     }
     let trustLayout: TrustDialogLayout | undefined;
     if (shown?.kind === "trust") {
@@ -1252,7 +1257,9 @@ export function mountTui(
           }
           break;
         case "selectModel":
-          if (mode === "modelSelector" && frame.sessionViewHeight >= 3) confirmModel();
+          if (mode === "modelSelector" && frame.sessionViewHeight >= MIN_LIST_ROWS) {
+            confirmModel();
+          }
           break;
         case "moveModel":
           if (mode === "modelSelector" && input.modelSelector !== undefined) {

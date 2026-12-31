@@ -952,12 +952,13 @@ The file holds one flat JSON object from an action id to a key or a list of keys
   Windows and under WSL.
 - The action ids are the ones of the key table: `prompt.submit`, `prompt.followUp`,
   `prompt.newLine`, `queue.select`, `queue.dequeue`, `session.new`, `picker.open`, `model.open`,
-  `model.select`, `model.toggleAll`, `thinking.open`, `thinking.step`, `thinking.set`, `run.cancel`,
+  `model.openScoped`, `model.cycleForward`, `model.cycleBackward`, `model.select`,
+  `model.toggleAll`, `thinking.open`, `thinking.step`, `thinking.set`, `run.cancel`,
   `details.toggle`, `thinking.toggle`, `queue.sendNow`, `queue.edit`, `queue.delete`,
   `queue.editEnd`, `session.resume` and `mode.leave`. `prompt.newLine` applies to the Prompt and to
   an edit of a queued item.
-  In the queue selection mode, an edit, the Session picker, the Model selector and Thinking
-  Level mode, keys shared by `mode.leave` and `run.cancel` leave the mode.
+  In the queue selection mode, an edit, the Session picker, the Model selector, Thinking Level mode
+  and the Scoped Models list, keys shared by `mode.leave` and `run.cancel` leave the mode.
 - `ext.<extension>.<name>` rebinds the Extension Shortcut of that command, or unbinds it with `[]`.
   A built-in binding always wins over an Extension Shortcut, and an earlier Extension wins over a
   later one. To give a built-in's key to an Extension, rebind or unbind the built-in first.

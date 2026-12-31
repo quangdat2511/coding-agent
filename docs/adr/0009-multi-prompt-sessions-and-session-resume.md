@@ -1194,8 +1194,8 @@ export interface TuiModel {
   ordered `scopedEntries` has its own redacted text, its position in the file, its Thinking Level or
   `null` to carry the current one, the model it names or `null`, and `skipped`, the code and words of
   why the cycle skips it, or `null`. `scopeFile` names the Settings File the entries come from, and
-  each model's `scoped` is the position of the first entry that names it, or `null`. The TUI resolves,
-  removes and counts nothing itself.
+  each model's `scoped` is the position of the first entry that names it, or `null`. The TUI resolves
+  and removes nothing itself.
 - **Amendment (CDA-379).** `TuiActions` mirrors `model.list {}` and
   `model.select {provider, id}`. The selector pulls the local Provider Directory snapshot each
   time it opens. The JSON projection carries physical model identity, name, availability, blocked
@@ -1242,7 +1242,8 @@ export interface TuiModel {
   listed. In the Prompt context its right side names the keys of the cycle and of the Scoped Models
   list. A narrow terminal drops these labels, last one first, before the row's own text. On a short
   terminal, and for an Approval, the row goes before the model rows, which stay when its row alone
-  makes room for the summary and Allow.
+  makes room for the summary and Allow. It also goes when a full-height list would have fewer than
+  three rows, the fewest in which the Model selector selects.
 - **Amendment (CDA-379).** Layout B places the physical model below the Prompt. `Selected:`
   shows the Session's selection while idle. `Now:` shows the active Agent Run's physical model
   and effective Thinking Level from its own immutable selection, captured at open. `Next:` shows
@@ -1360,14 +1361,15 @@ of ADR 0014. With an exact Available Model reference, it uses the same selection
 no reference or one that cannot be selected, it opens the selector with the supplied text as its
 search query. It never writes the Settings File.
 
-**Amendment (CDA-387).** While the search is empty, a `Scoped models` group comes before the provider
-sections, in Settings File order. Its heading names the Settings File and the cycle key, and its rows
-show the full reference. It keeps a model that cannot be used now, tagged `no credential` or
-`blocked` before `default`, also while only Available Models show. The detail line of a model that
-cannot be used starts with the full reason. An entry that names no listed model or repeats an
-earlier one appears only in the Scoped Models list (§8.5c). In its provider section a Scoped Model
-carries `★<position>`, its position in the file. The selector opens on the current model in its
-provider section, and Tab keeps the selected row in its group.
+**Amendment (CDA-387).** While the search is empty, a `Scoped models` group comes before the
+provider sections, in Settings File order. Its heading names the Settings File and the cycle key,
+and its rows show the full reference. It keeps a model that cannot be used now, tagged
+`no credential` or `blocked` before `default`, also while only Available Models show. The detail
+line of a model that cannot be used starts with the full reason. When the group is all there is to
+show, `No available models.` and its hint stand under it. An entry that names no listed model or
+repeats an earlier one appears only in the Scoped Models list (§8.5c). In its provider section a
+Scoped Model carries `★<position>`, its position in the file. The selector opens on the current
+model in its provider section, and Tab keeps the selected row in its group.
 
 #### 8.5b Thinking Level mode
 

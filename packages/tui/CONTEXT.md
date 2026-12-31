@@ -80,7 +80,8 @@ _Avoid_: Resume list, session browser
 **Model selector**:
 The full-height list, opened with Ctrl+L, from which the person selects the model for the next Agent Run.
 It groups models by Model Provider, with each provider's Credential Status, and lists only Available
-Models until Tab shows them all.
+Models there until Tab shows them all. The Scoped Models come first in a group of their own, which
+also keeps those that cannot be used now.
 _Avoid_: Model picker, model menu, model dialog
 
 **Thinking Level mode**:

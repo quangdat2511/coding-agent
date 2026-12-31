@@ -292,7 +292,7 @@ describe("a skipped entry's reason on a short terminal", () => {
     scope: SCOPE,
   };
 
-  it.each([8, 9, 10, 11])("can be read to its end at 40x%i", async (rows) => {
+  it.each([7, 8, 9, 10, 11])("can be read to its end at 40x%i", async (rows) => {
     const terminal = createTestTerminal(40, rows);
     const tui = mountOn(terminal, { sessionView: [], session }, listing().handlers);
     await terminal.press(ALT_L, KEYS.down);
@@ -330,9 +330,9 @@ describe("a skipped entry's reason on a short terminal", () => {
   });
 
   it.each([
-    ["loading", 100, 8, "Loading Scoped Models…"],
-    ["failed", 100, 8, "Could not list Scoped Models: directory unavailable"],
-    ["empty", 100, 8, "No Scoped Models. Edit scopedModels in settings.json, then /reload."],
+    ["loading", 100, 7, "Loading Scoped Models…"],
+    ["failed", 100, 7, "Could not list Scoped Models: directory unavailable"],
+    ["empty", 100, 7, "No Scoped Models. Edit scopedModels in settings.json, then /reload."],
     ["loading", 40, 7, "Loading Scoped Models…"],
     ["failed", 40, 7, "Could not list Scoped Models: directory unavailable"],
     ["empty", 40, 7, "No Scoped Models. Edit scopedModels in settings.json, then /reload."],
@@ -390,6 +390,32 @@ describe("the Scoped Models group of the Model selector", () => {
     const shown = viewport(terminal);
     expect(shown.find((row) => row.startsWith("› "))).toMatch(/anthropic\/.* {2}no cred/u);
     expect(shown.join(" ").replace(/\s+/gu, " ")).toContain(`${NO_CREDENTIAL} · cost unknown`);
+  });
+
+  it.each([
+    [80, 18],
+    [80, 12],
+    [40, 12],
+  ])("says that no model is available under the group at %ix%i", async (columns, rows) => {
+    const terminal = createTestTerminal(columns, rows);
+    const listed: TuiModelList = {
+      ...LISTED,
+      models: LISTED.models.filter(({ id }) => id === "claude"),
+    };
+    const tui = mountOn(terminal, { sessionView: [] }, listing(listed).handlers);
+    await terminal.press(CTRL_L);
+    await tui.flush();
+    const shown = viewport(terminal);
+    const at = shown.findIndex((row) => row.startsWith("› ") && row.includes("anthropic/"));
+    expect(at).toBeGreaterThan(0);
+    expect(shown[at + 1]).toBe("No available models.");
+    if (rows === 18) {
+      expect(shown[at + 2]).toBe("Tab lists every model with its credential status.");
+      expect(shown.join(" ")).toContain(NO_CREDENTIAL);
+    }
+    await terminal.press(KEYS.tab);
+    await tui.flush();
+    expect(text(terminal)).not.toContain("No available models.");
   });
 
   it("comes first in file order, keeps unusable models, and hides during a search", async () => {
@@ -501,6 +527,30 @@ describe("the scope row", () => {
     await tui.flush();
     return { terminal, tui };
   };
+
+  it("gives way to a full-height list that would be too short to work in", async () => {
+    const terminal = createTestTerminal(80, 9);
+    const { handlers, calls } = recordingHandlers({
+      "model.list": async () => ({ ok: true, ...LISTED }),
+      "model.select": async () => ({ ok: true }),
+    });
+    const session = { ...SESSION, scope: SCOPE };
+    const tui = mountOn(terminal, { sessionView: [], session }, handlers);
+    await tui.flush();
+    expect(scopeRow(terminal)).toBeDefined();
+    await terminal.press(CTRL_L, "beta");
+    await tui.flush();
+    expect(scopeRow(terminal)).toBeUndefined();
+    expect(terminal.screen().join("\n")).toContain("Selected:");
+    expect(text(terminal)).toMatch(/› {3}beta/u);
+    await terminal.press(KEYS.enter);
+    await tui.flush();
+    expect(calls.at(-1)).toEqual({
+      id: "model.select",
+      args: { provider: "zeta", id: "beta" },
+    });
+    expect(scopeRow(terminal)).toBeDefined();
+  });
 
   it("shows the position and counts above Session Usage, with the keys on the right", async () => {
     const { terminal, tui } = await mountScope(SCOPE, 100);
