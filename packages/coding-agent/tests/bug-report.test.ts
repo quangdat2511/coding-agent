@@ -6,12 +6,12 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
-  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { realpath } from "node:fs/promises";
 import { hostname, tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import {
@@ -48,7 +48,7 @@ const tempDirs: string[] = [];
 function makeTempDir(prefix = "cda540-"): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   tempDirs.push(dir);
-  return realpathSync(dir);
+  return dir;
 }
 
 afterEach(() => {
@@ -491,7 +491,8 @@ describe("SessionController debug.write and bugReport.write", () => {
 describe("runStandaloneBugReport", () => {
   it("seeds redaction read-only, respects trust store, handles unreadable files, and returns exit codes 0 | 1 | 2", async () => {
     const home = makeTempDir();
-    const repoRoot = makeTempDir();
+    // Match canonicalRepoRoot, including Windows short TEMP paths (see support/process.ts).
+    const repoRoot = await realpath(makeTempDir());
     const cwd = makeTempDir();
     const credsPath = join(home, "credentials.json");
     writeFileSync(
@@ -632,7 +633,7 @@ describe("runStandaloneBugReport", () => {
 
     // Trust store allows repo settings when explicitly saved as trusted.
     const trustStore = new DiskTrustStore({ home });
-    await trustStore.save(repoRoot, "trusted");
+    expect(await trustStore.save(repoRoot, "trusted")).toMatchObject({ ok: true });
     const manager = await SettingsManager.create({
       home,
       repoRoot,
@@ -658,10 +659,10 @@ describe("runStandaloneBugReport", () => {
 it("uses the canonical root for trust and Session counts, even after a crash", async () => {
   const cwd = makeTempDir(),
     home = makeTempDir(),
-    root = makeTempDir();
+    root = await realpath(makeTempDir());
   const alias = join(cwd, "alias");
   symlinkSync(root, alias, process.platform === "win32" ? "junction" : "dir");
-  await new DiskTrustStore({ home }).save(root, "trusted");
+  expect(await new DiskTrustStore({ home }).save(root, "trusted")).toMatchObject({ ok: true });
   mkdirSync(join(root, ".coding-agent"));
   writeFileSync(join(root, ".coding-agent", "settings.json"), "{}");
   const file = await writeSessionLines(sessionsFolder(home, root), SAVED_SESSION_ID, [
@@ -677,6 +678,7 @@ it("uses the canonical root for trust and Session counts, even after a crash", a
     }),
     ...runLines("open", "private task", "11:02").slice(0, 1),
   ]);
+  const errors: string[] = [];
   const run = (output: string, repoRoot = alias) =>
     runStandaloneBugReport({
       args: { repoRoot, output, session: SAVED_SESSION_ID },
@@ -684,12 +686,14 @@ it("uses the canonical root for trust and Session counts, even after a crash", a
       env: { CODING_AGENT_HOME: home },
       initialCredentials: [],
       stdout: () => {},
-      stderr: () => {},
+      stderr: (message) => errors.push(message),
     });
   const output = join(cwd, "valid.md")
     .replace(/^([a-z]):/i, "/$1")
     .replaceAll("\\", "/");
-  expect(await run(output)).toBe(0);
+  const exitCode = await run(output);
+  expect(errors).toEqual([]);
+  expect(exitCode).toBe(0);
   const report = readFileSync(join(cwd, "valid.md"), "utf8");
   expect(report).toContain("Repository Settings File: ok");
   expect(report).toContain(SAVED_SESSION_ID);
