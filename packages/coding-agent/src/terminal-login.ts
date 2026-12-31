@@ -12,6 +12,7 @@ import {
   type LoginDialog,
   type ProviderLogins,
   type ProviderLoginsOptions,
+  UNREADABLE,
 } from "./provider-logins.ts";
 import type { CredentialSnapshot } from "./run-config.ts";
 import {
@@ -86,6 +87,12 @@ export async function runTerminalLogin(options: TerminalLoginOptions): Promise<E
       ? [...startup.notices, credentialsFile.notice]
       : startup.notices;
   for (const notice of notices) stderr(diagnostic(redact(notice)));
+  // A sign-in in a file that cannot be used is not in the Provider Directory, so `logout` would
+  // say that there is nothing to remove while the key is still in the file.
+  if (command === "logout" && credentialsFile.status === "file_error") {
+    stderr(diagnostic(UNREADABLE));
+    return 1;
+  }
   const isKnown = (id: string) =>
     startup.owner.reader.snapshot().providers.some((provider) => provider.id === id);
   return await signInOnTerminal({

@@ -98,7 +98,8 @@ interface Running {
 
 // The sentences name no command, because `/login` in the TUI and `coding-agent auth login` in a
 // terminal both show them.
-const UNREADABLE = "credentials.json cannot be read, so it was not changed. Fix or delete it.";
+export const UNREADABLE =
+  "credentials.json cannot be read, so it was not changed. Fix or delete it.";
 // Where the person deletes a key that a sign-in made.
 const KEYS_PAGES: Readonly<Record<string, string>> = {
   openrouter: "https://openrouter.ai/settings/keys",

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { EventEmitter } from "node:events";
 import { existsSync } from "node:fs";
-import { readFile, writeFile } from "node:fs/promises";
+import { chmod, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { ProviderLogin, ProviderLoginInteraction } from "@coding-agent/ai";
 import type { ChildProcessLauncher } from "@coding-agent/tools";
@@ -19,7 +19,7 @@ import {
   type TerminalInput,
   type TerminalPrompts,
 } from "../src/terminal-prompts.ts";
-import { noPseudoTerminal } from "./support/platform.ts";
+import { noModeBits, noPseudoTerminal } from "./support/platform.ts";
 import { runProcess, startOnTerminal, withTemporaryDirectory } from "./support/process.ts";
 
 const KEY = "synthetic-anthropic-key-123";
@@ -385,6 +385,34 @@ describe("runTerminalLogin", () => {
       );
     });
   });
+
+  it("exits 1 when it signs out of a Model Provider while credentials.json cannot be used", async () => {
+    await withTemporaryDirectory(async (home) => {
+      await writeFile(join(home, "credentials.json"), "{");
+      const result = await login(home, { subcommand: "logout", provider: "anthropic" }, []);
+      expect(result.exitCode).toBe(1);
+      expect(result.errors).toContain(
+        "credentials.json cannot be read, so it was not changed. Fix or delete it.",
+      );
+      expect(result.said).toEqual([]);
+      expect(result.errors).not.toContain("no sign-in to remove");
+    });
+  });
+
+  it.skipIf(noModeBits)(
+    "keeps the key and exits 1 when it signs out of a credentials.json that others can read",
+    async () => {
+      await withTemporaryDirectory(async (home) => {
+        await saveApiKeyLogin(home, "anthropic", KEY);
+        await chmod(join(home, "credentials.json"), 0o644);
+        const result = await login(home, { subcommand: "logout", provider: "anthropic" }, []);
+        expect(result.exitCode).toBe(1);
+        expect(result.errors).toContain("credentials.json cannot be read, so it was not changed.");
+        expect(result.said).toEqual([]);
+        expect(Object.keys((await credentialsOf(home)).logins)).toEqual(["anthropic"]);
+      });
+    },
+  );
 });
 
 class FakeTerminal extends EventEmitter implements TerminalInput {
