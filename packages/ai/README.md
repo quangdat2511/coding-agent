@@ -171,7 +171,9 @@ models.stream(model, context, { temperature: 0.7, maxTokens: 1000 });
 
 `streamReasoning` asks only the Claude and Gemini models that the Model Catalog marks with `readableReasoning`. It streams the readable reasoning of any other model that sends some, such as those of OpenRouter, OpenCode Go and Custom Providers. OpenAI and xAI reasoning is still dropped. Gemini can report reasoning tokens and still send no readable reasoning.
 
-`examples/reasoning-tool-loop.ts` runs a live tool loop with the switch on.
+With the switch on, a Custom Provider on `chat_completions` also reads reasoning from a field named `reasoning`, which servers such as Ollama and vLLM send. Each chunk gives one field: `reasoning_content` if it is not empty, else `reasoning`, so a server that sends the same text in both shows it once. A Reasoning Block from the `reasoning` field has `textField: "reasoning"` and goes back to a Custom Provider under that name. Every other provider gets it as `reasoning_content`. A block without `textField` goes back as `reasoning_content`. `reasoning_details` still wins over both. OpenRouter and OpenCode Go do not read the `reasoning` field.
+
+`examples/reasoning-tool-loop.ts` runs a live tool loop with the switch on. `examples/reasoning-tool-loop.ts custom <base URL> <model>` runs it against a Custom Provider without a key, for example Ollama at `http://localhost:11434/v1`.
 
 ### 6. Declarative Custom Providers
 

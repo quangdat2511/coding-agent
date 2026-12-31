@@ -151,7 +151,7 @@ export interface RpcAssistantMessage extends Omit<AssistantMessage, "content" | 
   readonly content: readonly (
     | TextBlock
     | Omit<ToolCallBlock, "signature">
-    | Omit<ReasoningBlock, "signature">
+    | Omit<ReasoningBlock, "signature" | "textField">
   )[];
   readonly usage?: UsageTotals;
 }
