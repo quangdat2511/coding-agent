@@ -87,7 +87,13 @@ import {
   type ResourceDiagnosticInput,
 } from "./resource-diagnostics.ts";
 import type { ModelId } from "./run-config.ts";
-import { type CycleDirection, nextScopedModel, type ScopedEntry } from "./scoped-models.ts";
+import {
+  type CycleDirection,
+  nextScopedModel,
+  type ScopedEntry,
+  type ScopeSummary,
+  scopeSummaryOf,
+} from "./scoped-models.ts";
 import { type SessionContextTokens, sessionContextTokensOf } from "./session-context-tokens.ts";
 import {
   type BuiltSystemPrompt,
@@ -180,6 +186,8 @@ export interface ControllerState {
     readonly modelSelectionRevision?: number;
     readonly thinkingLevel?: ThinkingLevel | null;
     readonly thinkingLevels?: readonly ThinkingLevel[];
+    // Left out while the Settings File lists no Scoped Model.
+    readonly scope?: ScopeSummary;
     readonly id: string;
     // Empty until the first Coding Task, then its first line until the model names the Session.
     readonly name: string;
@@ -357,6 +365,7 @@ export type ClientAction =
   | { readonly type: "open_trust" }
   | { readonly type: "open_model_selector"; readonly query: string }
   | { readonly type: "open_thinking_level" }
+  | { readonly type: "open_scoped_models" }
   | { readonly type: "show_hotkeys" }
   | { readonly type: "confirm_new"; readonly count: number }
   | { readonly type: "confirm_quit"; readonly count: number };
@@ -1524,6 +1533,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
       : model === undefined
         ? undefined
         : options.models?.thinkingLevels?.(model);
+    const scope = scopeSummaryOf(options.models?.scopedEntries?.() ?? [], model);
     return {
       idle: isIdle(),
       session: {
@@ -1540,6 +1550,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
         modelSelectionRevision,
         thinkingLevel: session.thinkingLevel ?? null,
         ...(thinkingLevels === undefined ? {} : { thinkingLevels }),
+        ...(scope === undefined ? {} : { scope }),
         ...(options.getAutoCompactEnabled === undefined
           ? {}
           : { autoCompactEnabled: options.getAutoCompactEnabled() }),
@@ -2658,7 +2669,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
     command === "settings" ||
     command === "trust" ||
     command === "model" ||
-    command === "thinking";
+    command === "thinking" ||
+    command === "scoped-models";
 
   // Runs a discard-confirming built-in (`/new` or `/quit`): executes immediately when no Follow-ups
   // wait, or returns the matching `ClientAction` with the waiting count (ADR 0014 §1.2, §2.3).
@@ -2760,6 +2772,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
         const reply = await setThinkingLevel({ level: thinkingLevel });
         return reply.ok ? { ok: true, handled: true } : { ok: false, reason: reply.reason };
       }
+      case "scoped-models":
+        return { ok: true, handled: true, clientAction: { type: "open_scoped_models" } };
       case "settings":
         return { ok: true, handled: true, clientAction: { type: "open_settings" } };
       // It only opens the Trust dialog, so it runs during an Agent Run too (ADR 0020 §7.1).

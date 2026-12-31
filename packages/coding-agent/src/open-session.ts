@@ -666,10 +666,12 @@ export async function openSession(
       }),
       redact,
     );
+    const scopeFile = () =>
+      settingsManager.inspect("scopedModels").source === "repo"
+        ? REPO_SETTINGS_LABEL
+        : GLOBAL_SETTINGS_LABEL;
     const scopedModelNotices = (): readonly string[] => {
-      const { source } = settingsManager.inspect("scopedModels");
-      const file = source === "repo" ? REPO_SETTINGS_LABEL : GLOBAL_SETTINGS_LABEL;
-      const notice = scopedModelsNotice(scopedModelProblems, scopedModels.entries(), file);
+      const notice = scopedModelsNotice(scopedModelProblems, scopedModels.entries(), scopeFile());
       return notice === undefined ? [] : [notice];
     };
 
@@ -1288,6 +1290,7 @@ export async function openSession(
             current,
             defaultModelOf(settingsManager)?.reference,
             redact,
+            { entries: scopedModels.entries(), file: scopeFile() },
           );
           return {
             ...list,

@@ -276,6 +276,7 @@ describe("SessionController slash commands — startup projection and fallthroug
       "reload",
       "model",
       "thinking",
+      "scoped-models",
       "settings",
       "login",
       "logout",
@@ -339,6 +340,7 @@ describe("SessionController slash commands — guards and input hook ordering", 
     for (const text of [
       "/help",
       "/settings",
+      "/scoped-models",
       "/hotkeys",
       "/review",
       "/login google",
@@ -706,6 +708,22 @@ describe("SessionController slash commands — built-in commands and ClientActio
     }
     expect(controller.state().queue.items).toEqual([]);
 
+    fakes.runs[0]?.settle(SUCCEEDED);
+    await controller.idle();
+  });
+
+  it("asks the Client to open the Scoped Models list, idle or during an Agent Run", async () => {
+    const opens = {
+      ok: true,
+      handled: true,
+      clientAction: { type: "open_scoped_models" },
+    } as const;
+    const { controller, fakes } = setup();
+    const open = () => controller.act("session.submit", { text: "/scoped-models", kind: "steer" });
+    expect(await open()).toEqual(opens);
+    await controller.act("session.submit", { text: "running", kind: "steer" });
+    expect(await open()).toEqual(opens);
+    expect(controller.state().queue.items).toEqual([]);
     fakes.runs[0]?.settle(SUCCEEDED);
     await controller.idle();
   });
@@ -1174,6 +1192,7 @@ describe("SessionController slash commands — /reload rebuilds registry and sta
       "reload",
       "model",
       "thinking",
+      "scoped-models",
       "settings",
       "login",
       "logout",
@@ -1201,6 +1220,7 @@ describe("SessionController slash commands — /reload rebuilds registry and sta
       "reload",
       "model",
       "thinking",
+      "scoped-models",
       "settings",
       "login",
       "logout",

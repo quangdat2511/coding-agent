@@ -572,6 +572,9 @@ selecting already copies the text. Other terminals may use a different selection
 | `Ctrl+N` | refused with a notice | starts a new Session; with Follow-ups waiting, the first press asks first |
 | `Ctrl+R` | refused with a notice | opens the Session picker |
 | `Ctrl+L` | opens the physical Model selector | opens the physical Model selector |
+| `Ctrl+P` | selects the next Scoped Model for the next Agent Run | selects the next Scoped Model |
+| `Alt+P` | selects the previous Scoped Model for the next Agent Run | selects the previous Scoped Model |
+| `Alt+L` | opens the Scoped Models list | opens the Scoped Models list |
 | `Ctrl+T` | opens Thinking Level mode for the next Agent Run | opens Thinking Level mode |
 | `Shift+Tab` | steps the Thinking Level for the next Agent Run | steps the selected Thinking Level |
 | `Ctrl+O` | shows or hides the output of every Tool Call and the notes of every compaction row | shows or hides the output of every Tool Call and the notes of every compaction row |
@@ -587,6 +590,14 @@ the Session view, also during an Agent Run. See [Keybindings File](#keybindings-
 keys. The Session view places the selected model below the Prompt, labeled `Selected:` while idle
 or `Now:` and `Next:` during a run. `/model [reference]` selects an exact Available Model or opens
 the selector with the reference as its search query.
+
+With [`scopedModels`](#settings-files) in a Settings File, a row under the selected model shows your place
+among the models that can be used now, such as `scope 2/3 (1 skipped)`, or `scope outside`. `Ctrl+P`
+and `Alt+P` go to the next and previous one, wrap around, and keep the Prompt's text. In a terminal
+with the kitty keyboard protocol `Ctrl+Shift+P` also goes back, except on Windows and WSL. `Alt+L`
+or `/scoped-models` opens a read-only list of every entry in file order, with its Thinking Level and
+the reason a skipped one is skipped. The Model selector shows the same models in a group at the top.
+To change the list, edit the Settings File and run `/reload`.
 
 `/thinking [level|default]` opens Thinking Level mode without an argument, or sets the named
 level for the next Agent Run. The mode shows the provider default and the levels declared for

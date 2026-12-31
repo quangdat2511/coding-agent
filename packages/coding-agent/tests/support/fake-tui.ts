@@ -33,7 +33,7 @@ export interface FakeTui {
   ) => Promise<readonly ArgumentCompletionItem[] | null>;
   // Invokes `extensions.reload` on the Session Controller without an intermediate cast in tests.
   readonly reloadExtensions: () => ControllerActions["extensions.reload"]["reply"];
-  // Asks for `model.cycle`, which the TUI does not name in its own Actions yet.
+  // Asks for `model.cycle`, as its keys do.
   readonly cycleModel: (
     direction: ControllerActions["model.cycle"]["args"]["direction"],
   ) => ControllerActions["model.cycle"]["reply"];
@@ -117,12 +117,9 @@ export function fakeTui(onUpdate?: (model: TuiModel, count: number) => void): Fa
         ) => ControllerActions["extensions.reload"]["reply"]
       )("extensions.reload", {}),
     cycleModel: (direction) =>
-      (
-        handlers().onAction as (
-          id: "model.cycle",
-          args: ControllerActions["model.cycle"]["args"],
-        ) => ControllerActions["model.cycle"]["reply"]
-      )("model.cycle", { direction }),
+      handlers().onAction("model.cycle", {
+        direction,
+      }) as ControllerActions["model.cycle"]["reply"],
     act: <K extends keyof TuiActions>(id: K, args: TuiActions[K]["args"]) =>
       handlers().onAction(id, args) as ControllerActions[K]["reply"],
     latest() {

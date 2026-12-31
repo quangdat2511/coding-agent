@@ -16,7 +16,7 @@ import { modelUnavailable } from "./session-model-list.ts";
 // an Extension Reload or a sign-in. An entry that named a model keeps naming that model, even while
 // its Model Provider is gone. Nothing here reads a file or the environment.
 
-interface SkipReason {
+export interface ScopedSkipReason {
   readonly code: "unknown" | "ambiguous" | "missing" | "blocked" | "duplicate";
   readonly message: string;
 }
@@ -24,7 +24,7 @@ interface SkipReason {
 // A model to look up among the entries. A Virtual Model has no other metadata.
 export type ScopedModelId = ModelId & { readonly name?: string };
 
-const UNKNOWN: SkipReason = { code: "unknown", message: "not a known model" };
+const UNKNOWN: ScopedSkipReason = { code: "unknown", message: "not a known model" };
 
 export type ScopedEntry = {
   // The entry's own text, redacted.
@@ -34,7 +34,7 @@ export type ScopedEntry = {
   readonly thinkingLevel?: ThinkingLevel;
 } & (
   | { readonly cycles: true; readonly model: ModelId }
-  | { readonly cycles: false; readonly model?: ModelId; readonly reason: SkipReason }
+  | { readonly cycles: false; readonly model?: ModelId; readonly reason: ScopedSkipReason }
 );
 
 export interface ScopedModelsSource {
@@ -115,6 +115,7 @@ export function resolveScopedModels(
   // A model that a text can name although it is not registered now.
   kept?: ScopedModelId,
 ): readonly ScopedEntry[] {
+  if (scopedModels.length === 0) return [];
   const inventory = inventoryWith(modelInventoryOf(snapshot), kept);
   const available = new Set(listAvailableModels(snapshot));
   const firstPositions = new Map<string, number>();
@@ -129,7 +130,7 @@ export function resolveScopedModels(
     if (model === undefined) {
       const found = resolveModelReference(inventory, text);
       if (!found.ok) {
-        const reason: SkipReason =
+        const reason: ScopedSkipReason =
           found.code === "ambiguous"
             ? { code: "ambiguous", message: "names more than one model" }
             : UNKNOWN;
@@ -141,7 +142,7 @@ export function resolveScopedModels(
     // The first entry of a model keeps its position and level, even while it cannot be used.
     const first = firstPositions.get(reference);
     if (first !== undefined) {
-      const reason: SkipReason = { code: "duplicate", message: `repeats entry ${first}` };
+      const reason: ScopedSkipReason = { code: "duplicate", message: `repeats entry ${first}` };
       return { ...entry, cycles: false, model, reason };
     }
     firstPositions.set(reference, position);
@@ -152,7 +153,10 @@ export function resolveScopedModels(
     const provider = snapshot.providers.find(({ id }) => id === providerId);
     const blocked = provider?.configuration.usable === false;
     const message = modelUnavailable(reference, blocked, provider?.credentialLabel ?? "");
-    const reason: SkipReason = { code: blocked ? "blocked" : "missing", message: redact(message) };
+    const reason: ScopedSkipReason = {
+      code: blocked ? "blocked" : "missing",
+      message: redact(message),
+    };
     return { ...entry, cycles: false, model, reason };
   });
 }
@@ -163,15 +167,41 @@ export type NextScopedModel =
   | { readonly ok: true; readonly model: ModelId }
   | { readonly ok: false; readonly code: "no_scoped_models" | "no_other_scoped_model" };
 
+const cycleSet = (entries: readonly ScopedEntry[]): readonly ModelId[] =>
+  entries.flatMap((entry) => (entry.cycles ? [entry.model] : []));
+
+const positionIn = (models: readonly ModelId[], current: ModelId | undefined): number =>
+  models.findIndex(({ provider, id }) => provider === current?.provider && id === current.id);
+
+// Where the Session's selection stands among the entries that the cycle moves through.
+export interface ScopeSummary {
+  // 1-based among the usable entries, or null while the selection is none of them.
+  readonly position: number | null;
+  readonly usable: number;
+  readonly skipped: number;
+}
+
+export function scopeSummaryOf(
+  entries: readonly ScopedEntry[],
+  current: ModelId | undefined,
+): ScopeSummary | undefined {
+  if (entries.length === 0) return undefined;
+  const models = cycleSet(entries);
+  const at = positionIn(models, current);
+  return {
+    position: at < 0 ? null : at + 1,
+    usable: models.length,
+    skipped: entries.length - models.length,
+  };
+}
+
 export function nextScopedModel(
   entries: readonly ScopedEntry[],
   current: ModelId | undefined,
   direction: CycleDirection,
 ): NextScopedModel {
-  const models = entries.flatMap((entry) => (entry.cycles ? [entry.model] : []));
-  const at = models.findIndex(
-    ({ provider, id }) => provider === current?.provider && id === current.id,
-  );
+  const models = cycleSet(entries);
+  const at = positionIn(models, current);
   // From outside the set, `next` enters at the first model and `previous` at the last.
   const index = direction === "next" ? at + 1 : (at < 0 ? models.length : at) - 1;
   const model = models.at(index % models.length);

@@ -929,6 +929,8 @@ interface ControllerState {
     modelSelectionRevision?: number; // Amendment (CDA-383)
     thinkingLevel?: ThinkingLevel | null; // requested for the next Agent Run
     thinkingLevels?: readonly ThinkingLevel[]; // Amendment (CDA-383): declared choices
+    // Amendment (CDA-387): left out while no Scoped Model is listed; `position` is null outside.
+    scope?: { position: number | null; usable: number; skipped: number };
     autoCompactEnabled?: boolean;
     cacheHitRate?: number; // percentage for the latest Model Turn
     usage?: SessionUsage;
@@ -1021,8 +1023,9 @@ reword it ([ADR 0025](./0025-rpc-mode.md) §6). The text stays as the TUI shows 
 
 | Action | Args | Reply | `ok` carries | Refusals |
 | --- | --- | --- | --- | --- |
-| `model.list` (**Amendment (CDA-379)**) | none | Promise | `models`, `providers`, `problems` | `failed {message}` |
+| `model.list` (**Amendment (CDA-379)**, **Amendment (CDA-387)**) | none | Promise | `models`, `providers`, `problems`, `scopedEntries`, `scopeFile` | `failed {message}` |
 | `model.select` (**Amendment (CDA-375)**, **Amendment (CDA-379)**) | `provider`, exact model `id` | Promise | nothing | `no_credential {message}`, `not_found {message}`, `blocked {message}`, `compacting`, `failed {message}` |
+| `model.cycle` (**Amendment (CDA-387)**) | `direction` (`next` or `previous`) | Promise | nothing | `no_scoped_models`, `no_other_scoped_model`, and those of `model.select` |
 | `thinking.set` (**Amendment (CDA-378)**, **Amendment (CDA-383)**) | `level` (a Thinking Level or `null` for provider default), optional `expectedSelectionRevision` | Promise | nothing | `unsupported {message}`, `compacting`, `stale`, `stopping`, `failed {message}` |
 | `session.submit` | `text`, `kind` | Promise | `runId`, `itemId`, or `handled: true` | `empty_text`, `compacting`, `no_model` (**Amendment (CDA-516)**), `failed {message}` |
 | `session.new` | `discard` | Promise | `sessionId` | `run_active`, `compacting`, `follow_ups_waiting {count}`, `failed {message}` |
@@ -1147,6 +1150,7 @@ export interface TuiModel {
     modelSelectionRevision?: number; // Amendment (CDA-383)
     thinkingLevel?: "off" | "low" | "medium" | "high" | "max" | null; // Amendment (CDA-383)
     thinkingLevels?: readonly ("off" | "low" | "medium" | "high" | "max")[]; // Amendment (CDA-383)
+    scope?: { position: number | null; usable: number; skipped: number }; // Amendment (CDA-387)
     autoCompactEnabled?: boolean;
     cacheHitRate?: number;
     usage?: SessionUsage;
@@ -1186,6 +1190,12 @@ export interface TuiModel {
 - `keySet` and `hints` default to what `tui` detects: the Windows set on `win32` or under WSL
   (`WSL_DISTRO_NAME` or `WSL_INTEROP` set), symbols on macOS and words elsewhere. Tests pass them.
 
+- **Amendment (CDA-387).** `TuiActions` mirrors `model.cycle {direction}`. In `model.list`, each of the
+  ordered `scopedEntries` has its own redacted text, its position in the file, its Thinking Level or
+  `null` to carry the current one, the model it names or `null`, and `skipped`, the code and words of
+  why the cycle skips it, or `null`. `scopeFile` names the Settings File the entries come from, and
+  each model's `scoped` is the position of the first entry that names it, or `null`. The TUI resolves,
+  removes and counts nothing itself.
 - **Amendment (CDA-379).** `TuiActions` mirrors `model.list {}` and
   `model.select {provider, id}`. The selector pulls the local Provider Directory snapshot each
   time it opens. The JSON projection carries physical model identity, name, availability, blocked
@@ -1226,6 +1236,12 @@ export interface TuiModel {
   the status is dropped (ADR 0014 §5.5).
 - Decision D5 of CDA-413 places the Stage 2 scope row (CDA-387) between the Prompt and Footer.
   The scope row gives up its space before the Extension Status row.
+- **Amendment (CDA-387).** The scope row reads `scope <position>/<usable> (<n> skipped)`, or
+  `scope outside` when the selection is no usable Scoped Model. The position counts usable entries
+  only, and the skipped count shows when it is not 0. The row is left out while no Scoped Model is
+  listed. In the Prompt context its right side names the keys of the cycle and of the Scoped Models
+  list. A narrow terminal drops these labels, last one first, before the row's own text. On a short
+  terminal, and for an Approval, the row goes before the model rows.
 - **Amendment (CDA-379).** Layout B places the physical model below the Prompt. `Selected:`
   shows the Session's selection while idle. `Now:` shows the active Agent Run's physical model
   and effective Thinking Level from its own immutable selection, captured at open. `Next:` shows
@@ -1343,6 +1359,14 @@ of ADR 0014. With an exact Available Model reference, it uses the same selection
 no reference or one that cannot be selected, it opens the selector with the supplied text as its
 search query. It never writes the Settings File.
 
+**Amendment (CDA-387).** While the search is empty, a `Scoped models` group comes before the provider
+sections, in Settings File order. Its heading names the Settings File and the cycle key, and its rows
+show the full reference. It keeps a model that cannot be used now, tagged `no credential` or
+`blocked`, also while only Available Models show. An entry that names no listed model or repeats an
+earlier one appears only in the Scoped Models list (§8.5c). In its provider section a Scoped Model
+carries `★<position>`, its position in the file. The selector opens on the current model in its
+provider section, and Tab keeps the selected row in its group.
+
 #### 8.5b Thinking Level mode
 
 **Amendment (CDA-383).** The Thinking Level mode fills the Frame in place of the Session view and
@@ -1367,6 +1391,26 @@ the Action even while an Agent Run is active. The mode and command do not write 
 **Amendment (CDA-389).** A Virtual Model offers `default`, `off`, `low`, `medium`, `high` and
 `max`. The mode explains that the router may override the requested level before the physical
 model's carried Thinking Level adjustment.
+
+#### 8.5c Scoped Models list
+
+**Amendment (CDA-387).** The Scoped Models list fills the Frame in place of the Session view and
+Queue strip, and keeps the Prompt draft and the Session Usage row. Approvals and dialogs keep
+priority in the overlay slot (§8.2). It shows every valid `scopedModels` entry in Settings File
+order: its position in the file, its own text, its Thinking Level or `carry current`, and whether the
+cycle uses it. A skipped entry stays, dimmed, with its reason in words: not a known model, names more
+than one model, no credential, blocked (configuration), or duplicate. An `Inspect:` line repeats the
+selected entry's text, the model it names and the full reason, because a narrow terminal cuts or
+drops the columns. A last line counts the usable and skipped entries.
+
+Up, Down, Page Up and Page Down move without wrapping. Enter selects and edits nothing. It says that
+the list is read only and names the Settings File to edit. Esc closes, and Ctrl+C follows the Session
+picker. An empty scope, loading and a failed `model.list` have distinct text. The TUI writes no
+Settings File here. An edit of the file applies at `/reload` or the next start (ADR 0016), not only
+at the next start as CDA-270 planned.
+
+The Built-in Slash Command `/scoped-models` opens the list through a Client Action (ADR 0014), also
+during an Agent Run.
 
 #### 8.6 Cancel, Quit and confirmations
 
@@ -1409,6 +1453,10 @@ set. Each binding is named by an Action id or by a TUI command id: `prompt.submi
 | Model selector (**Amendment (CDA-379)**) | `model.select` | enter | enter |
 | Model selector (**Amendment (CDA-379)**) | `model.toggleAll` | tab | tab |
 | Model selector (**Amendment (CDA-379)**) | `mode.leave`, `run.cancel` | escape, ctrl+c | escape, ctrl+c |
+| Prompt (**Amendment (CDA-387)**) | `model.openScoped` | alt+l | alt+l |
+| Prompt (**Amendment (CDA-387)**) | `model.cycleForward` | ctrl+p | ctrl+p |
+| Prompt (**Amendment (CDA-387)**) | `model.cycleBackward` | alt+p, ctrl+shift+p | alt+p |
+| Scoped Models list (**Amendment (CDA-387)**) | `mode.leave`, `run.cancel` | escape, ctrl+c | escape, ctrl+c |
 | Prompt (**Amendment (CDA-383)**) | `thinking.open` | ctrl+t | ctrl+t |
 | Prompt (**Amendment (CDA-383)**) | `thinking.step` | shift+tab | shift+tab |
 | Thinking Level mode (**Amendment (CDA-383)**) | `thinking.set` | enter | enter |
@@ -1449,6 +1497,12 @@ set. Each binding is named by an Action id or by a TUI command id: `prompt.submi
 - **Amendment (CDA-383).** Tab and Shift+Tab are distinguished by the Shift modifier on the
   decoder's Tab key report. Ctrl+T and Shift+Tab act only in the Prompt context. Delivery of
   both keys is unmeasured in Windows Terminal and the VS Code integrated terminal.
+- **Amendment (CDA-387).** Delivery of Ctrl+P, Alt+P, Ctrl+Shift+P and Alt+L is unmeasured in Windows
+  Terminal and the VS Code integrated terminal, which may keep Ctrl+P for Quick Open. If it does,
+  CDA-262's choice of key is reopened, not replaced. All four act only in the Prompt context. Without
+  the kitty keyboard protocol Ctrl+Shift+P arrives as Ctrl+P, so the hints name Alt+P. CDA-270 gave
+  the Scoped Models list Ctrl+O, which `details.toggle` keeps (CDA-415 D4), so the list takes Alt+L,
+  beside the Model selector's Ctrl+L.
 
 #### 8.8 Hints
 
@@ -1469,6 +1523,8 @@ set. Each binding is named by an Action id or by a TUI command id: `prompt.submi
   when it fits. On narrow terminals, drop the hint before shortening the model reference, and
   retain the level value when the label no longer fits. The Prompt's bottom-border hints stay as
   above.
+- **Amendment (CDA-387).** The Scoped Models list shows move and close. The keys of the cycle and of
+  the list are on the scope row (§8.2), not in the Prompt's bottom-border hints.
 
 ### 9. Command line
 

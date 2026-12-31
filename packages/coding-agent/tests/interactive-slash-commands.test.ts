@@ -598,6 +598,7 @@ describe("interactive Built-in Slash Commands", () => {
         "reload",
         "model",
         "thinking",
+        "scoped-models",
         "settings",
         "login",
         "logout",

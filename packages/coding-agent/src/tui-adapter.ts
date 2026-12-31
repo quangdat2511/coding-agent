@@ -137,6 +137,7 @@ const CONTEXT_NAMES = {
   picker: "the Session picker",
   modelSelector: "the Model selector",
   thinkingLevel: "the Thinking Level mode",
+  scopedModels: "the Scoped Models list",
 } as const;
 
 // An action as a warning names it, or "an entry" when it is too odd to name.

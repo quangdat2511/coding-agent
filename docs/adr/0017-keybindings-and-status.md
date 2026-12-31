@@ -90,8 +90,9 @@ contexts. Cancel defaults to `escape` and `ctrl+c` in `prompt`, and `ctrl+c` in 
 
 | Binding | Default | Behavior |
 | --- | --- | --- |
-| Cycle Scoped Models forward | `ctrl+p` | Dispatch `model.cycle` with direction `next`. |
-| Cycle Scoped Models backward | `alt+p` in both sets, plus unlisted `ctrl+shift+p` in `standard` | Dispatch `model.cycle` with direction `previous`. |
+| `model.cycleForward` | `ctrl+p` | Dispatch `model.cycle` with direction `next`. |
+| `model.cycleBackward` | `alt+p` in both sets, plus unlisted `ctrl+shift+p` in `standard` | Dispatch `model.cycle` with direction `previous`. |
+| `model.openScoped` (**Amendment (CDA-387)**) | `alt+l` | Open the read-only Scoped Models list (ADR 0009 §8.5c). |
 | Open Thinking Level mode | `ctrl+t` | Open Stage 2's Thinking Level mode on the current level. |
 | Step Thinking Levels | `shift+tab` | Use the same Thinking Level Action as the mode, stepping through `default` and declared levels, skipping `off`. From `off`, return to `default`. |
 | `details.toggle` | `ctrl+o` | Replace `notes.toggle` and show or hide Tool Call outputs and Compaction notes together. Both start collapsed. |
@@ -104,6 +105,7 @@ uses `alt+p` because terminals without the kitty keyboard protocol can deliver
 `ctrl+shift+p` as `ctrl+p`. Decisions D3 and D4 keep `ctrl+t` for the Thinking Level mode and
 `ctrl+o` for details. The Scoped Models list key belongs to the Stage 2 follow-up in
 [CDA-415 D4](https://datn-fit-hcmus.atlassian.net/browse/CDA-415?focusedCommentId=10558).
+**Amendment (CDA-387).** That key is `alt+l`.
 
 Use the Stage 2 cycling contract in [CDA-353 B1](https://datn-fit-hcmus.atlassian.net/browse/CDA-353?focusedCommentId=10525)
 and the [CDA-270 interaction design](https://datn-fit-hcmus.atlassian.net/browse/CDA-270?focusedCommentId=10516).
@@ -134,7 +136,7 @@ when the action is unbound.
 | --- | --- |
 | Top border, left | `~/root (branch) · session.name`. Omit the branch outside Git and omit the separator when the Session has no name. |
 | Top border, right | `● idle`, `⠋ running · turn N/M`, `⠋ compacting`, or `! waiting`. A working message may replace `running` while preserving the turn counter. |
-| Scope row | After the Prompt, when CDA-387 displays it. |
+| Scope row (**Amendment (CDA-387)**) | Below the model rows, while a Scoped Model is listed: the position or `outside`, the counts and the cycle keys (ADR 0009 §8.2). |
 | Model rows (**Amendment (CDA-379)**) | Selected, or Now and a distinct Next, below the Prompt (ADR 0009 §8.2). |
 | Footer, main row (**Amendment (CDA-379)**) | The last interior row. Shows Session Usage and Context Tokens on the left, as specified in ADR 0009 §8.2. |
 | Footer, Extension Status row (**Amendment (CDA-379)**) | Optional, above the main row. Left-align non-empty statuses ordered by Extension load order then key, joined by ` · `. Replace carriage returns, newlines, and tabs with spaces and truncate with `…` at the inner Frame width. Allocate zero rows when empty. |

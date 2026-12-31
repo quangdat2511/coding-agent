@@ -61,6 +61,7 @@ import {
 import {
   isCurrentModel,
   modelRef,
+  modelRowIndex,
   modelRowsOf,
   modelSearchLayout,
   modelSelectorLayout,
@@ -88,6 +89,8 @@ import {
   describeEditRefusal,
   describeListRefusal,
   describeLoginRefusal,
+  describeModelCycleRefusal,
+  describeModelListRefusal,
   describeNewSessionRefusal,
   describeQuitRefusal,
   describeResumeRefusal,
@@ -118,6 +121,7 @@ import {
   sessionViewRows,
   TASK_MARKER,
 } from "./rows.ts";
+import { readOnlyScope, type ScopedModelsState, scopedModelsLayout } from "./scoped-models-list.ts";
 import { type SettingsLayout, settingsField, settingsLayout } from "./settings-layout.ts";
 import {
   labelledFeedback,
@@ -340,6 +344,9 @@ export function mountTui(
   let selectingModel = false;
   let thinkingLevelOpenings = 0;
   let thinkingLevelTop = 0;
+  let scopedModelsOpenings = 0;
+  let scopedModelsTop = 0;
+  let scopedModelsPageSize = 1;
   let settingsOpenings = 0;
   let settingsListTop = 0;
   // The order in which the Approval and the Extension Dialogs first showed in the model. They share
@@ -531,6 +538,7 @@ export function mountTui(
       mode === "picker" ||
       mode === "modelSelector" ||
       mode === "thinkingLevel" ||
+      mode === "scopedModels" ||
       isSettingsMode(mode);
     const widgets = stripHidden ? [] : widgetRows(model.widgets, inner);
     const statuses = extensionStatusSpans(model.statuses, inner);
@@ -567,6 +575,13 @@ export function mountTui(
     });
     const levelKey =
       mode === "prompt" ? firstKeyLabel(bindings, "prompt", "thinking.open", hints) : undefined;
+    const promptKey = (id: "model.cycleForward" | "model.cycleBackward" | "model.openScoped") =>
+      mode === "prompt" ? firstKeyLabel(bindings, "prompt", id, hints) : undefined;
+    const scopeKeys = {
+      next: promptKey("model.cycleForward"),
+      previous: promptKey("model.cycleBackward"),
+      list: promptKey("model.openScoped"),
+    };
     const modelRows =
       model.run === undefined
         ? selectedModel === undefined
@@ -594,6 +609,7 @@ export function mountTui(
       wantedModelRows = model.run === undefined && selectedModel === undefined
         ? 1
         : modelRows.length,
+      hasScope = model.session.scope !== undefined,
     ) =>
       frameLayout(
         screenRows,
@@ -603,6 +619,7 @@ export function mountTui(
         wantedAutocompleteRows(completion),
         hasStatus,
         wantedModelRows,
+        hasScope,
       );
     let edited = editLayout(maxItemRows);
     let strip = stripView(edited);
@@ -633,20 +650,20 @@ export function mountTui(
         });
       trustLayout = layOutTrust();
       if (!trustLayout.answerable || trustLayout.scrollPage !== undefined) {
-        frame = layoutFor(strip, false, 0);
+        frame = layoutFor(strip, false, 0, false);
         trustLayout = layOutTrust();
       }
     }
     let overlay = overlayGeometry(inner, frame.sessionViewHeight);
     // Model rows and Extension Status give way to Approval if needed to show its summary and Allow.
     if (approvalOpen && !canAllow(overlay)) {
-      const withoutModels = layoutFor(strip, statuses.length > 0, 0);
+      const withoutModels = layoutFor(strip, statuses.length > 0, 0, false);
       const modelFreeOverlay = overlayGeometry(inner, withoutModels.sessionViewHeight);
       if (canAllow(modelFreeOverlay)) {
         frame = withoutModels;
         overlay = modelFreeOverlay;
       } else if (withoutModels.extensionStatus) {
-        const withoutStatus = layoutFor(strip, false, 0);
+        const withoutStatus = layoutFor(strip, false, 0, false);
         const withSummary = overlayGeometry(inner, withoutStatus.sessionViewHeight);
         if (canAllow(withSummary)) {
           frame = withoutStatus;
@@ -660,6 +677,7 @@ export function mountTui(
       completion,
       modelRows,
       levelKey,
+      scopeKeys,
       statuses,
       widgets,
       dialogBox,
@@ -718,6 +736,7 @@ export function mountTui(
       case "settingsFilter":
       case "settingsEdit":
       case "thinkingLevel":
+      case "scopedModels":
         return mode;
       case "approval":
         return summaryRows === 0 ? "denyOnly" : "approval";
@@ -762,6 +781,7 @@ export function mountTui(
       completion,
       modelRows,
       levelKey,
+      scopeKeys,
       columns,
       inner,
       prompt,
@@ -830,9 +850,22 @@ export function mountTui(
             {
               toggle: firstKeyLabel(bindings, "modelSelector", "model.toggleAll", hints),
               close: firstKeyLabel(bindings, "modelSelector", "mode.leave", hints),
+              cycle: firstKeyLabel(bindings, "prompt", "model.cycleForward", hints),
             },
           )
         : undefined;
+    const scoped =
+      mode === "scopedModels" && input.scopedModels !== undefined
+        ? scopedModelsLayout(input.scopedModels, inner, viewportHeight, scopedModelsTop, {
+            next: firstKeyLabel(bindings, "prompt", "model.cycleForward", hints),
+            previous: firstKeyLabel(bindings, "prompt", "model.cycleBackward", hints),
+            close: firstKeyLabel(bindings, "scopedModels", "mode.leave", hints),
+          })
+        : undefined;
+    if (scoped !== undefined) {
+      scopedModelsTop = scoped.top;
+      scopedModelsPageSize = scoped.pageSize;
+    }
     if (selector !== undefined) {
       modelSelectorTop = selector.top;
       modelPageSize = selector.pageSize;
@@ -894,10 +927,11 @@ export function mountTui(
           title={sessionTitle(model.session, home)}
           state={runState(model, columns, now())}
           picker={picker}
-          modelSelector={selector?.rows}
+          modelSelector={selector?.rows ?? scoped?.rows}
           thinkingLevel={thinking}
           modelRows={modelRows}
           levelKey={levelKey}
+          scopeKeys={scopeKeys}
           settings={settings?.rows}
           widgets={frame.widgets > 0 ? widgets : []}
           queue={queueRows}
@@ -1180,6 +1214,17 @@ export function mountTui(
         case "openModelSelector":
           if (mode === "prompt") openModelSelector("");
           break;
+        case "openScopedModels":
+          if (mode === "prompt") openScopedModels();
+          break;
+        case "explainReadOnly":
+          if (mode === "scopedModels") {
+            input = { ...input, notice: readOnlyScope(input.scopedModels?.listed) };
+          }
+          break;
+        case "cycleModel":
+          if (mode === "prompt") void cycleModel(action.direction);
+          break;
         case "openThinkingLevel":
           if (mode === "prompt") openThinkingLevel();
           break;
@@ -1205,6 +1250,12 @@ export function mountTui(
             const last = modelRowsOf(selector).length - 1;
             const selected = Math.max(0, Math.min(last, selector.selected + step));
             input = { ...input, modelSelector: { ...selector, selected } };
+          } else if (mode === "scopedModels" && input.scopedModels !== undefined) {
+            const state = input.scopedModels;
+            const step = action.direction * (action.page ? scopedModelsPageSize : 1);
+            const last = (state.listed?.scopedEntries.length ?? 0) - 1;
+            const selected = Math.max(0, Math.min(last, state.selected + step));
+            input = { ...input, scopedModels: { ...state, selected } };
           }
           break;
         case "toggleAllModels":
@@ -1212,8 +1263,8 @@ export function mountTui(
             const selector = input.modelSelector;
             const row = modelRowsOf(selector)[selector.selected];
             const toggled = { ...selector, all: !selector.all };
-            const selected = row === undefined ? 0 : modelRowsOf(toggled).indexOf(row);
-            input = { ...input, modelSelector: { ...toggled, selected: Math.max(0, selected) } };
+            const selected = modelRowIndex(modelRowsOf(toggled), row?.model, row?.inScope === true);
+            input = { ...input, modelSelector: { ...toggled, selected } };
             modelSelectorTop = 0;
           }
           break;
@@ -1260,6 +1311,8 @@ export function mountTui(
             input = { ...input, modelSelector: undefined };
           } else if (mode === "thinkingLevel") {
             input = { ...input, thinkingLevel: undefined };
+          } else if (mode === "scopedModels") {
+            input = { ...input, scopedModels: undefined };
           } else if (isSettingsMode(mode)) {
             stepSettings(action);
           }
@@ -1533,6 +1586,13 @@ export function mountTui(
           draw();
         }
         break;
+      case "open_scoped_models":
+        // A modal overlay may have arrived while the slash command was being handled.
+        if (inputMode(input, undefined) === "prompt") {
+          openScopedModels();
+          draw();
+        }
+        break;
       case "open_settings":
         openSettings();
         draw();
@@ -1768,6 +1828,7 @@ export function mountTui(
       settings: undefined,
       modelSelector: undefined,
       thinkingLevel: undefined,
+      scopedModels: undefined,
       picker: { taken: new Map() },
     };
     handlers.onAction("session.list", {}).then(
@@ -1813,6 +1874,7 @@ export function mountTui(
       picker: undefined,
       settings: undefined,
       thinkingLevel: undefined,
+      scopedModels: undefined,
       modelSelector: {
         opening,
         query: { text, cursor: text.length, start: 0 },
@@ -1826,17 +1888,17 @@ export function mountTui(
         const selector = input.modelSelector;
         if (unmounted !== undefined || selector?.opening !== opening) return;
         if (!answer.ok) {
-          const error =
-            answer.reason.code === "failed" ? answer.reason.message : "Coding Agent is stopping.";
+          const error = describeModelListRefusal(answer.reason);
           input = { ...input, modelSelector: { ...selector, error } };
         } else {
           const loaded = { ...selector, listed: sortModelList(answer) };
           const selected =
             selector.query.text !== ""
               ? 0
-              : Math.max(
-                  0,
-                  modelRowsOf(loaded).findIndex(({ current }) => current),
+              : modelRowIndex(
+                  modelRowsOf(loaded),
+                  loaded.listed.models.find(({ current }) => current),
+                  false,
                 );
           input = { ...input, modelSelector: { ...loaded, selected } };
         }
@@ -1853,7 +1915,7 @@ export function mountTui(
   function confirmModel() {
     const selector = input.modelSelector;
     if (selector === undefined || selectingModel) return;
-    const row = modelRowsOf(selector)[selector.selected];
+    const row = modelRowsOf(selector)[selector.selected]?.model;
     if (row === undefined) return;
     if (isCurrentModel(row, model.session.model)) {
       input = { ...input, modelSelector: undefined };
@@ -1892,6 +1954,41 @@ export function mountTui(
         showNotice(`Could not select model: ${messageOf(error)}`);
       }
     })();
+  }
+
+  function openScopedModels() {
+    const opening = ++scopedModelsOpenings;
+    scopedModelsTop = 0;
+    autocomplete.reset();
+    input = { ...input, scopedModels: { opening, selected: 0 } };
+    const settle = (result: Pick<ScopedModelsState, "listed" | "error">) => {
+      const state = input.scopedModels;
+      if (unmounted !== undefined || state?.opening !== opening) return;
+      input = { ...input, scopedModels: { ...state, ...result } };
+      draw();
+    };
+    void (async () => {
+      try {
+        const answer = await handlers.onAction("model.list", {});
+        settle(answer.ok ? { listed: answer } : { error: describeModelListRefusal(answer.reason) });
+      } catch (error) {
+        settle({ error: messageOf(error) });
+      }
+    })();
+  }
+
+  // The Session Controller reports a change in a Session notice, so only a refusal is shown here.
+  async function cycleModel(direction: TuiActions["model.cycle"]["args"]["direction"]) {
+    const { id: sessionId } = model.session;
+    let refusal: string | undefined;
+    try {
+      const answer = await handlers.onAction("model.cycle", { direction });
+      if (!answer.ok) refusal = describeModelCycleRefusal(answer.reason);
+    } catch (error) {
+      refusal = `Could not select model: ${messageOf(error)}`;
+    }
+    if (refusal === undefined || unmounted !== undefined) return;
+    if (model.session.id === sessionId) showNotice(refusal);
   }
 
   function openThinkingLevel() {
@@ -1961,6 +2058,7 @@ export function mountTui(
       picker: undefined,
       modelSelector: undefined,
       thinkingLevel: undefined,
+      scopedModels: undefined,
       settings: OPENED_SETTINGS,
     };
     const close = (notice: string) => {
@@ -2110,6 +2208,7 @@ export function mountTui(
         edit: undefined,
         modelSelector: undefined,
         thinkingLevel: undefined,
+        scopedModels: undefined,
       };
       return;
     }

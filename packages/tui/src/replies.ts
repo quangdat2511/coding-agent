@@ -107,6 +107,32 @@ export function describeThinkingLevelRefusal(
   }
 }
 
+export function describeModelListRefusal(reason: Refusal<"model.list">): string {
+  return reason.code === "failed" ? reason.message : STOPPING;
+}
+
+export function describeModelCycleRefusal(reason: Refusal<"model.cycle">): string {
+  switch (reason.code) {
+    case "no_scoped_models":
+      return "No usable Scoped Models. Edit scopedModels in the Settings File, then /reload.";
+    case "no_other_scoped_model":
+      return "Only the current model is usable in Scoped Models.";
+    case "compacting":
+      return "A Manual Compaction is in progress.";
+    case "stopping":
+      return STOPPING;
+    case "not_found":
+    case "no_credential":
+    case "blocked":
+    case "failed":
+      return reason.message;
+    default: {
+      const unhandled: never = reason;
+      throw new Error(`Unhandled refusal: ${JSON.stringify(unhandled)}`);
+    }
+  }
+}
+
 export function describeCancelRefusal(reason: Refusal<"run.cancel">): string {
   switch (reason.code) {
     case "settled":

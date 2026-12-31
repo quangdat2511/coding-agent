@@ -88,6 +88,11 @@ The full-height list, opened with `Ctrl+T`, from which the person sets the Think
 next Agent Run: default, then the levels the selected model declares.
 _Avoid_: Effort picker, reasoning menu
 
+**Scoped Models list**:
+The read-only full-height list, opened with `Alt+L`, of the Scoped Models in Settings File order, with
+each entry's Thinking Level and why it is skipped by the cycle.
+_Avoid_: Scope editor, models screen
+
 **Approval overlay**:
 The box drawn over the bottom of the Session view while an Approval is pending. It shows the tool
 and its mutation summary; the person allows with `y`, or denies with `n` and then types an optional

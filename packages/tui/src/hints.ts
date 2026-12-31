@@ -40,6 +40,7 @@ export type HintMode =
   | "modelSelector"
   | "modelSelectorAll"
   | "thinkingLevel"
+  | "scopedModels"
   | SettingsMode
   | "approval"
   | "denyOnly"
@@ -174,6 +175,9 @@ export function keyHints(
         move,
         bound("thinkingLevel", "mode.leave", "close"),
       ];
+      break;
+    case "scopedModels":
+      hints = [move, bound("scopedModels", "mode.leave", "close")];
       break;
     case "settings":
       hints = [

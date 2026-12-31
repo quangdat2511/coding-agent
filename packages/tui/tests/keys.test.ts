@@ -11,7 +11,7 @@ import {
 
 describe("the key table", () => {
   it("holds the rows of §8.7 in both key sets, with Alt+Enter only for Follow-ups", () => {
-    const rows = (followUp: readonly string[], dequeue: string) => ({
+    const rows = (followUp: readonly string[], dequeue: string, previous: readonly string[]) => ({
       prompt: {
         "prompt.submit": ["enter"],
         "prompt.followUp": followUp,
@@ -21,6 +21,9 @@ describe("the key table", () => {
         "session.new": ["ctrl+n"],
         "picker.open": ["ctrl+r"],
         "model.open": ["ctrl+l"],
+        "model.openScoped": ["alt+l"],
+        "model.cycleForward": ["ctrl+p"],
+        "model.cycleBackward": previous,
         "thinking.open": ["ctrl+t"],
         "thinking.step": ["shift+tab"],
         "run.cancel": ["escape", "ctrl+c"],
@@ -44,6 +47,7 @@ describe("the key table", () => {
         "mode.leave": ["escape"],
         "run.cancel": ["ctrl+c"],
       },
+      scopedModels: { "mode.leave": ["escape"], "run.cancel": ["ctrl+c"] },
       // Esc only leaves the queue selection mode and an edit, and Ctrl+C still cancels the run.
       queue: {
         "queue.sendNow": ["enter"],
@@ -59,10 +63,12 @@ describe("the key table", () => {
         "run.cancel": ["ctrl+c"],
       },
     });
-    expect(keyBindings("standard")).toEqual(rows(["alt+enter"], "alt+up"));
+    expect(keyBindings("standard")).toEqual(
+      rows(["alt+enter"], "alt+up", ["alt+p", "ctrl+shift+p"]),
+    );
     // Windows Terminal takes Alt+Enter, so Ctrl+Q is listed and Alt+Enter kept second; Alt+Q puts
     // the queue back in the Prompt there.
-    expect(keyBindings("windows")).toEqual(rows(["ctrl+q", "alt+enter"], "alt+q"));
+    expect(keyBindings("windows")).toEqual(rows(["ctrl+q", "alt+enter"], "alt+q", ["alt+p"]));
   });
 
   it("names the bindings of the queue selection mode and an edit", () => {

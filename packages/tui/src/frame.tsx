@@ -13,6 +13,7 @@ import { ApprovalOverlay, ExtensionDialogOverlay, type OverlayGeometry } from ".
 import type { PickerMark, PickerRow } from "./picker.ts";
 import { BADGE_COLUMNS, EDIT_MARKER, type QueueStripRow, textColumn } from "./queue-strip.ts";
 import { type RowSpan, type SessionViewRow, TASK_CONTINUATION, TASK_MARKER } from "./rows.ts";
+import { type ScopeKeys, ScopeStatus } from "./scope-status.tsx";
 import { SessionView, ToneText } from "./session-view.tsx";
 import type { SettingsRow } from "./settings-layout.ts";
 import { SettingsView } from "./settings-view.tsx";
@@ -48,6 +49,7 @@ export interface FrameLayout {
   readonly queueSeparator: boolean;
   readonly footer: boolean;
   readonly modelRows: number;
+  readonly scopeRow: boolean;
   readonly extensionStatus: boolean;
   readonly bottom: boolean;
   // The rows the Session view gets.
@@ -83,8 +85,8 @@ export function innerColumns(columns: number): number {
 
 // On short terminals Extension Widgets give way before the Extension Status row, which in
 // turn gives way before the last Session view row, including during autocomplete (ADR 0014 §5.5).
-// D5 (CDA-413): CDA-387's scope row belongs between the Prompt and Footer. It gives way before
-// the Extension Status row. The Footer keeps its existing drop priority.
+// D5 (CDA-413): the scope row, under the model rows, gives way before them and before the Extension
+// Status row. The Footer keeps its existing drop priority.
 export function frameLayout(
   screenRows: number,
   promptRows = 1,
@@ -93,6 +95,7 @@ export function frameLayout(
   autocompleteRows = 0,
   hasExtensionStatus = false,
   wantedModelRows = 0,
+  hasScope = false,
 ): FrameLayout {
   const prompt = Math.max(1, Math.min(promptRows, screenRows));
   const spare = Math.max(0, screenRows - prompt);
@@ -118,7 +121,8 @@ export function frameLayout(
   const extensionStatus = hasExtensionStatus && afterQueue > footerAndSessionRows;
   const afterFooter = afterQueue - Number(footer) - Number(extensionStatus);
   const modelRows = Math.min(wantedModelRows, Math.max(0, afterFooter - 2));
-  const viewAndSeparator = afterFooter - modelRows;
+  const scopeRow = hasScope && afterFooter - modelRows > 2;
+  const viewAndSeparator = afterFooter - modelRows - Number(scopeRow);
   // The widgets need the separator above the Prompt, which the strip may already have.
   const widgetSeparator = stripSeparator ? 0 : 1;
   const wanted = Math.max(0, widgetRows);
@@ -139,6 +143,7 @@ export function frameLayout(
     queueSeparator,
     footer,
     modelRows,
+    scopeRow,
     extensionStatus,
     bottom,
     sessionViewHeight,
@@ -152,7 +157,13 @@ export function frameLayout(
     autocompleteTop,
     promptTop,
     height:
-      promptTop + prompt + modelRows + Number(footer) + Number(extensionStatus) + Number(bottom),
+      promptTop +
+      prompt +
+      modelRows +
+      Number(scopeRow) +
+      Number(footer) +
+      Number(extensionStatus) +
+      Number(bottom),
   };
 }
 
@@ -247,6 +258,7 @@ export function Frame({
   thinkingLevel,
   modelRows,
   levelKey,
+  scopeKeys,
   settings,
   widgets,
   queue,
@@ -274,10 +286,12 @@ export function Frame({
   state: { readonly text: string; readonly color: string };
   // The rows of the Session picker while it is open, drawn in place of the Session view.
   picker: readonly PickerRow[] | undefined;
+  // The rows of the Model selector or of the Scoped Models list, whichever is open.
   modelSelector: readonly ModelSelectorRow[] | undefined;
   thinkingLevel: ThinkingLevelLayout | undefined;
   modelRows: readonly ModelStatusRow[];
   levelKey: string | undefined;
+  scopeKeys: ScopeKeys;
   settings: readonly SettingsRow[] | undefined;
   // The rows of the Extension Widgets, as many as the layout gives them: all or none.
   widgets: readonly (readonly RowSpan[])[];
@@ -429,6 +443,11 @@ export function Frame({
             columns={inner}
             levelKey={levelKey}
           />
+        </Sides>
+      ) : null}
+      {layout.scopeRow && session.scope !== undefined ? (
+        <Sides height={1} inner={inner}>
+          <ScopeStatus scope={session.scope} keys={scopeKeys} columns={inner} />
         </Sides>
       ) : null}
       {layout.extensionStatus ? (

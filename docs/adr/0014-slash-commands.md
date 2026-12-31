@@ -92,6 +92,7 @@ Stage 3 Group 2 ships **exactly six** Built-in Slash Commands, with no aliases (
 | `/reload` | None | Refused (`run_active` / `compacting`), restores `Prompt` | Delegates to `extensions.reload` (ADR 0011 §2.7), which also reloads `Prompt Template`s and rebuilds `SlashCommandRegistry`. |
 | `/model [reference]` (**Amendment (CDA-379)**) | Optional trimmed Model Reference or search text | Executes immediately, applying a selection to the next Agent Run; refused with `compacting` during `Manual Compaction` (ADR 0009 §12) | Delegates exact Available Model selection to `model.select`, or returns `open_model_selector` (ADR 0009 §8.5a). |
 | `/thinking [level\|default]` (**Amendment (CDA-383)**) | Optional level (`off`, `low`, `medium`, `high`, `max`) or `default` | Executes immediately for the next Agent Run, or refuses during Manual Compaction with `compacting` | Delegates an explicit choice to `thinking.set`, or returns `open_thinking_level` (ADR 0009 §8.5b). |
+| `/scoped-models` (**Amendment (CDA-387)**) | None | Executes immediately, also during an Agent Run; refused with `compacting` during Manual Compaction | Returns `open_scoped_models`, which opens the read-only Scoped Models list (ADR 0009 §8.5c). |
 | `/help` | None | **Executes immediately** during an `Agent Run` (read-only); refused with `compacting` during `Manual Compaction` (ADR 0009 §12) | Emits an ephemeral `Session notice` in `Session view` (not persisted to `Session file`) listing available commands grouped by source. |
 | `/quit` | None | Refused (`run_active` / `compacting`), restores `Prompt` | Quits immediately (`app.quit({ discard: 0 })`) when `followUps === 0` (no double-confirmation prompt); returns `Client Action` `confirm_quit` when `followUps > 0`. |
 
@@ -196,6 +197,7 @@ hooks run before slash-command dispatch).
   - **Amendment (CDA-379).** `/model` applies to the next Agent Run and may open the Model selector
     during an active Agent Run.
   - **Amendment (CDA-383).** `/thinking` may open Thinking Level mode during an active Agent Run.
+  - **Amendment (CDA-387).** `/scoped-models` may open the Scoped Models list during one too.
     An explicit choice applies to the next Agent Run. The active run keeps the level fixed when
     it opened.
   - **Read-only built-in** (`/help`): executes immediately.
@@ -215,6 +217,7 @@ export type ClientAction =
   | { readonly type: "open_picker" }
   | { readonly type: "open_model_selector"; readonly query: string } // Amendment (CDA-379)
   | { readonly type: "open_thinking_level" } // Amendment (CDA-383)
+  | { readonly type: "open_scoped_models" } // Amendment (CDA-387)
   | { readonly type: "confirm_new"; readonly count: number }
   | { readonly type: "confirm_quit"; readonly count: number };
 ```

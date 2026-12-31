@@ -26,6 +26,7 @@ const current: TuiSelectableModel = {
   refusal: null,
   current: true,
   isDefault: false,
+  scoped: null,
   contextWindow: null,
   maxOutputTokens: null,
   thinkingLevels: null,
@@ -63,6 +64,8 @@ const listed: TuiModelList = {
     { provider: "alpha", state: "missing", label: "no credential: set ALPHA_API_KEY" },
   ],
   problems: ["Models File was ignored"],
+  scopedEntries: [],
+  scopeFile: "settings.json",
 };
 
 it.each([72, 100])(
@@ -221,6 +224,8 @@ it("retains the reference, exact levels and missing credential text at 72 column
       ],
       providers: [{ provider, state: "missing", label: "no credential: set LONG_API_KEY" }],
       problems: [],
+      scopedEntries: [],
+      scopeFile: "settings.json",
     }),
   });
   const tui = mountOn(terminal, { sessionView: [] }, handlers);
@@ -270,6 +275,8 @@ it("sorts missing providers, keeps column gutters, tags blocked rows, and dims s
         },
       ],
       problems: [],
+      scopedEntries: [],
+      scopeFile: "settings.json",
     }),
   });
   const tui = mountOn(terminal, { sessionView: [] }, handlers);
@@ -404,7 +411,13 @@ it("marks virtual choices without inventing a credential or price", async () => 
     kind: "virtual" as const,
   };
   const { handlers } = recordingHandlers({
-    "model.list": async () => ({ ok: true, models: [router], providers: [], problems: [] }),
+    "model.list": async () => ({
+      ok: true,
+      ...listed,
+      models: [router],
+      providers: [],
+      problems: [],
+    }),
   });
   const tui = mountOn(
     terminal,

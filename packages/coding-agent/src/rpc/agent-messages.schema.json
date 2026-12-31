@@ -2640,6 +2640,9 @@
                 "$ref": "#/definitions/ThinkingLevel"
               }
             },
+            "scope": {
+              "$ref": "#/definitions/ScopeSummary"
+            },
             "id": {
               "type": "string"
             },
@@ -2796,6 +2799,21 @@
         }
       },
       "required": ["model"]
+    },
+    "ScopeSummary": {
+      "type": "object",
+      "properties": {
+        "position": {
+          "type": ["number", "null"]
+        },
+        "usable": {
+          "type": "number"
+        },
+        "skipped": {
+          "type": "number"
+        }
+      },
+      "required": ["position", "usable", "skipped"]
     },
     "SessionUsage": {
       "type": "object",
@@ -3316,6 +3334,9 @@
                   "isDefault": {
                     "type": "boolean"
                   },
+                  "scoped": {
+                    "type": ["number", "null"]
+                  },
                   "contextWindow": {
                     "type": ["number", "null"]
                   },
@@ -3380,6 +3401,7 @@
                   "name",
                   "provider",
                   "refusal",
+                  "scoped",
                   "thinkingLevels"
                 ]
               }
@@ -3411,9 +3433,57 @@
               "items": {
                 "type": "string"
               }
+            },
+            "scopedEntries": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "reference": {
+                    "type": "string"
+                  },
+                  "position": {
+                    "type": "number"
+                  },
+                  "thinkingLevel": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/definitions/ThinkingLevel"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "model": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/definitions/ModelId"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "skipped": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/definitions/ScopedSkipReason"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": ["reference", "position", "thinkingLevel", "model", "skipped"]
+              }
+            },
+            "scopeFile": {
+              "type": "string"
             }
           },
-          "required": ["models", "providers", "problems"]
+          "required": ["models", "providers", "problems", "scopedEntries", "scopeFile"]
         },
         "model.select": {
           "type": "object"
@@ -3531,6 +3601,31 @@
         }
       },
       "required": ["path", "reason"]
+    },
+    "ModelId": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": ["provider", "id"]
+    },
+    "ScopedSkipReason": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "enum": ["unknown", "ambiguous", "missing", "blocked", "duplicate"]
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": ["code", "message"]
     },
     "InitializeResult": {
       "type": "object",
@@ -3652,6 +3747,16 @@
             "type": {
               "type": "string",
               "const": "open_thinking_level"
+            }
+          },
+          "required": ["type"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "open_scoped_models"
             }
           },
           "required": ["type"]
