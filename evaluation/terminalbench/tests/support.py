@@ -148,6 +148,7 @@ def run_record_data(**overrides: Any) -> dict[str, Any]:
             "thresholdPercent": 75,
             "outputReserve": 16_384,
             "keptMessagesBudget": 20_000,
+            "toolResultPruning": True,
         },
     }
     data.update(overrides)
@@ -363,11 +364,14 @@ def compaction_completed(
     usage: dict[str, int] | None = None,
     failure: dict[str, Any] | None = None,
     details: dict[str, Any] | None = None,
+    pruned: list[dict[str, Any]] | None = None,
 ) -> tuple[str, dict[str, Any]]:
     data: dict[str, Any] = {"compactionId": f"compaction-{index}", "outcome": outcome}
     if outcome == "completed":
         data["summary"] = {"role": "user", "content": COMPACTION_SUMMARY}
         data["cutPoint"] = 3
+    if pruned is not None:
+        data["prunedToolResults"] = pruned
     if failure is not None:
         data["failure"] = failure
     if usage is not None:
@@ -684,6 +688,77 @@ def compacting_events(*, settled: bool = True) -> list[dict[str, Any]]:
         compaction_started(3, "overflow"),
         ("cancellation_requested", {"reason": "SIGINT", "requestedFrom": "compacting"}),
         compaction_completed(3, "cancelled", usage=COMPACTION_3_USAGE),
+    ]
+    if settled:
+        entries.append(run_settled(result))
+    return events(*entries)
+
+
+# The replacement text that packages/coding-agent/src/compaction/tool-result-pruning.ts writes.
+PRUNED_CONTENT = (
+    "[This tool error was pruned to save context. It held 2400 characters. Its first and last"
+    " lines follow.]\nError: no such file\nexit code 1"
+)
+
+
+def pruning_events(*, settled: bool = True) -> list[dict[str, Any]]:
+    """An Agent Run that prunes Tool Results once, then summarizes once.
+
+    The first `threshold` compaction prunes one failed and one long Tool Result and sends no
+    request, so its completion has no usage. The second `threshold` compaction, after the next
+    Model Turn, summarizes as in `compacting_events`. With `settled` false the log ends before
+    `run_settled`, as the log of a killed process does.
+    """
+    result = agent_result(
+        drop=("verification",),
+        usage={"inputTokens": 3_400, "outputTokens": 140, "cachedInputTokens": 1_200},
+        lastSequence=16,
+    )
+    entries = [
+        run_started(),
+        model_turn_started(MODEL_TURN_1, 0),
+        assistant_message_started(MODEL_TURN_1, MESSAGE_1),
+        assistant_message_completed(
+            MESSAGE_1,
+            assistant_message(
+                [tool_call_block(PROVIDER_CALL_A, "read", '{"path": "src/parser.py"}')],
+                finish="tool_call",
+            ),
+        ),
+        tool_call_queued(
+            MODEL_TURN_1, 0, CALL_1, PROVIDER_CALL_A, "read", '{"path": "src/parser.py"}'
+        ),
+        tool_execution_started(CALL_1),
+        tool_call_completed(
+            CALL_1, "succeeded", result=tool_result(CALL_1, "read", "def parse(arguments):\n")
+        ),
+        model_turn_completed(
+            MODEL_TURN_1,
+            {"inputTokens": 1_200, "outputTokens": 40, "cachedInputTokens": 1_000},
+        ),
+        compaction_started(1, "threshold"),
+        compaction_completed(
+            1,
+            "pruned",
+            pruned=[{"index": 2, "providerToolCallId": PROVIDER_CALL_A, "content": PRUNED_CONTENT}],
+            details={
+                "prunedFailed": 1,
+                "prunedLong": 1,
+                "contextTokensBefore": 30_000,
+                "contextTokensAfter": 21_000,
+            },
+        ),
+        model_turn_started(MODEL_TURN_2, 1),
+        assistant_message_started(MODEL_TURN_2, MESSAGE_2),
+        assistant_message_completed(MESSAGE_2, assistant_message([text_block(FINAL_TEXT)])),
+        model_turn_completed(MODEL_TURN_2, {"inputTokens": 1_300, "outputTokens": 40}),
+        compaction_started(2, "threshold"),
+        compaction_completed(
+            2,
+            "completed",
+            usage=COMPACTION_1_USAGE,
+            details={"contextTokensBefore": 31_000, "contextTokensAfter": 2_000},
+        ),
     ]
     if settled:
         entries.append(run_settled(result))

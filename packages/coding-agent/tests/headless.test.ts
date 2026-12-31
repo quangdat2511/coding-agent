@@ -2349,6 +2349,26 @@ describe("a headless run that compacts", () => {
     );
   });
 
+  it("records toolResultPruning false from CODING_AGENT_COMPACTION_PRUNING, also with compaction off", async () => {
+    for (const compaction of ["true", "false"]) {
+      await runNamedTask(
+        inOrder([answerTurn()]),
+        async ({ result, outputDir }) => {
+          expect(result.exitCode).toBe(0);
+          const written = await Bun.file(join(outputDir, "run.json")).json();
+          expect(written.compaction).toMatchObject({
+            enabled: compaction === "true",
+            toolResultPruning: false,
+          });
+        },
+        {
+          prepare: smallWindow(),
+          env: { CODING_AGENT_COMPACTION: compaction, CODING_AGENT_COMPACTION_PRUNING: "false" },
+        },
+      );
+    }
+  });
+
   it("records the Context Window of each run's model in run.json", async () => {
     const recorded: unknown[] = [];
     for (const contextWindow of [200_000, 1_048_576]) {

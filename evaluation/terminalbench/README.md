@@ -208,10 +208,18 @@ with and without compaction, add this flag to the job command:
 --ae CODING_AGENT_COMPACTION=false
 ```
 
-The value is a literal, and the job's `config.json` keeps it as written. The name does not match
-the sensitive pattern above, so Harbor neither masks nor replaces the value. The provider key check
-reads only provider keys, so this variable needs no change in the adapter. An invalid value, such as
-`fasle`, ends `coding-agent run` with exit code 2 before any Agent Run opens.
+To compare runs with and without Tool Result pruning (ADR 0013 §18.11), which a trial does by
+default, add this flag instead:
+
+```sh
+--ae CODING_AGENT_COMPACTION_PRUNING=false
+```
+
+Each value is a literal, and the job's `config.json` keeps it as written. Neither name matches
+the sensitive pattern above, so Harbor neither masks nor replaces the value.
+`CompactionSwitchTest` in `tests/test_launch.py` runs both names through Harbor's own function. The
+provider key check reads only provider keys, so these variables need no change in the adapter. An
+invalid value, such as `fasle`, ends `coding-agent run` with exit code 2 before any Agent Run opens.
 
 ## Trial context and trajectory
 
@@ -230,8 +238,9 @@ of ADR 0005 §4 from `coding-agent/` in the downloaded logs, and fills the trial
   Agent Run, the Model Turn and Tool Call counts, the Evaluation Profile, the SHA-256 of every
   executable in the artifact, the file that `install()` put in the container
   (`installed_executable`), and whether the log was truncated. It also names whether compaction was
-  on (`compaction_enabled`, from `run.json`) and the number of completed compactions
-  (`compactions`). A compaction is not a Model Turn, so the Model Turn count leaves it out.
+  on (`compaction_enabled`, from `run.json`), the number of completed summary compactions
+  (`compactions`) and the number of prunes of Tool Results (`prunes`). Neither a compaction nor a
+  prune is a Model Turn, so the Model Turn count leaves them out.
 - `trajectory.json` is written beside the `coding-agent/` directory, at the path Harbor reads a
   trajectory from. It is the event log converted to ATIF following the table of ADR 0005 §6:
   `run.json`'s system prompt is the system step, the Coding Task and Verification feedback are
@@ -246,8 +255,13 @@ of ADR 0005 §4 from `coding-agent/` in the downloaded logs, and fills the trial
 - Each `compaction_completed` becomes an agent step at its place in the trajectory. Its message is
   the Compaction Summary text for a completed compaction, and empty otherwise. Its metrics hold the
   usage of the summary request. `extra.compaction` holds the reason, the outcome, the failure,
-  `cutPoint`, `contextTokensBefore` and `contextTokensAfter`. A field that the log lacks is left
-  out. A `compaction_started` with no completion, in a truncated log, adds no step.
+  `cutPoint`, `prunedFailed`, `prunedLong`, `contextTokensBefore` and `contextTokensAfter`. A field
+  that the log lacks is left out. A `compaction_started` with no completion, in a truncated log,
+  adds no step.
+- A prune (outcome `pruned`) is such a step too, with the message `""` and no metrics, because it
+  sends no request. Its `extra.compaction` holds `prunedFailed` and `prunedLong` from its details,
+  but not the pruned Tool Results. A prune has no usage, so the token counts of the trial do not
+  change.
 
 Three modules do this. `run_log.py` reads and checks the three files, and marks a log that does
 not end with `run_settled` as truncated. `trajectory.py` converts a `RunLog` into Harbor's

@@ -34,6 +34,7 @@ const run: RunRecord = {
     thresholdPercent: 75,
     outputReserve: 16_384,
     keptMessagesBudget: 20_000,
+    toolResultPruning: true,
   },
 };
 

@@ -51,8 +51,9 @@ from coding_agent_terminalbench.run_log import (
 # The Verification outcome of packages/agent-core/src/events.ts that sends feedback back.
 CONTINUE_OUTCOME = "continue"
 
-# What `extra.compaction` of a compaction's step takes from its `details`.
-COMPACTION_DETAILS = ("contextTokensBefore", "contextTokensAfter")
+# What `extra.compaction` of a compaction's step takes from its `details`. Only a prune's details
+# hold `prunedFailed` and `prunedLong`, so a summary's step leaves them out.
+COMPACTION_DETAILS = ("prunedFailed", "prunedLong", "contextTokensBefore", "contextTokensAfter")
 
 
 @dataclass(frozen=True)
@@ -160,7 +161,8 @@ def _compaction_step(step_id: int, event: RunEvent, reasons: Mapping[str, str]) 
     """One compaction, whatever its outcome.
 
     The step is the agent's because Harbor's `Step` takes `metrics` only from the agent, and the
-    agent paid for the summary request.
+    agent paid for the summary request. A prune sends no request, so its event has no `usage` and
+    its step has no `metrics` and the message `""`.
     """
     data = event.data
     outcome = text_of(data.get("outcome"))

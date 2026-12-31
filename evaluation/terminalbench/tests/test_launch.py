@@ -4,6 +4,8 @@ import re
 import unittest
 from pathlib import Path, PurePosixPath
 
+from harbor.utils.env import is_sensitive_env_key, templatize_sensitive_env
+
 from coding_agent_terminalbench.launch import (
     PROVIDER_KEY_VARIABLES,
     LaunchError,
@@ -133,6 +135,18 @@ class ProviderListTest(unittest.TestCase):
             for provider, names in re.findall(r"^\s+(\w+): Object\.freeze\(\[(.*?)\]", source, re.M)
         }
         self.assertEqual(found, dict(PROVIDER_KEY_VARIABLES))
+
+
+class CompactionSwitchTest(unittest.TestCase):
+    """The compaction switches that a job passes with `--ae` (ADR 0005 §7)."""
+
+    def test_config_json_keeps_the_literal_value_of_each_switch(self) -> None:
+        # Harbor writes each `--ae` value to the job's config.json through this function.
+        switches = {"CODING_AGENT_COMPACTION": "false", "CODING_AGENT_COMPACTION_PRUNING": "false"}
+
+        for name in switches:
+            self.assertFalse(is_sensitive_env_key(name), name)
+        self.assertEqual(templatize_sensitive_env(switches), switches)
 
 
 if __name__ == "__main__":

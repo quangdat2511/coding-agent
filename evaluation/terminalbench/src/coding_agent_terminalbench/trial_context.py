@@ -89,6 +89,7 @@ def _metadata(
         "truncated": log.truncated,
         "compaction_enabled": compaction.enabled if compaction is not None else None,
         "compactions": log.compactions,
+        "prunes": log.prunes,
     }
     result = log.agent_result
     if result is not None:

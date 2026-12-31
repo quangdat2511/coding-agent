@@ -32,6 +32,8 @@ FEEDBACK_EVENT = "verification_completed"
 LIMIT_REACHED_EVENT = "runtime_limit_reached"
 SETTLED_EVENT = "run_settled"
 COMPLETED_OUTCOME = "completed"
+# The outcome of a compaction that pruned Tool Results instead of summarizing (ADR 0013 §18.11).
+PRUNED_OUTCOME = "pruned"
 COMPACTION_STARTED_EVENT = "compaction_started"
 COMPACTION_COMPLETED_EVENT = "compaction_completed"
 
@@ -144,11 +146,19 @@ class RunLog:
 
     @property
     def compactions(self) -> int:
-        """How many compactions completed. A compaction is not a Model Turn."""
+        """How many summary compactions completed. A compaction is not a Model Turn."""
+        return self._compactions_with(COMPLETED_OUTCOME)
+
+    @property
+    def prunes(self) -> int:
+        """How many compactions pruned Tool Results. A prune is not a summary or a Model Turn."""
+        return self._compactions_with(PRUNED_OUTCOME)
+
+    def _compactions_with(self, outcome: str) -> int:
         return sum(
             1
             for event in events_of_type(self.events, COMPACTION_COMPLETED_EVENT)
-            if event.data.get("outcome") == COMPLETED_OUTCOME
+            if event.data.get("outcome") == outcome
         )
 
     @property
