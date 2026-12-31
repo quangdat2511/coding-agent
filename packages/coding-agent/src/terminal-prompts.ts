@@ -26,7 +26,9 @@ export interface TerminalInput {
   setRawMode(raw: boolean): unknown;
   readonly isRaw?: boolean;
   on(event: "data", listener: (chunk: Buffer | string) => void): unknown;
+  on(event: "end", listener: () => void): unknown;
   off(event: "data", listener: (chunk: Buffer | string) => void): unknown;
+  off(event: "end", listener: () => void): unknown;
   resume(): unknown;
   pause(): unknown;
 }
@@ -45,11 +47,6 @@ export function createTerminalPrompts(
 ): TerminalPrompts {
   function read(question: string, hidden: boolean, signal: AbortSignal): Promise<string | null> {
     if (signal.aborted) return Promise.resolve(null);
-    try {
-      write(question);
-    } catch (error) {
-      return Promise.reject(error);
-    }
     const { promise, resolve, reject } = Promise.withResolvers<string | null>();
     const wasRaw = input.isRaw === true;
     let text = "";
@@ -59,6 +56,7 @@ export function createTerminalPrompts(
     const stop = (): { readonly error: unknown } | undefined => {
       done = true;
       input.off("data", onData);
+      input.off("end", onEnd);
       signal.removeEventListener("abort", onAbort);
       try {
         input.setRawMode(wasRaw);
@@ -85,6 +83,9 @@ export function createTerminalPrompts(
       reject(error);
     };
     const onAbort = () => finish(null, "\n");
+    // A closed terminal ends standard input. Without this, a process that ignores SIGHUP, for
+    // example under nohup, would wait for an answer forever.
+    const onEnd = () => fail(new Error("The terminal was closed"));
     function onData(chunk: Buffer | string) {
       try {
         readKeys(chunk);
@@ -116,8 +117,12 @@ export function createTerminalPrompts(
     }
     signal.addEventListener("abort", onAbort, { once: true });
     try {
+      // Raw mode comes before the question, so a key sent as soon as the question shows is never
+      // echoed by the terminal.
       input.setRawMode(true);
+      write(question);
       input.on("data", onData);
+      input.on("end", onEnd);
       input.resume();
     } catch (error) {
       fail(error);

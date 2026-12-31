@@ -158,7 +158,7 @@ describe("/login", () => {
       expect(run.flows()).toBe(0);
       expect(run.notices).toEqual([
         {
-          text: "credentials.json cannot be read, so /login will not overwrite it. Fix or delete it.",
+          text: "credentials.json cannot be read, so it was not changed. Fix or delete it.",
           tone: "warning",
         },
       ]);
@@ -175,8 +175,8 @@ describe("/login", () => {
       for (const provider of ["openrouter", undefined]) {
         run.start(name, provider);
         await run.logins.idle();
-        expect(run.notices.at(-1)?.text).toStartWith(
-          `credentials.json cannot be read, so /${name}`,
+        expect(run.notices.at(-1)?.text).toBe(
+          "credentials.json cannot be read, so it was not changed. Fix or delete it.",
         );
       }
       expect(run.flows()).toBe(0);
@@ -540,7 +540,7 @@ describe("/logout", () => {
       const run = await setup(home);
       run.start("logout", "openrouter");
       await run.logins.idle();
-      expect(run.notices[0]?.text).toContain("/logout will not change it");
+      expect(run.notices[0]?.text).toContain("cannot be read, so it was not changed");
       expect(await readFile(join(home, "credentials.json"), "utf8")).toBe("{ broken");
     });
   });
@@ -638,7 +638,7 @@ it("preserves a different login kind saved while the API key prompt was open", a
     await saveProviderLogin(home, "openrouter", loginOf());
     run.logins.resolve(dialog.loginId, "other-synthetic-key");
     await run.logins.idle();
-    expect(run.notices[0]?.text).toContain("Run /login again");
+    expect(run.notices[0]?.text).toContain("The stored sign-in changed. Sign in again");
     expect(
       JSON.parse(await readFile(join(home, "credentials.json"), "utf8")).logins.openrouter,
     ).toEqual(loginOf());

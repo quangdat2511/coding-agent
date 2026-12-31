@@ -358,6 +358,33 @@ describe("runTerminalLogin", () => {
       expect(existsSync(join(home, "credentials.json"))).toBe(false);
     });
   });
+
+  it("exits 0 when a known Model Provider has no stored sign-in to remove", async () => {
+    await withTemporaryDirectory(async (home) => {
+      for (const provider of ["anthropic", "openrouter"]) {
+        const result = await login(home, { subcommand: "logout", provider }, []);
+        expect(result.exitCode).toBe(0);
+        expect(result.errors).toBe("");
+        expect(result.said).toHaveLength(1);
+      }
+      const unknown = await login(home, { subcommand: "logout", provider: "nope" }, []);
+      expect(unknown.exitCode).toBe(2);
+    });
+  });
+
+  it("prints the warnings of a Credentials File that cannot be used before it asks", async () => {
+    await withTemporaryDirectory(async (home) => {
+      await writeFile(join(home, "credentials.json"), "{");
+      const result = await login(home, { subcommand: "logout" }, []);
+      expect(result.errors).toContain("Ignored credentials.json:");
+      expect(result.errors).toContain(
+        "credentials.json cannot be read, so it was not changed. Fix or delete it.",
+      );
+      expect(result.errors.indexOf("Ignored")).toBeLessThan(
+        result.errors.indexOf("cannot be read"),
+      );
+    });
+  });
 });
 
 class FakeTerminal extends EventEmitter implements TerminalInput {
@@ -425,6 +452,26 @@ describe("createTerminalPrompts", () => {
     stop.abort();
     expect(await answer).toBeNull();
     expect(input.listenerCount("data")).toBe(0);
+    expect(input.isRaw).toBe(false);
+  });
+
+  it("is in raw mode when the question shows, so an early key is never echoed", async () => {
+    const input = new FakeTerminal();
+    const rawWhenWritten: boolean[] = [];
+    const prompts = createTerminalPrompts(input, () => rawWhenWritten.push(input.isRaw));
+    const answer = prompts.readHidden("Key: ", never);
+    input.type("x\r");
+    expect(await answer).toBe("x");
+    expect(rawWhenWritten[0]).toBe(true);
+  });
+
+  it("rejects the question when the terminal closes its input", async () => {
+    const { input, prompts } = setup();
+    const answer = prompts.readHidden("Key: ", never);
+    input.emit("end");
+    await expect(answer).rejects.toThrow("The terminal was closed");
+    expect(input.listenerCount("data")).toBe(0);
+    expect(input.listenerCount("end")).toBe(0);
     expect(input.isRaw).toBe(false);
   });
 

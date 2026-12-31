@@ -166,6 +166,22 @@ describe("a Session without a TUI", () => {
     }
   });
 
+  it("refuses /login and /logout with the same sentence while an Agent Run is active", async () => {
+    const session = await opened();
+    try {
+      await submit(session.controller, "Run the tests");
+      await untilApproval(session.controller);
+      for (const command of ["login", "logout"] as const) {
+        expect(await submit(session.controller, `/${command}`)).toMatchObject({
+          ok: false,
+          reason: { code: "failed", message: signInElsewhere(command) },
+        });
+      }
+    } finally {
+      await session.close();
+    }
+  });
+
   it("opens with its lock held, and close() reports the Session and releases the lock", async () => {
     const session = await opened();
     const folder = sessionsFolder(agentHome, repoRoot);

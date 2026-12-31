@@ -1749,7 +1749,7 @@ Three `coding-agent auth` commands work without the TUI:
 ```sh
 coding-agent auth login [provider]
 coding-agent auth logout [provider]
-coding-agent auth check --provider <id> [--model <ref>] [--json] [--no-refresh]
+coding-agent auth check [--provider <id>] [--model <ref>] [--json] [--no-refresh]
 ```
 
 `auth login` and `auth logout` have the steps and the Model Providers of `/login` and `/logout`,
@@ -1763,8 +1763,11 @@ terminal. Ctrl+C cancels a question.
 - There is no flag for a key, so a key never appears on a command line or in the shell history.
 - Signing in selects no model. Choose one with `/model` or `--model` afterwards.
 - They exit 0 when the sign-in or sign-out is saved, also when a warning follows it, such as a
-  Models File that blocks the provider. They exit 1 when it failed, 2 for an unknown Model
-  Provider or without a terminal, and 130 when you cancel before anything is saved.
+  Models File that blocks the provider. `auth logout` also exits 0 when the provider has no stored
+  sign-in. They exit 1 when it failed, 2 for an unknown Model Provider or without a terminal, and
+  130 when you cancel before anything is saved.
+- Before the first question, they print on stderr the warnings that the TUI shows when it opens,
+  such as a Credentials File that other users can read or a Models File that cannot be parsed.
 - A Session that is open in the TUI uses the new Credentials File from its next Agent Run on.
 
 `/login` and `/logout` work only in the TUI. Any other Client gets a refusal that names `coding-agent

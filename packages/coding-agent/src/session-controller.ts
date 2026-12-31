@@ -2717,6 +2717,11 @@ export function createSessionController(options: SessionControllerOptions): Sess
     provider,
     thinkingLevel,
   }: Extract<SlashCommandLookup, { kind: "builtin" }>): HandlerReply<"session.submit"> {
+    // Checked before the run guard, so a Client that cannot sign in never hears "send this again
+    // once it ends" for a command that it will be refused then too.
+    if ((name === "login" || name === "logout") && options.logins === undefined) {
+      return failed(signInElsewhere(name));
+    }
     if (!isAllowedDuringRun(name) && active !== undefined) return refused("run_active");
     switch (name) {
       case "new":

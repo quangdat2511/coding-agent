@@ -452,7 +452,7 @@ class CredentialsFileUnreadable extends Error {}
 
 // Neither a path nor the file's text: only what kept the change from being made.
 function updateFailure(error: unknown): string {
-  if (error instanceof LoginChanged) return "The stored sign-in changed. Run /login again";
+  if (error instanceof LoginChanged) return "The stored sign-in changed. Sign in again";
   if (error instanceof SettingsStorageError) return `${FILE_NAME} ${error.fault}`;
   const code = errnoOf(error);
   return `${FILE_NAME} could not be changed${code === undefined ? "" : ` (${code})`}`;

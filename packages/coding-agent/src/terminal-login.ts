@@ -61,11 +61,12 @@ export async function runTerminalLogin(options: TerminalLoginOptions): Promise<E
     stderr(diagnostic(needsTerminal(command)));
     return 2;
   }
+  // Under "ask", as in the TUI: the file is read and never refused.
+  const credentialsFile = await readStartupCredentials(home, "ask");
   const startup = createProviderDirectoryStartup(options.credentials, {
     ...(options.redactor === undefined ? {} : { redactor: options.redactor }),
     ...(options.modelsFile === undefined ? {} : { modelsFile: options.modelsFile }),
-    // Under "ask", as in the TUI: the file is read and never refused.
-    credentialsFile: await readStartupCredentials(home, "ask"),
+    credentialsFile,
     launcher: options.launcher,
     home,
     approvalPolicy: "ask",
@@ -77,11 +78,22 @@ export async function runTerminalLogin(options: TerminalLoginOptions): Promise<E
     ...(options.loginRunners === undefined ? {} : { runners: options.loginRunners }),
   });
   const redact = startup.redactor.redact;
+  // What the TUI shows when it opens, such as a Credentials File that others can read or a Models
+  // File that cannot be parsed. A file error is not among the notices, because the TUI shows it as
+  // a problem of the Provider Directory.
+  const notices =
+    credentialsFile.status === "file_error"
+      ? [...startup.notices, credentialsFile.notice]
+      : startup.notices;
+  for (const notice of notices) stderr(diagnostic(redact(notice)));
+  const isKnown = (id: string) =>
+    startup.owner.reader.snapshot().providers.some((provider) => provider.id === id);
   return await signInOnTerminal({
     command,
     ...(args.provider === undefined ? {} : { provider: args.provider }),
     logins,
     prompts,
+    isKnown,
     error: (text) => stderr(diagnostic(redact(text))),
     say: (text) => prompts.say(redact(text)),
     ...(options.signal === undefined ? {} : { signal: options.signal }),
@@ -93,6 +105,8 @@ interface SignInOnTerminal {
   readonly provider?: string;
   readonly logins: ProviderLogins;
   readonly prompts: TerminalPrompts;
+  // Whether the Provider Directory lists the Model Provider.
+  readonly isKnown: (providerId: string) => boolean;
   readonly say: (text: string) => void;
   readonly error: (text: string) => void;
   readonly signal?: AbortSignal;
@@ -123,6 +137,12 @@ async function signInOnTerminal(options: SignInOnTerminal): Promise<ExitCode> {
     },
   });
   if (!started.ok) {
+    const known = options.provider !== undefined && options.isKnown(options.provider);
+    // A known provider with nothing to sign out of is already in the state that was asked for.
+    if (known && command === "logout") {
+      say(started.message);
+      return 0;
+    }
     error(started.message);
     return 2;
   }
