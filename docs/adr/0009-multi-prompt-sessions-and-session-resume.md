@@ -2385,8 +2385,8 @@ On 2026-12-30, [CDA-578](https://datn-fit-hcmus.atlassian.net/browse/CDA-578) am
 - **State** (§7.2): `ControllerState` gains `idle: boolean`, `run.itemIds?: string[]` and
   `extensionCommands?: { id, extensionId, command }[]`.
   - `idle` is true only when nothing runs or is about to start: no Agent Run, no Manual Compaction,
-    no Extension Command, no Extension Reload, no Virtual Model that is still picking, and no
-    Follow-up that starts next. A Follow-up starts next when Follow-ups are queued and none of the
+    no Extension Command, no Extension Reload, no wait for MCP Servers before a run (ADR 0025 §8),
+    no Virtual Model that is still picking, and no Follow-up that starts next. A Follow-up starts next when Follow-ups are queued and none of the
     reasons of `queue.waiting` holds, for example while the edit of the head Follow-up holds the
     queue after a success. A Follow-up, a `session.submit` or an Extension's message that
     triggers a turn counts too while its run is being prepared, for example while the `input`
@@ -2401,13 +2401,16 @@ On 2026-12-30, [CDA-578](https://datn-fit-hcmus.atlassian.net/browse/CDA-578) am
   command. A command that `run.cancel` aborted ends with no notice, because the person stopped it.
   A command that an Extension Reload or `session_shutdown` aborted and that threw counts as failed.
 - **`run.cancel` without a run id** (§7.3): `runId` is optional. There is no run id while only an
-  Extension Command runs, while a Virtual Model picks, or before `session.submit` has answered.
+  Extension Command runs, while the MCP Servers are waited for, while a Virtual Model picks, or
+  before `session.submit` has answered.
   - Without `runId`, the cancel stops whatever runs or is about to start. It aborts `ctx.signal` of
-    every running Extension Command, cancels the active Agent Run, ends the picking of a Virtual
-    Model, cancels a Manual Compaction and stops a Follow-up whose run is being prepared or that
+    every running Extension Command, cancels the active Agent Run, ends the wait for MCP Servers,
+    and the rebuild of the system prompt after it, ends the picking of a Virtual Model, cancels a
+    Manual Compaction and stops a Follow-up whose run is being prepared or that
     starts next, for example once the edit of the head Follow-up ends. A `session.submit` or an
-    Extension's message whose run is being prepared opens none and replies `failed`. A Follow-up whose run did not open goes back to the head of the queue with `waiting: "cancelled"`, as after a cancelled
-    run, and no Session notice. A Follow-up whose run an Extension Reload stopped from opening goes
+    Extension's message whose run is being prepared opens none and replies `failed`. A Follow-up
+    whose run did not open goes back to the head of the queue with `waiting: "cancelled"`, as after
+    a cancelled run, and no Session notice. A Follow-up whose run an Extension Reload stopped from opening goes
     back with `waiting: "failed"` and the notice of a refused start, because nothing moves the queue
     on after the reload. The reply is `ok` when something was stopped and `settled` when
     nothing was there.

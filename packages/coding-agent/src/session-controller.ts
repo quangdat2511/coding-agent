@@ -2166,7 +2166,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
       if (stopping || started.signal.aborted) return { ok: false, message: MCP_WAIT_CANCELLED };
       // The servers that connected meanwhile registered their tools.
       const synced = await syncSystemPromptForRun();
-      if (stopping) return { ok: false, message: MCP_WAIT_CANCELLED };
+      if (stopping || started.signal.aborted) return { ok: false, message: MCP_WAIT_CANCELLED };
       if (!synced.ok) return synced;
     } catch (error) {
       return { ok: false, message: messageOf(error) };
