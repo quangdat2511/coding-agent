@@ -340,7 +340,10 @@ The set of exit codes stays closed (ADR 0022 §1.1).
 - On Windows that is impossible: `SetStdHandle` changes nothing and `_dup2` breaks all output. There
   a guard in JavaScript catches `console.log`, `console.info` and `process.stdout.write`. It misses
   `Bun.write(Bun.stdout)`, `Bun.stdout.writer()`, `fs.writeSync(1)` and children with inherited
-  output. Our client therefore skips lines that are not JSON.
+  output.
+- On Windows each protocol line therefore also starts with a line end. Stray text without a line end
+  then becomes a line of its own, and cannot swallow the message after it. Our client skips empty
+  lines and lines that are not JSON.
 - `coding-agent acp` and one-shot mode do the same.
 
 #### 7.4 Crash
