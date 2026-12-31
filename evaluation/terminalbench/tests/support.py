@@ -694,53 +694,125 @@ def compacting_events(*, settled: bool = True) -> list[dict[str, Any]]:
     return events(*entries)
 
 
-# The replacement text that packages/coding-agent/src/compaction/tool-result-pruning.ts writes.
-PRUNED_CONTENT = (
-    "[This tool error was pruned to save context. It held 2400 characters. Its first and last"
-    " lines follow.]\nError: no such file\nexit code 1"
+# The Tool Results that the prune of `pruning_events` replaces. The error is over the 1,000
+# characters of a failed Tool Result and the read is over the 4,000 characters of a long one
+# (ADR 0013 §18.4).
+FAILED_OUTPUT = (
+    "Error: no such file: src/cli.py\n"
+    + "".join(f"  at load_module (src/loader.py:{line})\n" for line in range(40))
+    + "exit code 1"
+)
+LONG_OUTPUT = "".join(
+    f"def parse_argument_{index}(value):\n    return value.strip()\n\n" for index in range(120)
 )
 
 
-def pruning_events(*, settled: bool = True) -> list[dict[str, Any]]:
-    """An Agent Run that prunes Tool Results once, then summarizes once.
-
-    The first `threshold` compaction prunes one failed and one long Tool Result and sends no
-    request, so its completion has no usage. The second `threshold` compaction, after the next
-    Model Turn, summarizes as in `compacting_events`. With `settled` false the log ends before
-    `run_settled`, as the log of a killed process does.
-    """
-    result = agent_result(
-        drop=("verification",),
-        usage={"inputTokens": 3_400, "outputTokens": 140, "cachedInputTokens": 1_200},
-        lastSequence=16,
+def failed_replacement(content: str) -> str:
+    """`failedReplacement` of packages/coding-agent/src/compaction/tool-result-pruning.ts."""
+    lines = [line for line in content.splitlines() if line.strip()]
+    header = (
+        f"[This tool error was pruned to save context. It held {len(content)} characters."
+        " Its first and last lines follow.]"
     )
+    shown = lines if len(lines) == 1 else [lines[0], lines[-1]]
+    return "\n".join([header, *(line[:200] for line in shown)])
+
+
+def long_replacement(content: str) -> str:
+    """`longReplacement` of packages/coding-agent/src/compaction/tool-result-pruning.ts."""
+    left = len(content) - 1_500 - 500
+    return (
+        f"{content[:1_500]}\n[... {left} characters of this tool output were pruned to save"
+        f" context. ...]\n{content[-500:]}"
+    )
+
+
+def pruning_events(*, settled: bool = True) -> list[dict[str, Any]]:
+    """An Agent Run that prunes Tool Results once, then summarizes once, as Coding Agent logs it.
+
+    The first Model Turn calls `bash`, which fails with a long error, and `read`, which returns a
+    long file. Two more Model Turns with a Tool Call follow, so the Tool Results of the first turn
+    fall before the Protected Start (ADR 0013 §18.3). The `threshold` compaction before the fourth
+    Model Turn prunes both of them and sends no request, so its completion has no usage. The
+    `threshold` compaction before the fifth Model Turn summarizes as in `compacting_events`, and
+    the fifth Model Turn answers. With `settled` false the log ends before `run_settled`, as the
+    log of a killed process does.
+    """
+    turns = [f"model_turn-{index}" for index in range(1, 6)]
+    messages = [f"assistant_message-{index}" for index in range(1, 6)]
+
+    def tool_turn(
+        index: int, calls: list[tuple[str, str, str, str]], usage: dict[str, int]
+    ) -> list[tuple[str, dict[str, Any]]]:
+        """One Model Turn whose Tool Calls each have (provider id, name, arguments, outcome)."""
+        turn, message = turns[index], messages[index]
+        entries: list[tuple[str, dict[str, Any]]] = [
+            model_turn_started(turn, index),
+            assistant_message_started(turn, message),
+            assistant_message_completed(
+                message,
+                assistant_message(
+                    [tool_call_block(*call[:3]) for call in calls],
+                    finish="tool_call",
+                ),
+            ),
+        ]
+        for queue_index, (provider, name, arguments, _) in enumerate(calls):
+            core = f"tool_call-{provider}"
+            entries.append(tool_call_queued(turn, queue_index, core, provider, name, arguments))
+        for provider, name, _, content in calls:
+            core = f"tool_call-{provider}"
+            failed = name == "bash"
+            mutation = "mutating" if failed else "read_only"
+            entries.append(tool_execution_started(core, mutation=mutation))
+            entries.append(
+                tool_call_completed(
+                    core,
+                    "failed" if failed else "succeeded",
+                    result=tool_result(core, name, content, is_error=failed),
+                )
+            )
+        entries.append(model_turn_completed(turn, usage))
+        return entries
+
     entries = [
         run_started(),
-        model_turn_started(MODEL_TURN_1, 0),
-        assistant_message_started(MODEL_TURN_1, MESSAGE_1),
-        assistant_message_completed(
-            MESSAGE_1,
-            assistant_message(
-                [tool_call_block(PROVIDER_CALL_A, "read", '{"path": "src/parser.py"}')],
-                finish="tool_call",
-            ),
-        ),
-        tool_call_queued(
-            MODEL_TURN_1, 0, CALL_1, PROVIDER_CALL_A, "read", '{"path": "src/parser.py"}'
-        ),
-        tool_execution_started(CALL_1),
-        tool_call_completed(
-            CALL_1, "succeeded", result=tool_result(CALL_1, "read", "def parse(arguments):\n")
-        ),
-        model_turn_completed(
-            MODEL_TURN_1,
+        *tool_turn(
+            0,
+            [
+                ("provider_call_a", "bash", '{"command": "python src/cli.py"}', FAILED_OUTPUT),
+                ("provider_call_b", "read", '{"path": "src/parser.py"}', LONG_OUTPUT),
+            ],
             {"inputTokens": 1_200, "outputTokens": 40, "cachedInputTokens": 1_000},
         ),
+        *tool_turn(
+            1,
+            [("provider_call_c", "read", '{"path": "tests/test_parser.py"}', "def test():\n")],
+            {"inputTokens": 1_300, "outputTokens": 40},
+        ),
+        *tool_turn(
+            2,
+            [("provider_call_d", "read", '{"path": "src/loader.py"}', "def load_module():\n")],
+            {"inputTokens": 1_400, "outputTokens": 40},
+        ),
         compaction_started(1, "threshold"),
+        # The Transcript is the prompt, then an Assistant Message and its Tool Results for each
+        # Model Turn, so the Tool Results of the first turn are message 2. Failed ones go first.
         compaction_completed(
             1,
             "pruned",
-            pruned=[{"index": 2, "providerToolCallId": PROVIDER_CALL_A, "content": PRUNED_CONTENT}],
+            pruned=[
+                {
+                    "index": 2,
+                    "providerToolCallId": "provider_call_a",
+                    "content": failed_replacement(FAILED_OUTPUT),
+                },
+                {
+                    "index": 2,
+                    "providerToolCallId": "provider_call_b",
+                    "content": long_replacement(LONG_OUTPUT),
+                },
+            ],
             details={
                 "prunedFailed": 1,
                 "prunedLong": 1,
@@ -748,10 +820,11 @@ def pruning_events(*, settled: bool = True) -> list[dict[str, Any]]:
                 "contextTokensAfter": 21_000,
             },
         ),
-        model_turn_started(MODEL_TURN_2, 1),
-        assistant_message_started(MODEL_TURN_2, MESSAGE_2),
-        assistant_message_completed(MESSAGE_2, assistant_message([text_block(FINAL_TEXT)])),
-        model_turn_completed(MODEL_TURN_2, {"inputTokens": 1_300, "outputTokens": 40}),
+        *tool_turn(
+            3,
+            [("provider_call_e", "read", '{"path": "src/main.py"}', "def main():\n")],
+            {"inputTokens": 1_500, "outputTokens": 40},
+        ),
         compaction_started(2, "threshold"),
         compaction_completed(
             2,
@@ -759,10 +832,27 @@ def pruning_events(*, settled: bool = True) -> list[dict[str, Any]]:
             usage=COMPACTION_1_USAGE,
             details={"contextTokensBefore": 31_000, "contextTokensAfter": 2_000},
         ),
+        model_turn_started(turns[4], 4),
+        assistant_message_started(turns[4], messages[4]),
+        assistant_message_completed(messages[4], assistant_message([text_block(FINAL_TEXT)])),
+        model_turn_completed(turns[4], {"inputTokens": 1_600, "outputTokens": 40}),
     ]
     if settled:
+        result = agent_result(
+            drop=("verification",),
+            usage=PRUNING_RUN_USAGE,
+            lastSequence=len(entries) + 1,
+        )
         entries.append(run_settled(result))
     return events(*entries)
+
+
+# The usage of the five Model Turns and the one summary request of `pruning_events`.
+PRUNING_RUN_USAGE = {
+    "inputTokens": 1_200 + 1_300 + 1_400 + 1_500 + 1_600 + 900,
+    "outputTokens": 5 * 40 + 60,
+    "cachedInputTokens": 1_000 + 200,
+}
 
 
 # A file that a caller does not name keeps the fixture of a complete run; `None` leaves it out.

@@ -208,7 +208,7 @@ with and without compaction, add this flag to the job command:
 --ae CODING_AGENT_COMPACTION=false
 ```
 
-To compare runs with and without Tool Result pruning (ADR 0013 §18.11), which a trial does by
+To compare runs with and without Tool Result pruning (ADR 0013 §18.10), which a trial does by
 default, add this flag instead:
 
 ```sh

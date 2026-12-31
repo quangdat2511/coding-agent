@@ -112,7 +112,7 @@ class PopulateTrialContextTest(unittest.TestCase):
         # One prune and one summary compaction. Neither is a Model Turn.
         self.assertEqual(context.metadata["prunes"], 1)
         self.assertEqual(context.metadata["compactions"], 1)
-        self.assertEqual(context.metadata["model_turns"], 2)
+        self.assertEqual(context.metadata["model_turns"], 5)
 
     def test_names_compaction_off_from_run_json(self) -> None:
         compaction = {**run_record_data()["compaction"], "enabled": False}

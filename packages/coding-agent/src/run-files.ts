@@ -44,7 +44,7 @@ export interface RunCompactionRecord {
   readonly thresholdPercent: number;
   readonly outputReserve: number;
   readonly keptMessagesBudget: number;
-  // Whether a `threshold` compaction first plans a prune of Tool Results (ADR 0013 §18.11).
+  // Whether a `threshold` compaction first plans a prune of Tool Results (ADR 0013 §18.10).
   readonly toolResultPruning: boolean;
 }
 

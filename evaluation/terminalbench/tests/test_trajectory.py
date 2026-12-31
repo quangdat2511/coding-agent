@@ -244,9 +244,9 @@ class TrajectoryTest(unittest.TestCase):
 
         self.assertEqual(
             [step["source"] for step in data["steps"]],
-            ["system", "user", "agent", "agent", "agent", "agent"],
+            ["system", "user", "agent", "agent", "agent", "agent", "agent", "agent", "agent"],
         )
-        pruned, summary = trajectory.steps[3], trajectory.steps[5]
+        pruned, summary = trajectory.steps[5], trajectory.steps[7]
         self.assertEqual(pruned.message, "")
         self.assertIsNone(pruned.metrics)
         self.assertEqual(
@@ -263,7 +263,7 @@ class TrajectoryTest(unittest.TestCase):
             },
         )
         # The pruned Tool Results stay in the log and out of the step.
-        self.assertNotIn("prunedToolResults", data["steps"][3]["extra"]["compaction"])
+        self.assertNotIn("prunedToolResults", data["steps"][5]["extra"]["compaction"])
         self.assertEqual(summary.message, COMPACTION_SUMMARY)
         self.assertEqual(
             summary.extra,
@@ -286,7 +286,7 @@ class TrajectoryTest(unittest.TestCase):
         self.assert_validates(trajectory)
 
         self.assertEqual(
-            trajectory.steps[3].extra,
+            trajectory.steps[5].extra,
             {"compaction": {"reason": "threshold", "outcome": "pruned"}},
         )
 

@@ -284,6 +284,18 @@ describe("the compaction lines of the event log", () => {
 });
 
 describe("run.json and result.json records", () => {
+  it("keeps every compaction key of run.json when a credential is part of a key name", async () => {
+    await withTemporaryDirectory(async (directory) => {
+      const keyPart = (text: string): string => text.replaceAll("Pruning", "[redacted]");
+      const files = await openRunFiles(directory, run, keyPart);
+      await files.close();
+
+      const runJson = JSON.parse(await Bun.file(join(directory, "run.json")).text());
+
+      expect(runJson.compaction).toEqual(run.compaction);
+    });
+  });
+
   it("omits pricing from run.json and costUsd from result.json when unpriced", async () => {
     await withTemporaryDirectory(async (directory) => {
       const files = await openRunFiles(directory, run, redact);

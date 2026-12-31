@@ -1,4 +1,4 @@
-"""The launch contract of ADR 0005 §6, without Harbor."""
+"""The launch contract of ADR 0005 §6, and the Harbor env rules that `config.json` follows."""
 
 import re
 import unittest
