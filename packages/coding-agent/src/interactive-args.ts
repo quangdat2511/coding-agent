@@ -116,57 +116,85 @@ const fieldOf = new Map([
   [RESUME_SHORT_FLAG, "pickSession"] as const,
 ]);
 
-export const INTERACTIVE_USAGE = `usage: coding-agent [${agentRunFlagOf.provider} <provider>] [${agentRunFlagOf.model} <model-reference>] [${agentRunFlagOf.thinking} <level>]
-                    [${agentRunFlagOf.repoRoot} <dir>] [${WORKTREE_FLAG} [name]]
-                    [${CONTINUE_SHORT_FLAG} | ${CONTINUE_FLAG} | ${RESUME_SHORT_FLAG} | ${RESUME_FLAG} | ${SESSION_FLAG} <id>]
-                    [${EXTENSION_FLAG} <path>]... [${NO_EXTENSIONS_FLAG}]
-                    [${TRUST_PROJECT_FLAG} | ${NO_TRUST_PROJECT_FLAG}]
-                    [${TRUST_REPO_EXTENSIONS_FLAG}] [${TRUST_REPO_SETTINGS_FLAG}]
-                    [${PROMPT_TEMPLATE_FLAG} <path>]... [${NO_PROMPT_TEMPLATES_FLAG}]
-                    [${SKILL_FLAG} <path>]... [${NO_SKILLS_FLAG}]
-                    [${NO_MCP_FLAG}] [${TOOLS_FLAG} <list>]
+interface SessionFlagsOptions {
+  readonly picker: boolean;
+}
 
-${flagTable([
-  agentRunFlagHelp.thinking,
-  agentRunFlagHelp.provider,
-  [
-    agentRunFlagHelp.model[0],
-    `optional  ${agentRunFlagHelp.model[1]}; defaults to the Session's model`,
-  ],
-  agentRunFlagHelp.repoRoot,
-  [
-    `${WORKTREE_FLAG} [name]`,
-    "optional  work in a git worktree of its own, created or reopened by name",
-  ],
-  [
-    `${CONTINUE_SHORT_FLAG}, ${CONTINUE_FLAG}`,
-    `optional  reopen the newest Session of the Repository Root, or of ${WORKTREE_FLAG} <name>`,
-  ],
-  [
-    `${RESUME_SHORT_FLAG}, ${RESUME_FLAG}`,
-    "optional  start with the Session picker, to resume a Session of that root",
-  ],
-  [`${SESSION_FLAG} <id>`, "optional  reopen a Session by its id, or the start of it"],
-  extensionFlagHelp.extension,
-  extensionFlagHelp.noExtensions,
-  projectTrustFlagHelp.trustProject,
-  projectTrustFlagHelp.noTrustProject,
-  extensionFlagHelp.trustRepoExtensions,
-  trustRepoSettingsFlagHelp,
-  promptTemplateFlagHelp.promptTemplate,
-  promptTemplateFlagHelp.noPromptTemplates,
-  skillFlagHelp.skill,
-  skillFlagHelp.noSkills,
-  noMcpFlagHelp,
-  toolsFlagHelp,
-])}`;
+export function sessionFlagsUsage(command: string, { picker }: SessionFlagsOptions): string {
+  const start = `usage: ${command} `;
+  const sessionFlags = [
+    CONTINUE_SHORT_FLAG,
+    CONTINUE_FLAG,
+    ...(picker ? [RESUME_SHORT_FLAG, RESUME_FLAG] : []),
+    `${SESSION_FLAG} <id>`,
+  ];
+  const lines = [
+    `[${agentRunFlagOf.provider} <provider>] [${agentRunFlagOf.model} <model-reference>] [${agentRunFlagOf.thinking} <level>]`,
+    `[${agentRunFlagOf.repoRoot} <dir>] [${WORKTREE_FLAG} [name]]`,
+    `[${sessionFlags.join(" | ")}]`,
+    `[${EXTENSION_FLAG} <path>]... [${NO_EXTENSIONS_FLAG}]`,
+    `[${TRUST_PROJECT_FLAG} | ${NO_TRUST_PROJECT_FLAG}]`,
+    `[${TRUST_REPO_EXTENSIONS_FLAG}] [${TRUST_REPO_SETTINGS_FLAG}]`,
+    `[${PROMPT_TEMPLATE_FLAG} <path>]... [${NO_PROMPT_TEMPLATES_FLAG}]`,
+    `[${SKILL_FLAG} <path>]... [${NO_SKILLS_FLAG}]`,
+    `[${NO_MCP_FLAG}] [${TOOLS_FLAG} <list>]`,
+  ];
+  return `${start}${lines.join(`\n${" ".repeat(start.length)}`)}`;
+}
+
+export const sessionFlagsTable = ({ picker }: SessionFlagsOptions): string =>
+  flagTable([
+    agentRunFlagHelp.thinking,
+    agentRunFlagHelp.provider,
+    [
+      agentRunFlagHelp.model[0],
+      `optional  ${agentRunFlagHelp.model[1]}; defaults to the Session's model`,
+    ],
+    agentRunFlagHelp.repoRoot,
+    [
+      `${WORKTREE_FLAG} [name]`,
+      "optional  work in a git worktree of its own, created or reopened by name",
+    ],
+    [
+      `${CONTINUE_SHORT_FLAG}, ${CONTINUE_FLAG}`,
+      `optional  reopen the newest Session of the Repository Root, or of ${WORKTREE_FLAG} <name>`,
+    ],
+    ...(picker
+      ? [
+          [
+            `${RESUME_SHORT_FLAG}, ${RESUME_FLAG}`,
+            "optional  start with the Session picker, to resume a Session of that root",
+          ] as const,
+        ]
+      : []),
+    [`${SESSION_FLAG} <id>`, "optional  reopen a Session by its id, or the start of it"],
+    extensionFlagHelp.extension,
+    extensionFlagHelp.noExtensions,
+    projectTrustFlagHelp.trustProject,
+    projectTrustFlagHelp.noTrustProject,
+    extensionFlagHelp.trustRepoExtensions,
+    trustRepoSettingsFlagHelp,
+    promptTemplateFlagHelp.promptTemplate,
+    promptTemplateFlagHelp.noPromptTemplates,
+    skillFlagHelp.skill,
+    skillFlagHelp.noSkills,
+    noMcpFlagHelp,
+    toolsFlagHelp,
+  ]);
+
+export const INTERACTIVE_USAGE = `${sessionFlagsUsage("coding-agent", { picker: true })}
+
+${sessionFlagsTable({ picker: true })}`;
+
+const fieldOfWithoutPicker = new Map([...fieldOf].filter(([, field]) => field !== "pickSession"));
 
 export function parseInteractiveArgs(
   argv: readonly string[],
   cwd: string,
   platform: NodeJS.Platform = process.platform,
+  { picker }: SessionFlagsOptions = { picker: true },
 ): ParseInteractiveArgsResult {
-  const read = readFlags(argv, fieldOf, {
+  const read = readFlags(argv, picker ? fieldOf : fieldOfWithoutPicker, {
     optionalValue: new Set([WORKTREE_FLAG]),
     valueless: new Set([
       CONTINUE_FLAG,

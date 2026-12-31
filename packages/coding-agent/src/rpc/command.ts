@@ -1,0 +1,66 @@
+import type { ExitCode } from "../exit-codes.ts";
+import {
+  type ComposedSession,
+  type OpenSessionOptions,
+  openSession,
+  type SessionRefusal,
+} from "../open-session.ts";
+import type { ProviderDirectoryStartup } from "../provider-directory.ts";
+import type { RpcArgs } from "../rpc-args.ts";
+import { protocolLines, type StandardOutput } from "../standard-output.ts";
+import { closedWorktreeLine } from "../worktree-removal.ts";
+import type { InitializeParams } from "./protocol.ts";
+import { serveRpc } from "./serve.ts";
+
+export interface RpcOptions
+  extends Pick<OpenSessionOptions, "cwd" | "env" | "launcher" | "signal" | "credentials"> {
+  readonly args: RpcArgs;
+  readonly input: ReadableStream<Uint8Array>;
+  readonly output: StandardOutput;
+  readonly stderr: (text: string) => void;
+  readonly isTerminal: boolean;
+  readonly onEnding: () => void;
+}
+
+const EXPECTS_PROGRAM =
+  "coding-agent rpc expects a program that speaks JSON-RPC on standard input and output; " +
+  "to work in this terminal, run coding-agent\n";
+
+export async function runRpc(
+  { input, output, stderr, isTerminal, onEnding, ...options }: RpcOptions,
+  startup?: ProviderDirectoryStartup,
+): Promise<ExitCode> {
+  if (isTerminal) stderr(EXPECTS_PROGRAM);
+  let opened: ComposedSession | SessionRefusal | undefined;
+
+  async function open({ dialogs }: InitializeParams) {
+    opened = await openSession(
+      {
+        ...options,
+        onProgress: (message) => stderr(`${message}\n`),
+        waitForMcp: { signIn: true },
+        textFields: dialogs,
+      },
+      startup,
+    );
+    return opened;
+  }
+
+  let refused = false;
+  try {
+    const end = await serveRpc({
+      input,
+      output: protocolLines(output),
+      open,
+      signal: options.signal,
+      onEnding,
+    });
+    refused = end.outcome === "refused";
+  } catch (error) {
+    if (output.failure() === undefined) throw error;
+  }
+  const line = closedWorktreeLine(opened?.ok ? (await opened.close()).worktree : opened?.worktree);
+  if (line !== undefined) stderr(`${line}\n`);
+  if (options.signal.aborted) return 130;
+  return refused || output.failure() === "failed" ? 2 : 0;
+}

@@ -713,17 +713,49 @@ run or in a `compaction` record, replaces the Transcript with its summary and th
 would send the replaced messages again. The listing reads lines without folding them, so it shows
 such a Session as usable until its resume is refused. Only a bug or a hand edit writes such a line.
 
+## Driving a Session from a program
+
+`coding-agent rpc` runs RPC mode, in which another program drives one Session. The two speak
+JSON-RPC 2.0, one message per line, on standard input and output
+([ADR 0025](../../docs/adr/0025-rpc-mode.md)). It takes every flag of the TUI except `--resume`,
+which opens the Session picker, and connects to [MCP Servers](#mcp-servers) like the TUI. It answers
+requests today, and does not report the progress of a run (`session.update`) yet.
+
+- **Keep standard input open until the run is done.** Closing it cancels the run and ends the
+  Session.
+- **Always read standard error.** It carries the notices and everything that is not the protocol,
+  and a full pipe can block Coding Agent.
+- **Skip empty lines and lines that are not JSON.** On macOS and Linux, standard output carries only
+  the protocol: what an Extension or a child process prints goes to standard error. On Windows, some
+  printed text can still reach standard output, so there each protocol line also starts with a line
+  end.
+- **On Windows, start the compiled `coding-agent.exe` by its full path.** The bin entry does not
+  start there.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | standard input ended, `/quit`, or the program closed its end of standard output, which Coding Agent notices at its next message |
+| 2 | invalid invocation or configuration, a refused `initialize`, or standard output that cannot be written, for example on a full disk |
+| 130 | ended by a signal, or the shutdown took 8 seconds, whatever started it |
+| 70 | internal Coding Agent error, with a Crash Log |
+
+Each of these endings cancels a run that is still going, saves the Session and releases its lock,
+except a crash, a second signal and the 8 second limit. The next open of such a Session marks the
+run as interrupted. With `--worktree`, exit code 0 cleans the Worktree up as a Quit does and says so
+on standard error, and a signal keeps it. On Windows, no signal handler runs: `SIGTERM` ends
+the process at once.
+
 ## Settings Files
 
 Coding Agent reads up to two Settings Files, each holding one JSON object
 ([ADR 0016](../../docs/adr/0016-settings-manager.md)):
 
 - The **Global Settings File** is your own: `~/.coding-agent/settings.json`, or `settings.json` in
-  `CODING_AGENT_HOME` when that variable is set. Both entry points read it.
+  `CODING_AGENT_HOME` when that variable is set. Every entry point reads it.
 - The **Repository Settings File** is `.coding-agent/settings.json` in the Repository Root, which
-  under `--worktree` is the Worktree. Only the interactive path reads it, and only in a repository
-  that [Project Trust](#running-interactively) trusts, or with `--trust-repo-settings`. Otherwise the
-  Session view says that the file was skipped.
+  under `--worktree` is the Worktree. The interactive path and `coding-agent rpc` read it, and only
+  in a repository that [Project Trust](#running-interactively) trusts, or with
+  `--trust-repo-settings`. Otherwise the Session view says that the file was skipped.
   `coding-agent run` never looks for it.
 
 Settings usually take the first valid value of the environment variable, the trusted Repository
@@ -1191,8 +1223,8 @@ says.
 
 ## MCP Servers
 
-The Full-screen TUI connects to Model Context Protocol servers and offers their tools to the model
-([ADR 0021](../../docs/adr/0021-mcp.md)). The Built-in Extension `builtin:mcp` in
+The Full-screen TUI and `coding-agent rpc` connect to Model Context Protocol servers and offer their
+tools to the model ([ADR 0021](../../docs/adr/0021-mcp.md)). The Built-in Extension `builtin:mcp` in
 `src/mcp/extension.ts` does this. `coding-agent run` never reads an MCP Configuration File.
 
 Servers are declared under `mcpServers` in `<CODING_AGENT_HOME>/mcp.json`, and in

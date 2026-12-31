@@ -45,3 +45,24 @@ it("enforces the 8 second ceiling even after startup", () => {
   expect(forced).toBe(true);
   cancellation.stopListening();
 });
+
+it("starts the same ceiling without a signal, and only once", () => {
+  const target = new EventEmitter();
+  const scheduled: number[] = [];
+  const cancellation = listenForCancellation(
+    true,
+    () => {},
+    target,
+    "linux",
+    (action, ms) => {
+      scheduled.push(ms);
+      return setTimeout(action, ms);
+    },
+  );
+  cancellation.limitShutdown();
+  target.emit("SIGTERM", "SIGTERM");
+  cancellation.limitShutdown();
+  expect(scheduled).toEqual([8000]);
+  expect(cancellation.signal.aborted).toBe(true);
+  cancellation.stopListening();
+});

@@ -152,7 +152,7 @@ import type { ProjectTrust } from "./trust/project-trust.ts";
 import { createVirtualModelRouter } from "./virtual-model-routing.ts";
 import { gitThrough, type OpenedWorktree, openWorktree } from "./worktree.ts";
 import {
-  type CleanupResult,
+  type ClosedWorktree,
   cleanUpWorktree,
   removalGuardFor,
   waitForRemoval,
@@ -272,13 +272,6 @@ export type SessionRefusalCode =
   | "prepare_failed";
 
 // The Worktree of a Session that ended.
-export interface ClosedWorktree {
-  readonly name: string;
-  readonly path: string;
-  // What cleanup did (ADR 0009 §6.8). Left out when the Worktree was kept without a look.
-  readonly cleanup?: CleanupResult;
-}
-
 export interface SessionRefusal {
   readonly ok: false;
   readonly code: SessionRefusalCode;

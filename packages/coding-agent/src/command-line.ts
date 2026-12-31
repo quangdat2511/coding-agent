@@ -10,6 +10,7 @@ import {
   parseInteractiveArgs,
 } from "./interactive-args.ts";
 import { MODELS_COMMAND, MODELS_USAGE, type ModelsArgs, parseModelsArgs } from "./models-args.ts";
+import { parseRpcArgs, RPC_COMMAND, RPC_USAGE, type RpcArgs } from "./rpc-args.ts";
 import { parseRunArgs, type RunArgs, USAGE } from "./run-args.ts";
 import {
   parseSessionsArgs,
@@ -24,6 +25,7 @@ export type CommandLineError = UsageError & { readonly usage: string };
 export type ParseCommandLineResult =
   | { readonly ok: true; readonly command: "run"; readonly args: RunArgs }
   | { readonly ok: true; readonly command: "interactive"; readonly args: InteractiveArgs }
+  | { readonly ok: true; readonly command: "rpc"; readonly args: RpcArgs }
   | { readonly ok: true; readonly command: "sessions"; readonly args: SessionsArgs }
   | { readonly ok: true; readonly command: "export"; readonly args: ExportArgs }
   | { readonly ok: true; readonly command: "models"; readonly args: ModelsArgs }
@@ -31,7 +33,7 @@ export type ParseCommandLineResult =
   | { readonly ok: true; readonly command: "help"; readonly usage: string }
   | CommandLineError;
 
-export const COMMAND_LINE_USAGE = `${INTERACTIVE_USAGE}\n\n${USAGE}\n\n${SESSIONS_USAGE}\n\n${EXPORT_USAGE}\n\n${MODELS_USAGE}\n\n${AUTH_USAGE}`;
+export const COMMAND_LINE_USAGE = `${INTERACTIVE_USAGE}\n\n${RPC_USAGE}\n\n${USAGE}\n\n${SESSIONS_USAGE}\n\n${EXPORT_USAGE}\n\n${MODELS_USAGE}\n\n${AUTH_USAGE}`;
 
 export function parseCommandLine(
   argv: readonly string[],
@@ -44,6 +46,15 @@ export function parseCommandLine(
     return parsed.ok
       ? { ok: true, command: "interactive", args: parsed.args }
       : { ...parsed, usage: COMMAND_LINE_USAGE };
+  }
+  if (first === RPC_COMMAND) {
+    if (rest.length === 1 && rest[0] === "--help") {
+      return { ok: true, command: "help", usage: RPC_USAGE };
+    }
+    const parsed = parseRpcArgs(rest, cwd, platform);
+    return parsed.ok
+      ? { ok: true, command: "rpc", args: parsed.args }
+      : { ...parsed, usage: RPC_USAGE };
   }
   if (first === SESSIONS_COMMAND) {
     const parsed = parseSessionsArgs(rest, cwd);

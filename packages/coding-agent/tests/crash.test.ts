@@ -133,6 +133,22 @@ it("keeps schema enums valid when a short secret overlaps a command", async () =
     });
   }));
 
+it.each([
+  ["interactive", "interactive"],
+  ["run", "headless"],
+  ["rpc", "rpc"],
+  ["acp", "acp"],
+  ["one-shot", "one-shot"],
+  ["sessions", "cli"],
+] as const)("logs the entry mode of %s as %s", async (command, entryMode) =>
+  withTemporaryDirectory(async (home) => {
+    writeCrashLog({ ...context(home), command }, "mainCatch", new Error("oops"));
+    const logs = join(home, "logs");
+    const record = JSON.parse(readFileSync(join(logs, readdirSync(logs)[0] ?? ""), "utf8"));
+    expect(record).toMatchObject({ runtime: { entryMode, subcommand: command } });
+  }),
+);
+
 it.skipIf(noSignalHandlers)(
   "forces shutdown on a second signal during stalled startup",
   async () => {

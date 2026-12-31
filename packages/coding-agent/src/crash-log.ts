@@ -9,12 +9,26 @@ import { type Redact, sanitizeStage3, withoutControls } from "./diagnostics.ts";
 import { createOwnerOnlyFile } from "./files.ts";
 import { shownPath } from "./session-lock.ts";
 
+type Command =
+  | Extract<ParseCommandLineResult, { ok: true }>["command"]
+  | "version"
+  | "acp"
+  | "one-shot";
+
+const ENTRY_MODES: Readonly<Partial<Record<Command, string>>> = {
+  interactive: "interactive",
+  run: "headless",
+  rpc: "rpc",
+  acp: "acp",
+  "one-shot": "one-shot",
+};
+
 export interface CrashContext {
   readonly home: string;
   repoRoot: string;
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly redact: Redact;
-  command?: Extract<ParseCommandLineResult, { ok: true }>["command"] | "version";
+  command?: Command;
   flags?: { profile: "terminalbench" | "default"; approvalPolicy: "ask" | "auto-approve" };
 }
 
@@ -155,8 +169,7 @@ export function writeCrashLog(
         arch: process.arch,
         pid: process.pid,
         isCompiledBinary: BUILD_INFO.commit !== null,
-        entryMode:
-          command === "interactive" ? "interactive" : command === "run" ? "headless" : "cli",
+        entryMode: (command && ENTRY_MODES[command]) ?? "cli",
         subcommand: command,
         flags: flags ?? {},
         repoRootBasename: bounded(clean(basename(repoRoot)), 256),

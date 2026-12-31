@@ -65,6 +65,11 @@ export const RUNTIME_IMPORT_ENTRIES: readonly RuntimeImportEntry[] = [
     path: "packages/coding-agent/src/open-session.ts",
     forbidden: [TUI_MAIN_ENTRY, RENDERER],
   },
+  {
+    name: "coding-agent rpc path",
+    path: "packages/coding-agent/src/rpc/command.ts",
+    forbidden: [TUI_MAIN_ENTRY, RENDERER],
+  },
 ];
 
 interface RuntimeImport {

@@ -1,6 +1,6 @@
 #!/usr/bin/env -S bun --no-env-file --config=/dev/null --no-install
-// Usage errors are decided before any configuration I/O. Headless `run` and the interactive
-// entry point open Agent Runs. `sessions`, `export` and `models` dispatch to separate CLI commands.
+// Usage errors are decided before any configuration I/O. Headless `run`, the interactive entry point
+// and `rpc` open Agent Runs. `sessions`, `export` and `models` dispatch to separate CLI commands.
 import { resolve } from "node:path";
 import { isatty } from "node:tty";
 import { errnoOf } from "@coding-agent/tools";
@@ -9,7 +9,7 @@ import { runAuthCheck } from "./auth-command.ts";
 import { BUILD_INFO, formatVersion } from "./build-info.ts";
 import { listenForCancellation } from "./cancellation.ts";
 import { createConfiguredChildLauncher } from "./child-launcher.ts";
-import { parseCommandLine } from "./command-line.ts";
+import { type ParseCommandLineResult, parseCommandLine } from "./command-line.ts";
 import { installCrashBoundary } from "./crash-boundary.ts";
 import type { CrashContext } from "./crash-log.ts";
 import { readProviderLoginStatuses, readStartupCredentials } from "./credentials-file.ts";
@@ -29,6 +29,7 @@ import {
 } from "./run-config.ts";
 import { printSessions } from "./sessions-command.ts";
 import { codingAgentHome } from "./sessions-folder.ts";
+import { READER_CLOSED_CODES, takeStandardOutput } from "./standard-output.ts";
 import { runTerminalLogin } from "./terminal-login.ts";
 import { gitThrough } from "./worktree.ts";
 
@@ -42,6 +43,11 @@ const context: CrashContext = {
   redact: redactor.redact,
 };
 const boundary = installCrashBoundary(context);
+const commandLine = parseCommandLine(process.argv.slice(2), cwd);
+if (commandLine.ok) context.command = commandLine.command;
+const protocolOutput =
+  commandLine.ok && commandLine.command === "rpc" ? takeStandardOutput() : undefined;
+const closedCodes = protocolOutput === undefined ? new Set(["EPIPE"]) : READER_CLOSED_CODES;
 
 // Process streams can fail by throwing, reporting a callback error, or emitting an error.
 function trackedWriter(stream: NodeJS.WriteStream) {
@@ -70,23 +76,24 @@ function trackedWriter(stream: NodeJS.WriteStream) {
     written: async (): Promise<ExitCode | undefined> => {
       await last;
       // A pending write can report a disconnected terminal after Ink has unmounted.
-      if (interactiveCancellation?.signal.aborted) {
+      if (sessionCancellation?.signal.aborted) {
         failures.delete("EIO");
         failures.delete("ENOTCONN");
       }
       if (failures.size === 0) return undefined;
-      return [...failures].every((code) => code === "EPIPE") ? 0 : 2;
+      return [...failures].every((code) => closedCodes.has(code)) ? 0 : 2;
     },
   };
 }
 
 let headlessFailure: { error: unknown } | undefined;
-let interactiveCancellation: ReturnType<typeof listenForCancellation> | undefined;
+let sessionCancellation: ReturnType<typeof listenForCancellation> | undefined;
 const stdout = trackedWriter(process.stdout);
 const stderr = trackedWriter(process.stderr);
 
 async function main(
   argv: readonly string[],
+  parsed: ParseCommandLineResult,
   cwd: string,
   env: Readonly<Record<string, string | undefined>>,
 ): Promise<ExitCode> {
@@ -97,23 +104,22 @@ async function main(
     stdout.write(`${formatVersion(BUILD_INFO)}\n`);
     return 0;
   }
-  const parsed = parseCommandLine(argv, cwd);
   if (!parsed.ok) {
     const redact = redactorOfFlagDiagnostics(initialCredentials);
     stderr.write(`${diagnostic(redact(parsed.message))}\n${parsed.usage}\n`);
     return 2;
   }
-  context.command = parsed.command;
   if (parsed.command === "help") {
     stdout.write(`${parsed.usage}\n`);
     return 0;
   }
   // Cover interactive startup too, including a stall before the TUI can accept input.
+  const savesSession = parsed.command === "interactive" || parsed.command === "rpc";
+  if (savesSession) sessionCancellation = listenForCancellation(true, boundary.force);
   if (parsed.command === "interactive") {
-    interactiveCancellation = listenForCancellation(true, boundary.force);
     // Bun can deliver SIGHUP before a failed write, then throw a code-less errno 5 from
     // Ink's setRawMode(false). Probe the live descriptor before graceful unmount starts.
-    interactiveCancellation.signal.addEventListener(
+    sessionCancellation?.signal.addEventListener(
       "abort",
       () => {
         if (process.platform !== "win32" && !isatty(1)) boundary.terminalLost();
@@ -127,7 +133,7 @@ async function main(
     context.flags = { profile: parsed.args.profile, approvalPolicy: parsed.args.approvalPolicy };
   let modelsFile: ModelsFileResult | undefined;
   if (
-    parsed.command === "interactive" ||
+    savesSession ||
     parsed.command === "run" ||
     parsed.command === "models" ||
     parsed.command === "auth"
@@ -167,7 +173,7 @@ async function main(
     );
   }
   const credentialsFile =
-    parsed.command === "run" || parsed.command === "interactive"
+    parsed.command === "run" || savesSession
       ? await readStartupCredentials(
           home,
           parsed.command === "run" ? parsed.args.approvalPolicy : "ask",
@@ -271,7 +277,7 @@ async function main(
       process.off("SIGINT", cancel).off("SIGTERM", cancel);
     }
   }
-  const cancellation = interactiveCancellation ?? listenForCancellation(false, boundary.force);
+  const cancellation = sessionCancellation ?? listenForCancellation(false, boundary.force);
   try {
     const providerDirectory = createProviderDirectoryStartup(credentials, {
       redactor,
@@ -301,6 +307,25 @@ async function main(
         providerDirectory,
       );
     }
+    if (parsed.command === "rpc") {
+      if (protocolOutput === undefined) throw new Error("standard output was not taken");
+      const { runRpc } = await import("./rpc/command.ts");
+      return await runRpc(
+        {
+          args: parsed.args,
+          cwd,
+          env,
+          input: Bun.stdin.stream(),
+          output: protocolOutput,
+          stderr: stderr.write,
+          launcher: children.launcher,
+          signal: cancellation.signal,
+          isTerminal: Boolean(process.stdin.isTTY),
+          onEnding: cancellation.limitShutdown,
+        },
+        providerDirectory,
+      );
+    }
     const { exitCode } = await runHeadlessWithDirectory(
       {
         args: parsed.args,
@@ -319,11 +344,11 @@ async function main(
     );
     return exitCode;
   } finally {
-    if (!interactiveCancellation) cancellation.stopListening();
+    if (!sessionCancellation) cancellation.stopListening();
   }
 }
 
-const exitCode = await main(process.argv.slice(2), cwd, process.env).catch((error) =>
+const exitCode = await main(process.argv.slice(2), commandLine, cwd, process.env).catch((error) =>
   boundary.fatal(error),
 );
 // Work that outlived the Agent Result would hold the process open, so it exits once its output is
@@ -331,11 +356,12 @@ const exitCode = await main(process.argv.slice(2), cwd, process.env).catch((erro
 const [stdoutFailure, stderrFailure] = await Promise.all([stdout.written(), stderr.written()]);
 if (exitCode === 70)
   boundary.fatal(headlessFailure ? headlessFailure.error : new Error("Internal failure"));
-interactiveCancellation?.stopListening();
-process.exit(
-  stdoutFailure === 2 || stderrFailure === 2
-    ? 2
-    : interactiveCancellation?.signal.aborted
-      ? 130
-      : (stdoutFailure ?? stderrFailure ?? exitCode),
-);
+sessionCancellation?.stopListening();
+process.exit(finalExitCode());
+
+function finalExitCode(): ExitCode {
+  if (stdoutFailure === 2 || stderrFailure === 2) return 2;
+  if (sessionCancellation?.signal.aborted) return 130;
+  if (protocolOutput !== undefined) return exitCode;
+  return stdoutFailure ?? stderrFailure ?? exitCode;
+}

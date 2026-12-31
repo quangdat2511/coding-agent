@@ -31,6 +31,8 @@ export interface ServeRpcOptions {
   readonly output: WritableStream<Uint8Array>;
   readonly open: (params: InitializeParams) => Promise<RpcSession | SessionRefusal>;
   readonly updatesOf?: UpdatesOf;
+  readonly signal?: AbortSignal;
+  readonly onEnding?: () => void;
 }
 
 export type RpcEnd =
@@ -52,12 +54,19 @@ export async function serveRpc(options: ServeRpcOptions): Promise<RpcEnd> {
   const reader = options.input.getReader();
   const failed = Promise.withResolvers<never>();
   const refused = Promise.withResolvers<RpcEnd>();
+  const stopped = Promise.withResolvers<void>();
   const outbox = createOutbox(options.output, failed.reject);
   const answering = new Set<Promise<void>>();
   let session: RpcSession | undefined;
   let opening: Promise<void> | undefined;
   let lastSubmit: Promise<void> = Promise.resolve();
-  let ended = false;
+  let ending = false;
+
+  function startEnding(): void {
+    if (ending) return;
+    ending = true;
+    options.onEnding?.();
+  }
 
   const refuse = (id: RpcId, message: string, data: RpcRefusals[RpcMethod]) =>
     outbox.reply({ jsonrpc: "2.0", id, error: { code: 1, message, data } });
@@ -93,6 +102,7 @@ export async function serveRpc(options: ServeRpcOptions): Promise<RpcEnd> {
     session = opened;
     const { controller } = opened;
     if (options.updatesOf !== undefined) forwardUpdates(controller, options.updatesOf);
+    void controller.quitRequested.then(stopped.resolve);
     const state = controller.state();
     const result: InitializeResult = {
       protocolVersion: RPC_PROTOCOL_VERSION,
@@ -139,13 +149,18 @@ export async function serveRpc(options: ServeRpcOptions): Promise<RpcEnd> {
     return lastSubmit;
   }
 
-  async function readAll(): Promise<undefined> {
+  async function readAll(): Promise<void> {
     for await (const line of readLines(reader)) {
-      if (ended) return;
+      if (ending) return;
       const answered = answer(readRequest(line));
       answering.add(answered);
       answered.then(() => answering.delete(answered), failed.reject);
     }
+  }
+
+  async function untilEnd(): Promise<undefined> {
+    await Promise.race([readAll(), stopped.promise]);
+    startEnding();
     await opening;
   }
 
@@ -156,19 +171,28 @@ export async function serveRpc(options: ServeRpcOptions): Promise<RpcEnd> {
   }
 
   async function serve(): Promise<RpcEnd> {
-    const end = (await Promise.race([readAll(), refused.promise])) ?? (await close());
+    const end = (await Promise.race([untilEnd(), refused.promise])) ?? (await close());
+    startEnding();
     await outbox.flush();
     return end;
   }
 
+  const stop = () => {
+    const reason: unknown = options.signal?.reason;
+    session?.controller.stop(typeof reason === "string" ? reason : undefined);
+    stopped.resolve();
+  };
+  if (options.signal?.aborted) stop();
+  options.signal?.addEventListener("abort", stop, { once: true });
   try {
     return await Promise.race([serve(), failed.promise]);
   } catch (error) {
+    startEnding();
     await opening?.catch(() => undefined);
     await session?.close();
     throw error;
   } finally {
-    ended = true;
+    options.signal?.removeEventListener("abort", stop);
     reader.cancel().catch(() => undefined);
   }
 }
