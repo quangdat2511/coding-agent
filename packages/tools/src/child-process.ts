@@ -31,8 +31,6 @@ export function withDefaultEnvironment(
   return result;
 }
 
-const TASKKILL_LIMIT_MS = 5_000;
-
 export type ChildProcess = Bun.Subprocess<"ignore", "pipe", "pipe">;
 
 export interface ChildProcessLauncher {
@@ -43,6 +41,45 @@ export interface ChildProcessLauncher {
 export type CreateChildProcessLauncherResult =
   | { readonly ok: true; readonly launcher: ChildProcessLauncher }
   | Extract<CreateChildEnvironmentResult, { ok: false }>;
+
+const TASKKILL_LIMIT_MS = 5_000;
+
+type RunToEnd = (
+  command: string[],
+  options: {
+    readonly env: Record<string, string | undefined>;
+    readonly timeout: number;
+    readonly windowsHide: true;
+    readonly stdio: ["ignore", "ignore", "ignore"];
+  },
+) => { readonly success: boolean };
+
+// Windows ends each direct child with this process, and taskkill no longer finds its tree then.
+export function endWindowsTrees(
+  children: readonly Pick<ChildProcess, "pid" | "kill">[],
+  env: Record<string, string | undefined>,
+  run: RunToEnd = Bun.spawnSync,
+): void {
+  const pids = children.flatMap(({ pid }) => ["/PID", String(pid)]);
+  try {
+    const { success } = run([taskkillExecutable(process.env), "/T", "/F", ...pids], {
+      env,
+      timeout: TASKKILL_LIMIT_MS,
+      windowsHide: true,
+      stdio: ["ignore", "ignore", "ignore"],
+    });
+    if (success) return;
+  } catch {
+    // taskkill did not start; end the direct children below.
+  }
+  for (const child of children) {
+    try {
+      child.kill();
+    } catch {
+      // Already gone. Continue with the other children.
+    }
+  }
+}
 
 /** The only process launch point in tools; callers cannot replace the child environment. */
 export function createChildProcessLauncher(
@@ -56,41 +93,29 @@ export function createChildProcessLauncher(
     ok: true,
     launcher: {
       terminateAll() {
+        const windowsTrees: ChildProcess[] = [];
         for (const [child, grouped] of live) {
           live.delete(child);
           if (child.exitCode !== null || child.signalCode !== null) continue;
+          if (process.platform === "win32") {
+            windowsTrees.push(child);
+            continue;
+          }
           try {
-            if (process.platform === "win32") {
+            if (grouped) {
               try {
-                // Windows ends the direct child with this process, and its tree is lost to taskkill then.
-                const { success } = Bun.spawnSync(
-                  [taskkillExecutable(process.env), "/T", "/F", "/PID", String(child.pid)],
-                  {
-                    windowsHide: true,
-                    stdio: ["ignore", "ignore", "ignore"],
-                    env: configured.build(process.env),
-                    timeout: TASKKILL_LIMIT_MS,
-                  },
-                );
-                if (!success) child.kill();
+                process.kill(-child.pid, "SIGKILL");
+                continue;
               } catch {
-                child.kill();
+                // The group may not have been established yet.
               }
-            } else {
-              if (grouped) {
-                try {
-                  process.kill(-child.pid, "SIGKILL");
-                  continue;
-                } catch {
-                  // The group may not have been established yet.
-                }
-              }
-              process.kill(child.pid, "SIGKILL");
             }
+            process.kill(child.pid, "SIGKILL");
           } catch {
             // Already gone or inaccessible. Continue reaping the other children.
           }
         }
+        if (windowsTrees.length > 0) endWindowsTrees(windowsTrees, configured.build(process.env));
       },
       launch: (command, options) => {
         const parent = withDefaultEnvironment(process.env, options?.defaultEnv, process.platform);

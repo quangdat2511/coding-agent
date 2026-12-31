@@ -160,11 +160,11 @@ This record consolidates the `#21` decisions of
   exposing a synchronous, idempotent `terminateAll()`:
   - **POSIX**: `process.kill(-pid, "SIGKILL")` for `detached: true` process groups, falling back to
     `process.kill(pid, "SIGKILL")`, ignoring `ESRCH`.
-  - **Windows**: a synchronous
-    `Bun.spawnSync([taskkill, "/T", "/F", "/PID", String(pid)], { stdio: "ignore", windowsHide: true })`
-    of at most 5 s, with `child.kill()` fallback. Coding Agent exits right after it, and Windows
-    then ends the direct child at once, so a `taskkill` that nobody waits for no longer finds the
-    tree.
+  - **Windows**: one synchronous
+    `Bun.spawnSync([taskkill, "/T", "/F", "/PID", "11", "/PID", "22"], { stdio: "ignore", windowsHide: true })`
+    for all children, of at most 5 s in all, with `child.kill()` fallback. Coding Agent exits right
+    after it, and Windows then ends the direct children at once, so a `taskkill` that nobody waits
+    for no longer finds their trees.
 - `terminateAll()` is invoked on fatal crash, dead-TTY exit, forced signal exit, and
   `process.on("exit")`.
 - Always exit via `process.exit(code)` (never `_exit`) so `SessionLock.release()` and
