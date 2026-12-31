@@ -1,19 +1,19 @@
 import { randomBytes } from "node:crypto";
 import { lstatSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
-import { homedir, hostname, release, userInfo } from "node:os";
+import { hostname, release, userInfo } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { errnoOf } from "@coding-agent/tools";
+import { errnoOf, normalizeWindowsShellPath } from "@coding-agent/tools";
 import type { BugReportArgs } from "./bug-report-args.ts";
 import { BUILD_INFO } from "./build-info.ts";
-import { bounded, terminalEnv } from "./crash-log.ts";
+import { bounded, diagnosticSanitizer, terminalEnv } from "./crash-log.ts";
 import { readCredentialsFile } from "./credentials-file.ts";
-import { createAddOnlyRedactor, diagnostic, type Redact, withoutControls } from "./diagnostics.ts";
+import { createAddOnlyRedactor, diagnostic, type Redact } from "./diagnostics.ts";
 import type { ExitCode } from "./exit-codes.ts";
 import { createOwnerOnlyFile } from "./files.ts";
 import { readKeybindingsFile } from "./keybindings-file.ts";
 import { readMcpAuthStore } from "./mcp/auth-store.ts";
-import { readModelsFile } from "./models-file.ts";
+import { type ModelsFileResult, readModelsFile } from "./models-file.ts";
 import {
   type DiagnosticStoreSnapshot,
   fromKeybindingsFileNotice,
@@ -113,7 +113,7 @@ export interface SettingsInput {
   readonly repoRaw?: Readonly<SettingsObject>;
 }
 
-export interface WriteDebugLogOptions {
+interface DiagnosticFileOptions {
   readonly home: string;
   readonly repoRoot: string;
   readonly env: Readonly<Record<string, string | undefined>>;
@@ -123,34 +123,26 @@ export interface WriteDebugLogOptions {
   readonly settings?: SettingsInput;
   readonly tui?: TuiStateSnapshot;
   readonly session?: SessionSummary;
-  readonly telemetry?: TelemetryDebugStatus;
   readonly now?: () => Date;
   readonly platform?: NodeJS.Platform;
   readonly createFile?: (path: string, text: string) => void;
 }
 
-export interface WriteBugReportOptions {
-  readonly home: string;
-  readonly repoRoot: string;
+export interface WriteDebugLogOptions extends DiagnosticFileOptions {
+  readonly telemetry?: TelemetryDebugStatus;
+}
+
+export interface WriteBugReportOptions extends DiagnosticFileOptions {
   readonly cwd: string;
   readonly outputPath?: string;
-  readonly env: Readonly<Record<string, string | undefined>>;
-  readonly redact: Redact;
-  readonly entryPoint: string;
-  readonly diagnostics: DiagnosticStoreSnapshot;
-  readonly settings?: SettingsInput;
-  readonly tui?: TuiStateSnapshot;
-  readonly session?: SessionSummary;
   readonly sessionNote?: string;
   readonly diagnosticsNote?: string;
   readonly redactionWarnings?: readonly string[];
-  readonly now?: () => Date;
-  readonly platform?: NodeJS.Platform;
-  readonly createFile?: (path: string, text: string) => void;
 }
 
 export interface StandaloneBugReportOptions {
   readonly args: BugReportArgs;
+  readonly modelsFile?: ModelsFileResult;
   readonly cwd: string;
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly initialCredentials: Iterable<{ reveal(): string }>;
@@ -173,15 +165,10 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function pathPattern(target: string, platform: NodeJS.Platform): RegExp {
-  const joined = target.split(/[\\/]/).map(escapeRegExp).join("[\\\\/]");
-  return new RegExp(joined, platform === "win32" ? "gi" : "g");
-}
-
 function safeUsername(): string | undefined {
   try {
     const name = userInfo().username;
-    return name.length >= 2 ? name : undefined;
+    return name.length > 0 ? name : undefined;
   } catch {
     return undefined;
   }
@@ -207,37 +194,19 @@ function repositoryScrubber(name: string): Redact {
 
 function buildSanitizer(options: PrivacyOptions): Redact {
   const { home, repoRoot, redact, stripIdentifiers, platform } = options;
-  const userHome = homedir();
+  const sanitize = diagnosticSanitizer({ home, repoRoot, redact }, platform);
   const repoBase = basename(repoRoot);
-  const paths = [
-    { path: repoRoot, label: "<REPO>" },
-    { path: home, label: "<CODING_AGENT_HOME>" },
-    { path: userHome, label: "<HOME>" },
-  ]
-    .filter(({ path }) => path.length > 1)
-    .sort((a, b) => b.path.length - a.path.length)
-    .map(({ path, label }) => ({ pattern: pathPattern(path, platform), label }));
-
   const host = stripIdentifiers ? safeHostname() : undefined;
   const username = stripIdentifiers ? safeUsername() : undefined;
   const stripRepo = stripIdentifiers && repoBase ? repositoryScrubber(repoBase) : undefined;
   const hostPattern = host !== undefined ? new RegExp(escapeRegExp(host), "gi") : undefined;
   const userPathPattern =
     username !== undefined
-      ? new RegExp(`([\\\\/](?:Users|home)[\\\\/])${escapeRegExp(username)}(?=[\\\\/]|$)`, "gi")
+      ? new RegExp(`(^|[\\\\/])${escapeRegExp(username)}(?=[\\\\/]|$)`, "gi")
       : undefined;
 
   return (input: string): string => {
-    let clean = redact(withoutControls(input))
-      .replace(
-        /\b(authorization|x-api-key|api-key|cookie|set-cookie)\s*:[^\n]*/gi,
-        "$1: [redacted]",
-      )
-      .replace(/\bBearer[ \t]+[^\s,;]+/gi, "Bearer [redacted]")
-      .replace(/\b(api_key|token|access_token)=[^&#\s]*/gi, "$1=[redacted]");
-    for (const { pattern, label } of paths) {
-      clean = clean.replace(pattern, label);
-    }
+    let clean = sanitize(input);
     if (stripIdentifiers) {
       if (userPathPattern !== undefined) clean = clean.replace(userPathPattern, "$1<USER>");
       clean = clean.replace(/([\\/]+(?:Users|home)[\\/]+)[^\\/\s]+/gi, "$1<USER>");
@@ -290,7 +259,7 @@ function validateBugReportPath(
   }
   if (outputPath.trim() === "" || outputPath.includes("\0")) return { ok: false };
   if (!MD_PATH.test(outputPath)) return { ok: false };
-  const resolved = resolve(cwd, outputPath);
+  const resolved = resolve(cwd, normalizeWindowsShellPath(outputPath));
   if (basename(resolved) === "" || basename(resolved) === ".md") return { ok: false };
   return { ok: true, path: resolved };
 }
@@ -979,9 +948,11 @@ function renderBugReportMarkdown(options: {
       break;
   }
 
-  lines.push("", "## Session", "");
+  if (options.session !== undefined || options.sessionNote !== undefined) {
+    lines.push("", "## Session", "");
+  }
   if (options.session === undefined) {
-    lines.push(options.sessionNote ?? "No Session summary available.");
+    if (options.sessionNote !== undefined) lines.push(options.sessionNote);
   } else {
     const s = options.session;
     lines.push(`- Session id: ${s.sessionId}`);
@@ -1118,6 +1089,8 @@ function findSessionForCli(
     return { ok: false, notFound: true, message: "Session id is ambiguous" };
   }
   try {
+    if (!lstatSync(match.ref.path).isFile())
+      return { ok: false, notFound: false, errorCode: "EINVAL" };
     const bytes = readFileSync(match.ref.path);
     const parsed = parseSavedSession(bytes);
     if (parsed === undefined || parsed.condition === "damaged") {
@@ -1207,8 +1180,7 @@ export async function runStandaloneBugReport(
 
   // Resolve Session if --session was explicitly given.
   let session: SessionSummary | undefined;
-  let sessionNote =
-    "Omitted (pass --session <id> to include counts-only Session summary in CLI mode).";
+  let sessionNote: string | undefined;
   if (args.session !== undefined) {
     const found = findSessionForCli(args.session, home, repoRoot);
     if (!found.ok) {
@@ -1270,7 +1242,7 @@ export async function runStandaloneBugReport(
   }
 
   try {
-    const models = await readModelsFile(home);
+    const models = options.modelsFile ?? (await readModelsFile(home));
     if (models.status === "declaration_error") {
       for (const problem of models.problems) {
         pushDiag(fromModelsFileProblem(problem, "startup"));
@@ -1327,9 +1299,12 @@ export async function runStandaloneBugReport(
     },
     ...(settingsInput === undefined ? {} : { settings: settingsInput }),
     ...(session === undefined ? {} : { session }),
-    sessionNote,
+    ...(sessionNote === undefined ? {} : { sessionNote }),
     diagnosticsNote:
-      "Extension, Skill, MCP, and AI diagnostics are available only from /bug-report in the TUI.",
+      "Extension, Skill, MCP, and AI diagnostics are available only from /bug-report in the TUI." +
+      (args.session === undefined
+        ? " Session: Omitted (pass --session <id> to include counts only)."
+        : ""),
     redactionWarnings,
     ...(options.now === undefined ? {} : { now: options.now }),
     platform,

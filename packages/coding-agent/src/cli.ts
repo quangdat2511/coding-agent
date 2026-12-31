@@ -136,6 +136,7 @@ async function main(
     savesSession ||
     parsed.command === "run" ||
     parsed.command === "models" ||
+    parsed.command === "bug-report" ||
     parsed.command === "auth"
   ) {
     modelsFile = await readModelsFile(home);
@@ -168,6 +169,7 @@ async function main(
       cwd,
       env,
       initialCredentials: credentials,
+      modelsFile,
       stdout: stdout.write,
       stderr: stderr.write,
     });

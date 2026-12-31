@@ -33,6 +33,7 @@ import { SettingsManager } from "../src/settings/manager.ts";
 import { buildSlashCommandRegistry, formatHelpGroups } from "../src/slash-commands.ts";
 import { DiskTrustStore } from "../src/trust/store.ts";
 import { noModeBits } from "./support/platform.ts";
+import { bunLikeShebang, runProcess } from "./support/process.ts";
 import {
   headerLine,
   promptLine,
@@ -579,6 +580,7 @@ describe("runStandaloneBugReport", () => {
       "Extension, Skill, MCP, and AI diagnostics are available only from /bug-report",
     );
     expect(md).toContain("not read");
+    expect(md).not.toContain("## Session");
     expect(md).toContain("Omitted (pass --session <id>");
 
     // Existing file -> exit 2.
@@ -684,7 +686,10 @@ it("uses the canonical root for trust and Session counts, even after a crash", a
       stdout: () => {},
       stderr: () => {},
     });
-  expect(await run("valid.md")).toBe(0);
+  const output = join(cwd, "valid.md")
+    .replace(/^([a-z]):/i, "/$1")
+    .replaceAll("\\", "/");
+  expect(await run(output)).toBe(0);
   const report = readFileSync(join(cwd, "valid.md"), "utf8");
   expect(report).toContain("Repository Settings File: ok");
   expect(report).toContain(SAVED_SESSION_ID);
@@ -720,4 +725,45 @@ it("drops oversized diagnostics and accounts for every omitted entry in both fil
   const omitted = Number(md.toString().match(/omittedCount: (\d+)/)?.[1]);
   expect(omitted).toBeGreaterThan(0);
   expect((md.toString().match(/large-/g) ?? []).length + omitted).toBe(90);
+});
+
+it("redacts custom provider credentials and usernames outside home directories in the CLI", async () => {
+  const home = makeTempDir(),
+    cwd = makeTempDir();
+  writeFileSync(
+    join(home, "models.json"),
+    JSON.stringify({ providers: { openai: { apiKeyEnv: "WORK_OPENAI_KEY" } } }),
+  );
+  mkdirSync(join(home, "logs"));
+  const username = userInfo().username;
+  writeFileSync(
+    join(home, "logs", "crash-test.json"),
+    JSON.stringify({
+      schemaVersion: 1,
+      timestamp: new Date().toISOString(),
+      error: { message: `custom-secret-sentinel /tmp/${username}/work` },
+    }),
+  );
+  const result = await runProcess(
+    [
+      ...bunLikeShebang,
+      join(import.meta.dir, "../src/cli.ts"),
+      "bug-report",
+      "--output",
+      "report.md",
+    ],
+    {
+      cwd,
+      env: {
+        USER: username,
+        USERNAME: username,
+        CODING_AGENT_HOME: home,
+        WORK_OPENAI_KEY: "custom-secret-sentinel",
+      },
+    },
+  );
+  expect(result.exitCode).toBe(0);
+  const md = readFileSync(join(cwd, "report.md"), "utf8");
+  expect(md).not.toContain("custom-secret-sentinel");
+  expect(md).toContain("/tmp/<USER>/work");
 });
