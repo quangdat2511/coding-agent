@@ -95,6 +95,48 @@ describe("reporting Tool Progress", () => {
     });
   });
 
+  it("keeps the size of all the output beside a tail cut to 2 KiB", async () => {
+    const output = `${"x".repeat(5_000)}\nlast line\n`;
+    const events = await runWithProgress(({ onProgress }) => {
+      onProgress({ output, outputBytes: 70_000 });
+    });
+
+    const progress = events[1] as Extract<RunEvent, { type: "tool_execution_progress" }>;
+    expect(progress.data.update).toEqual({ output: output.slice(-2_048), outputBytes: 70_000 });
+  });
+
+  it("delivers an update whose tail did not change when the size did", async () => {
+    const events = await runWithProgress(({ onProgress }, clock) => {
+      onProgress({ output: "x".repeat(3_000), outputBytes: 3_000 });
+      clock.advance(300);
+      onProgress({ output: "x".repeat(4_000), outputBytes: 4_000 });
+      clock.advance(300);
+      onProgress({ output: "x".repeat(4_000), outputBytes: 4_000 });
+      clock.advance(300);
+    });
+
+    expect(
+      events
+        .filter((event) => event.type === "tool_execution_progress")
+        .map((event) => event.data.update.outputBytes),
+    ).toEqual([3_000, 4_000]);
+  });
+
+  it("drops a size that is not a count of bytes and still delivers the tail", async () => {
+    const events = await runWithProgress(({ onProgress }, clock) => {
+      for (const outputBytes of [-1, 1.5, Number.NaN, "12"]) {
+        (onProgress as (update: unknown) => void)({ output: `${outputBytes}\n`, outputBytes });
+        clock.advance(300);
+      }
+    });
+
+    expect(
+      events
+        .filter((event) => event.type === "tool_execution_progress")
+        .map((event) => event.data.update),
+    ).toEqual([{ output: "-1\n" }, { output: "1.5\n" }, { output: "NaN\n" }, { output: "12\n" }]);
+  });
+
   it("delivers at most one update per 250 ms, the newest one when the interval ends", async () => {
     const events = await runWithProgress(({ onProgress }, clock) => {
       onProgress({ output: "line 1\n" });

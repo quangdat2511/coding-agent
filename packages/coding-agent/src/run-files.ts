@@ -1,6 +1,12 @@
 import { open, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { AgentResult, ApprovalPolicy, RunEvent, RunLimits } from "@coding-agent/agent-core";
+import type {
+  AgentResult,
+  ApprovalPolicy,
+  RunEvent,
+  RunLimits,
+  ToolResult,
+} from "@coding-agent/agent-core";
 import type { AssistantMessage, ModelCost, ThinkingLevel } from "@coding-agent/ai";
 import type { BuildInfo } from "./build-info.ts";
 import type { Redact } from "./diagnostics.ts";
@@ -67,6 +73,17 @@ function evaluationResult(result: AgentResult): AgentResult {
     : result;
 }
 
+// The exit code of a command is for Clients, and `coding-agent run` does not change (ADR 0025 §6).
+function evaluationToolResult({
+  details: _omitted,
+  metadata,
+  ...result
+}: ToolResult): Omit<ToolResult, "details"> {
+  if (metadata === undefined) return result;
+  const { exitCode: _exitCode, ...kept } = metadata;
+  return { ...result, metadata: kept };
+}
+
 // Tool details and AI diagnostics are local to the Session (ADR 0005).
 function evaluationEvent(event: RunEvent): RunEvent {
   if (event.type === "assistant_message_completed" && event.data.message) {
@@ -78,13 +95,11 @@ function evaluationEvent(event: RunEvent): RunEvent {
   if (
     event.type !== "tool_call_completed" ||
     event.data.outcome === "skipped" ||
-    event.data.result === undefined ||
-    !("details" in event.data.result)
+    event.data.result === undefined
   ) {
     return event;
   }
-  const { details: _omitted, ...result } = event.data.result;
-  return { ...event, data: { ...event.data, result } };
+  return { ...event, data: { ...event.data, result: evaluationToolResult(event.data.result) } };
 }
 
 export async function openRunFiles(

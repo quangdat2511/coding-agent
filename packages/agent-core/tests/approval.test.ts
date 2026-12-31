@@ -1161,7 +1161,28 @@ describe("the change a tool proposes", () => {
     expect(JSON.stringify(events)).not.toContain("const a = 2;");
   });
 
-  it("makes the outcome of prepare unusable when it is not two texts", async () => {
+  it("may have no text before, for a file that the call creates", async () => {
+    const { run } = openTestRun({
+      tools: [proposing({ after: "new\n" })],
+      model: {
+        turns: [
+          toolCallTurn({ toolCallId: "call-1", name: "write", input: { path: "a.ts" } }),
+          textTurn("Done."),
+        ],
+      },
+    });
+
+    await run.dispatch({ type: "start", task });
+    await waitForEvent(run, "approval_requested");
+    const snapshot = run.snapshot();
+    expect(snapshot.phase === "awaiting_approval" ? snapshot.approval.change : undefined).toEqual({
+      after: "new\n",
+    });
+    await run.dispatch({ type: "cancel" });
+    await run.result();
+  });
+
+  it("makes the outcome of prepare unusable when it has no text after", async () => {
     const { run } = openTestRun({
       tools: [proposing({ before: "x" })],
       model: {

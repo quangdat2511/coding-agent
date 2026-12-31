@@ -3,7 +3,7 @@ import { Buffer } from "node:buffer";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ExecuteContext } from "@coding-agent/agent-core";
+import type { ExecuteContext, ToolProgress } from "@coding-agent/agent-core";
 import { Value } from "typebox/value";
 import type {
   ChildLaunchOptions,
@@ -112,6 +112,7 @@ describe("running a PowerShell command", () => {
     expect(await tool.execute(prepared.prepared, context)).toEqual({
       isError: false,
       content: "(no output)\n[exit code: 0]",
+      exitCode: 0,
     });
     expect(launches).toEqual([
       {
@@ -282,6 +283,24 @@ describe("PowerShell Tool Results", () => {
     const outcome = await execute(powershellTool(launcher, windowsHost), "Get-Location");
 
     expect(outcome.content).toBe("!é\n[exit code: 0]");
+  });
+
+  it("counts the bytes of both pipes in its progress, a split character included", async () => {
+    const { launcher, child } = fakeLauncher();
+    child.stdout = stream(Uint8Array.of(0xc3), Uint8Array.of(0xa9), "out\n");
+    child.stderr = stream("err\n");
+    const updates: ToolProgress[] = [];
+    const tool = powershellTool(launcher, windowsHost);
+    const prepared = await tool.prepare({ command: "Get-Location" }, context);
+    if (!prepared.ok) throw new Error(prepared.message);
+
+    await tool.execute(prepared.prepared, {
+      ...context,
+      onProgress: (update) => updates.push(update),
+    });
+
+    // 2 bytes of "é", split across two chunks, then 4 of "out\n" and 4 of "err\n".
+    expect(updates.at(-1)).toEqual({ output: expect.stringContaining("é"), outputBytes: 10 });
   });
 
   it("collects both pipes in arrival order and bounds the result to 40 KiB", async () => {

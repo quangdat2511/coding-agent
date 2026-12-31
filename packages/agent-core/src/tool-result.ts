@@ -42,10 +42,16 @@ export interface ToolResult {
       readonly reason?: string;
     };
     readonly truncated?: boolean;
+    // The exit code of a `bash` or `powershell` command that exited by itself (ADR 0025 §6). It is
+    // here rather than in `details`, which only a successful Tool Result has.
+    readonly exitCode?: number;
   };
 }
 
 // The latest tail of a running tool's output. Each update replaces the previous one.
+// `outputBytes` is how many bytes of output a command has written so far, the part before the
+// tail included (ADR 0025 §6).
 export interface ToolProgress {
   readonly output: string;
+  readonly outputBytes?: number;
 }

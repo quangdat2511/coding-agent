@@ -8,7 +8,7 @@ import type {
   ToolOutcome,
 } from "@coding-agent/agent-core";
 import { inspectTarget, replaceAtomically, type WriteFileSystem } from "./atomic-write.ts";
-import { applyEdits } from "./edit-content.ts";
+import { type AppliedEdits, applyEdits } from "./edit-content.ts";
 import { editDiffDetails } from "./edit-diff.ts";
 import {
   checkEditInput,
@@ -45,7 +45,8 @@ export function editToolWith(
     normalizeArguments: normalizeEditArguments,
 
     // Counts the matches and checks the target without changing anything, so an edit that cannot
-    // apply fails before the Approval rather than after it.
+    // apply fails before the Approval rather than after it. The text before and after goes to the
+    // Approval: it is what execute writes if the file does not change in between.
     async prepare(input, { workspace, signal }): Promise<PrepareOutcome<typeof EditParams>> {
       const invalid = checkEditInput(input);
       if (invalid !== undefined) {
@@ -68,6 +69,7 @@ export function editToolWith(
           input,
           paths: [resolved.path],
           summary: `Apply ${count} requested ${count === 1 ? "edit" : "edits"} to ${quote(shown)}`,
+          change: { before: replaced.before, after: replaced.content },
         },
       };
     },
@@ -110,13 +112,17 @@ function asEditFileError(error: ToolError): ToolError {
   return { code, message: boundToolOutput(message).content };
 }
 
+// On success, `before` is the text that was read and `content` the text to write.
 async function readAndApplyEdits(
   fs: ReadFileSystem,
   path: RepoPath,
   input: EditInput,
   signal: AbortSignal,
-): Promise<ReturnType<typeof applyEdits>> {
+): Promise<
+  (AppliedEdits & { readonly before: string }) | { readonly ok: false; readonly error: ToolError }
+> {
   const current = await readTextFile(fs, path, signal, { invalidUtf8: "reject" });
   if (typeof current !== "string") return { ok: false, error: asEditFileError(current) };
-  return applyEdits(current, path, input.edits);
+  const applied = applyEdits(current, path, input.edits);
+  return applied.ok ? { ...applied, before: current } : applied;
 }

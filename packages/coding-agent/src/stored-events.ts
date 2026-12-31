@@ -96,6 +96,7 @@ const STRUCTURAL_KEYS: ReadonlySet<string> = new Set([
   "outcome",
   "outcomeNote",
   "output",
+  "outputBytes",
   "outputReserve",
   "outputTokens",
   "partialChangesPossible",

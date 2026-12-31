@@ -101,6 +101,9 @@ export function createShellTool<TParams extends TSchema>(
       const timeoutMs = shellInput.timeoutMs ?? spec.defaultTimeoutMs;
       const collector = createOutputCollector();
       let recent = "";
+      // Counted from the bytes that the pipes deliver, so the size is what the command wrote,
+      // whatever the tail and the Output Budget keep.
+      let outputBytes = 0;
       const exit = await runSupervised(launcher, {
         argv: spec.argv(found.shell, shellInput.command),
         cwd: cwd.path,
@@ -111,8 +114,9 @@ export function createShellTool<TParams extends TSchema>(
           // Decode before merging separate pipes so stderr cannot split a stdout UTF-8 character.
           collector.push(spec.separateOutputPipes ? Buffer.from(text, "utf8") : chunk);
           recent = (recent + text).slice(-PROGRESS_WINDOW_CHARS);
+          outputBytes += chunk.byteLength;
           try {
-            onProgress({ output: recent });
+            onProgress({ output: recent, outputBytes });
           } catch {
             /* Progress cannot interrupt output collection. */
           }
@@ -172,6 +176,8 @@ function summarize(
 interface Status {
   readonly code?: ToolErrorCode;
   readonly text: string;
+  // Only a command that exited by itself has one: not after a timeout, a cancel or a signal.
+  readonly exitCode?: number;
 }
 const CANCELLED: Status = { code: "SIGNAL", text: "cancelled" };
 
@@ -180,23 +186,21 @@ function statusOf({ stopReason, exitCode, signalCode }: SupervisedExit, timeoutM
   if (stopReason === "cancelled") return CANCELLED;
   if (signalCode) return { code: "SIGNAL", text: `terminated by ${signalCode}` };
   const code = exitCode ?? 0;
+  const reported = exitCode === null ? {} : { exitCode };
   return code === 0
-    ? { text: "exit code: 0" }
-    : { code: "NON_ZERO_EXIT", text: `exit code: ${code}` };
+    ? { text: "exit code: 0", ...reported }
+    : { code: "NON_ZERO_EXIT", text: `exit code: ${code}`, ...reported };
 }
 
-function outcomeOf(collector: OutputCollector, { code, text }: Status): ToolOutcome {
+function outcomeOf(collector: OutputCollector, { code, text, exitCode }: Status): ToolOutcome {
   const statusLine = code === undefined ? `[${text}]` : `[${text}; partial changes may remain]`;
   const separator = collector.endsWithNewline() ? "" : "\n";
   const bounded = collector.finish(Buffer.byteLength(separator + statusLine, "utf8"));
   const output = bounded.content === "" ? "(no output)" : bounded.content;
   const content = `${output}${separator}${statusLine}`;
+  const truncated = bounded.truncated ? { truncated: true } : {};
+  const exited = exitCode === undefined ? {} : { exitCode };
   return code === undefined
-    ? { isError: false, content, ...(bounded.truncated ? { truncated: true } : {}) }
-    : {
-        isError: true,
-        content,
-        error: { code, message: content },
-        ...(bounded.truncated ? { truncated: true } : {}),
-      };
+    ? { isError: false, content, ...truncated, ...exited }
+    : { isError: true, content, error: { code, message: content }, ...truncated, ...exited };
 }

@@ -202,6 +202,38 @@ describe("the event log", () => {
         completed.data.result?.details,
     ).toEqual({ resultLimitReached: 100, incomplete: { exitCode: 2 } });
   });
+
+  it("removes metadata.exitCode from a command's Tool Result, on success and on failure", async () => {
+    const completed = (sequence: number, outcome: string, exitCode: number, error?: object) =>
+      event(sequence, "tool_call_completed", {
+        toolCallId: `call-${sequence}`,
+        outcome,
+        result: {
+          toolCallId: `call-${sequence}`,
+          toolName: "bash",
+          content: `[exit code: ${exitCode}]`,
+          isError: error !== undefined,
+          ...(error === undefined ? {} : { error }),
+          metadata: { durationMs: 7, truncated: true, exitCode },
+        },
+      });
+    const original = completed(2, "failed", 3, { code: "NON_ZERO_EXIT", message: "[exit 3]" });
+    const text = await logged([completed(1, "succeeded", 0), original]);
+    const lines = text
+      .trimEnd()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+
+    expect(lines.map((line) => line.data.result.metadata)).toEqual([
+      { durationMs: 7, truncated: true },
+      { durationMs: 7, truncated: true },
+    ]);
+    expect(lines[1].data.result.error).toEqual({ code: "NON_ZERO_EXIT", message: "[exit 3]" });
+    // Does not mutate the original event object passed to logEvents.
+    expect(
+      original.type === "tool_call_completed" && original.data.result?.metadata?.exitCode,
+    ).toBe(3);
+  });
 });
 
 describe("the compaction lines of the event log", () => {

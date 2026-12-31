@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import type {
   ExecutableTool,
   RepoPath,
+  ToolOutcome,
   ToolRegistry,
   WorkspaceResolver,
 } from "@coding-agent/agent-core";
@@ -428,6 +429,50 @@ describe("Extension Tool Manager — wrapTool", () => {
       "ext1:execute:after",
       "ext2:execute:after",
     ]);
+  });
+
+  it("keeps the exit code of a wrapped command, on success and on failure", async () => {
+    const exits = [
+      { isError: false, content: "ok\n[exit code: 0]", exitCode: 0 },
+      {
+        isError: true,
+        content: "[exit code: 3]",
+        error: { code: "NON_ZERO_EXIT", message: "[exit code: 3]" },
+        exitCode: 3,
+      },
+      { isError: false, content: "ok", exitCode: "7" },
+    ] as const;
+    let next = 0;
+    const commandTool: ExecutableTool = {
+      ...createBaseTool("bash", "mutating"),
+      async execute() {
+        return exits[next++] as unknown as ToolOutcome;
+      },
+    };
+    const manager = createExtensionToolManager({
+      baseTools: createBaseRegistry([commandTool]),
+      getToolContext: () => createStubExtensionContext(),
+      redact: identityRedact,
+    });
+    const tx = manager.beginExtensionLoad({ extensionId: "ext-log", kind: "user" });
+    tx.api.wrapTool("bash", (baseTool) => ({
+      execute: (prepared, ctx) => baseTool.execute(prepared, ctx),
+    }));
+    tx.commit();
+
+    const tool = requireTool(manager.snapshot().registry, "bash");
+    const run = () =>
+      prepareAndExecute(tool, { value: "x" }, createStubWorkspace(), new AbortController().signal);
+
+    expect(await run()).toEqual({ isError: false, content: "ok\n[exit code: 0]", exitCode: 0 });
+    expect(await run()).toEqual({
+      isError: true,
+      content: "[exit code: 3]",
+      error: { code: "NON_ZERO_EXIT", message: "[exit code: 3]" },
+      exitCode: 3,
+    });
+    // A value that is not an integer is dropped.
+    expect(await run()).toEqual({ isError: false, content: "ok" });
   });
 
   it("records an error diagnostic and skips wrapTool when the target tool does not exist", () => {

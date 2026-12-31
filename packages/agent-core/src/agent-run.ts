@@ -51,7 +51,7 @@ import type {
 import type { CodingTask } from "./task.ts";
 import { type PreflightOutcome, preflightToolCall } from "./tool-call-preflight.ts";
 import { executeTool } from "./tool-execution.ts";
-import { createProgressGate } from "./tool-progress.ts";
+import { createProgressGate, isByteCount } from "./tool-progress.ts";
 import type { ApprovalDecider, ToolError, ToolResult } from "./tool-result.ts";
 import type { ToolCallClosing } from "./transcript-wording.ts";
 import { addUsage, noUsage, usageOf } from "./usage.ts";
@@ -1106,7 +1106,7 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
     // the gate closes before the result is committed and later updates are ignored. The phase
     // check covers a Tool Call completed while execute still runs, as when cancellation's grace
     // period expires: no update may follow its tool_call_completed or run_settled.
-    const progress = createProgressGate(config.clock, (output) => {
+    const progress = createProgressGate(config.clock, (update) => {
       if (
         breachedLimit !== undefined ||
         state.phase !== "executing_tool" ||
@@ -1116,7 +1116,7 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
       }
       commit(state, {
         type: "tool_execution_progress",
-        data: { toolCallId: toolCall.id, update: { output } },
+        data: { toolCallId: toolCall.id, update },
       });
     });
     const outcome = await executeTool(tool, prepared, {
@@ -1125,7 +1125,10 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
       onProgress: (update) => {
         // Checked at run time like the outcome; an update that is not Tool Progress is dropped,
         // because progress is advisory and must not fail the call (ADR 0004 §3).
-        if (isRecord(update) && typeof update.output === "string") progress.report(update.output);
+        // A size that is not a count of bytes is dropped, and the tail is still delivered.
+        if (!isRecord(update) || typeof update.output !== "string") return;
+        const { outputBytes } = update;
+        progress.report(update.output, isByteCount(outputBytes) ? outputBytes : undefined);
       },
     });
     progress.close();
@@ -1141,6 +1144,7 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
         durationMs,
         ...(approval === undefined ? {} : { approval }),
         ...(outcome.truncated === undefined ? {} : { truncated: outcome.truncated }),
+        ...(outcome.exitCode === undefined ? {} : { exitCode: outcome.exitCode }),
       },
     };
   }

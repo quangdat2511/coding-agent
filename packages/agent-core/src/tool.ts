@@ -17,9 +17,9 @@ export interface ExecuteContext extends PrepareContext {
 
 // The text of a file before and after the change a call proposes, for whoever decides its
 // Approval (ADR 0025 §6). It is shown in the open Approval only: no Run Event and no Session
-// file holds it.
+// file holds it. `before` is left out when the call creates the file.
 export interface ProposedChange {
-  readonly before: string;
+  readonly before?: string;
   readonly after: string;
 }
 
@@ -34,11 +34,14 @@ export type PrepareOutcome<S extends TSchema = TSchema> =
   | { readonly ok: true; readonly prepared: PreparedCall<S> }
   | { readonly ok: false; readonly code: ToolErrorCode; readonly message: string };
 
+// `exitCode` is the exit code of a command that exited by itself, on success and on failure. It
+// is left out after a timeout, a cancel or a signal (ADR 0025 §6).
 export type ToolOutcome =
   | {
       readonly isError: false;
       readonly content: string;
       readonly truncated?: boolean;
+      readonly exitCode?: number;
       readonly details?: Readonly<Record<string, JsonValue>>;
     }
   | {
@@ -46,6 +49,7 @@ export type ToolOutcome =
       readonly content: string;
       readonly error: ToolError;
       readonly truncated?: boolean;
+      readonly exitCode?: number;
     };
 
 export interface ExecutableTool<S extends TSchema = TSchema> extends ToolDeclaration<S> {

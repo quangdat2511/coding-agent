@@ -70,6 +70,7 @@ for (const [name, shell, skip, version] of [
         { cwd: "sub dir" },
       );
       expect(result.content).toBe(`${version} inside\n[exit code: 0]`);
+      expect(result).toMatchObject({ isError: false, exitCode: 0 });
     }, 15_000);
 
     it("captures alternating stdout and stderr and preserves explicit failure", async () => {
@@ -87,6 +88,7 @@ for (const [name, shell, skip, version] of [
       expect(result).toMatchObject({
         error: { code: "NON_ZERO_EXIT" },
         content: "onetwothree\n[exit code: 9; partial changes may remain]",
+        exitCode: 9,
       });
     }, 15_000);
 
@@ -149,6 +151,8 @@ for (const [name, shell, skip, version] of [
             },
           );
           expect(result).toMatchObject({ error: { code: reason } });
+          // Stopped by the tool, so the command has no exit code of its own.
+          expect(result).not.toHaveProperty("exitCode");
           if (pid === undefined) throw new Error(`No live descendant observed: ${result.content}`);
           if (await exitsSoon(pid)) pid = undefined;
           expect(pid).toBeUndefined();

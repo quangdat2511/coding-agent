@@ -7,6 +7,7 @@ const isToolOutcome = (outcome: unknown): outcome is ToolOutcome =>
   isRecord(outcome) &&
   typeof outcome.content === "string" &&
   (outcome.truncated === undefined || typeof outcome.truncated === "boolean") &&
+  (outcome.exitCode === undefined || Number.isSafeInteger(outcome.exitCode)) &&
   (outcome.isError === false || (outcome.isError === true && isToolError(outcome.error)));
 
 const unexpected = (toolName: string, detail: string): ToolOutcome => {
@@ -28,12 +29,14 @@ export async function executeTool(
   if (!isToolOutcome(outcome)) return unexpected(tool.name, "execute returned an unusable outcome");
   const content = outcome.content;
   const truncated = outcome.truncated === undefined ? {} : { truncated: outcome.truncated };
+  const exitCode = outcome.exitCode === undefined ? {} : { exitCode: outcome.exitCode };
   if (outcome.isError) {
     return {
       isError: true,
       content,
       error: { code: outcome.error.code, message: outcome.error.message },
       ...truncated,
+      ...exitCode,
     };
   }
   const details = snapshotDetails(() => outcome.details);
@@ -41,6 +44,7 @@ export async function executeTool(
     isError: false,
     content,
     ...truncated,
+    ...exitCode,
     ...(details === undefined ? {} : { details }),
   };
 }
