@@ -14,7 +14,7 @@ import type { UsageTotals } from "./result.ts";
 export type ApprovalPolicy = "ask" | "auto-approve";
 
 export interface ModelPort {
-  readonly identity: Model;
+  readonly identity: Omit<Model, "readableReasoning">;
   readonly capabilities: ModelCapabilities;
   readonly thinkingLevel?: ThinkingLevel;
   readonly subscriptionBacked?: boolean;

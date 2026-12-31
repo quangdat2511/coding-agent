@@ -36,6 +36,7 @@ const ENTRY_KEYS: readonly string[] = [
   "maxOutputTokens",
   "thinkingLevels",
 ];
+const PROVIDERS_ASKED_FOR_REASONING: readonly string[] = ["anthropic", "google"];
 const COST_KEYS: readonly string[] = ["input", "output", "cacheRead", "cacheWrite"];
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -63,8 +64,11 @@ function costProblems(cost: unknown): string[] {
 }
 
 function entryProblems(provider: string, entry: Record<string, unknown>): string[] {
+  const allowedKeys = PROVIDERS_ASKED_FOR_REASONING.includes(provider)
+    ? [...ENTRY_KEYS, "readableReasoning"]
+    : ENTRY_KEYS;
   const problems = Object.keys(entry)
-    .filter((key) => !ENTRY_KEYS.includes(key))
+    .filter((key) => !allowedKeys.includes(key))
     .map((key) => `${key} is not allowed`);
   if (!isNonEmptyTrimmedString(entry.id)) problems.push("id must be a non-empty trimmed string");
   // OpenRouter gives some names a space at the end, so a name only has to be non-blank.
@@ -73,6 +77,13 @@ function entryProblems(provider: string, entry: Record<string, unknown>): string
   }
   if (entry.provider !== provider) problems.push(`provider must be "${provider}"`);
   if ("cost" in entry) problems.push(...costProblems(entry.cost));
+  if (
+    allowedKeys.includes("readableReasoning") &&
+    "readableReasoning" in entry &&
+    entry.readableReasoning !== true
+  ) {
+    problems.push("readableReasoning must be true or left out");
+  }
 
   const check = checkComposedModel(entry);
   if (!check.ok) {

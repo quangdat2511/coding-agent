@@ -786,7 +786,54 @@
               "type": "number"
             },
             "model": {
-              "$ref": "#/definitions/Model"
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "provider": {
+                  "type": "string"
+                },
+                "capabilities": {
+                  "$ref": "#/definitions/ModelCapabilities"
+                },
+                "cost": {
+                  "$ref": "#/definitions/ModelCost"
+                },
+                "promptCache": {
+                  "$ref": "#/definitions/PromptCacheLifetime"
+                },
+                "contextWindow": {
+                  "type": "number"
+                },
+                "maxOutputTokens": {
+                  "type": "number"
+                },
+                "thinkingLevels": {
+                  "type": "object",
+                  "properties": {
+                    "off": {
+                      "type": "string"
+                    },
+                    "low": {
+                      "type": "string"
+                    },
+                    "medium": {
+                      "type": "string"
+                    },
+                    "high": {
+                      "type": "string"
+                    },
+                    "max": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              "required": ["id", "name", "provider"]
             },
             "thinkingLevel": {
               "$ref": "#/definitions/ThinkingLevel"
@@ -796,56 +843,6 @@
         }
       },
       "required": ["runId", "sequence", "occurredAt", "type", "data"]
-    },
-    "Model": {
-      "type": "object",
-      "properties": {
-        "id": {
-          "type": "string"
-        },
-        "name": {
-          "type": "string"
-        },
-        "provider": {
-          "type": "string"
-        },
-        "capabilities": {
-          "$ref": "#/definitions/ModelCapabilities"
-        },
-        "cost": {
-          "$ref": "#/definitions/ModelCost"
-        },
-        "promptCache": {
-          "$ref": "#/definitions/PromptCacheLifetime"
-        },
-        "contextWindow": {
-          "type": "number"
-        },
-        "maxOutputTokens": {
-          "type": "number"
-        },
-        "thinkingLevels": {
-          "type": "object",
-          "properties": {
-            "off": {
-              "type": "string"
-            },
-            "low": {
-              "type": "string"
-            },
-            "medium": {
-              "type": "string"
-            },
-            "high": {
-              "type": "string"
-            },
-            "max": {
-              "type": "string"
-            }
-          }
-        }
-      },
-      "required": ["id", "name", "provider"]
     },
     "ModelCapabilities": {
       "type": "object",

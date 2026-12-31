@@ -1,7 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { calculateCost } from "../cost.ts";
 import { formatThrownValue, providerDiagnostics } from "../diagnostics.ts";
-import type { ThinkingLevel } from "../model-validation.ts";
 import {
   isThinkingLevelSupported,
   resolveThinkingLevelValue,
@@ -23,6 +22,7 @@ import type {
 import { createModelEventStream } from "../utils/event-stream.ts";
 import { isCompleteResponse } from "../utils/messages.ts";
 import { isContextOverflowError } from "../utils/overflow.ts";
+import { asksForReasoning, createReasoningStream } from "../utils/reasoning-stream.ts";
 import { fetchWithoutAuthRetry, sanitizeMaxRetries } from "../utils/retry.ts";
 import { sdkFailure, startAiSpan } from "./ai-span.ts";
 
@@ -272,23 +272,29 @@ interface PendingToolBlock {
 }
 
 type ThinkingOffMode = "disabled" | "between_tools";
+type AdaptiveThinking = { type: "adaptive"; display?: "summarized" };
 
 // These Messages API fields postdate the pinned SDK's request types.
 interface ThinkingRequestFields {
-  thinking?: { type: "adaptive" | ThinkingOffMode };
+  thinking?: AdaptiveThinking | { type: ThinkingOffMode };
   output_config?: { effort: string };
 }
 
 function thinkingRequestFields(
   model: Model,
-  level: ThinkingLevel | undefined,
+  options: StreamOptions | undefined,
 ): ThinkingRequestFields {
-  if (level === undefined) return {};
+  const level = options?.thinkingLevel;
+  const askForReasoning = asksForReasoning(model, options);
+  const adaptive: AdaptiveThinking = askForReasoning
+    ? { type: "adaptive", display: "summarized" }
+    : { type: "adaptive" };
+  if (level === undefined) return askForReasoning ? { thinking: adaptive } : {};
   const value = resolveThinkingLevelValue(model, level);
   if (!isThinkingLevelSupported(model, level, "messages")) {
     throw unsupportedThinkingLevelError(model, level, 'expected "disabled" or "between_tools"');
   }
-  if (level !== "off") return { thinking: { type: "adaptive" }, output_config: { effort: value } };
+  if (level !== "off") return { thinking: adaptive, output_config: { effort: value } };
   return { thinking: { type: value as ThinkingOffMode } };
 }
 
@@ -326,7 +332,7 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
     };
 
     try {
-      const thinking = thinkingRequestFields(model, options?.thinkingLevel);
+      const thinking = thinkingRequestFields(model, options);
       const apiKey = await options?.apiKey;
       diagnostics.setKey(apiKey);
       if (!apiKey) throw new Error("API key is required");
@@ -381,6 +387,7 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
       const pendingToolBlocks = new Map<number, PendingToolBlock>();
       // Completed content blocks recorded by wire index to preserve chronological order
       const pendingReasoningBlocks = new Map<number, AnthropicReasoningParam>();
+      const reasoningStream = createReasoningStream(eventStream, "messages", options);
       const completedBlocksByIndex = new Map<number, AssistantMessage["content"][number]>();
 
       for await (const chunk of anthropicStream) {
@@ -430,6 +437,7 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
             const signature = chunk.content_block.signature ?? "";
             if (typeof thinking === "string" && typeof signature === "string") {
               pendingReasoningBlocks.set(chunk.index, { type: "thinking", thinking, signature });
+              reasoningStream.delta(chunk.index, thinking);
             }
           } else if (chunk.content_block.type === "redacted_thinking") {
             if (typeof chunk.content_block.data === "string") {
@@ -463,6 +471,7 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
                 typeof chunk.delta.thinking === "string"
               ) {
                 pending.thinking += chunk.delta.thinking;
+                reasoningStream.delta(chunk.index, chunk.delta.thinking);
               } else if (
                 chunk.delta.type === "signature_delta" &&
                 typeof chunk.delta.signature === "string"
@@ -470,6 +479,7 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
                 pending.signature += chunk.delta.signature;
               } else {
                 pendingReasoningBlocks.delete(chunk.index);
+                reasoningStream.stop(chunk.index);
               }
             }
           }
@@ -503,6 +513,7 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
           const pendingReasoning = pendingReasoningBlocks.get(chunk.index);
           if (pendingReasoning) {
             pendingReasoningBlocks.delete(chunk.index);
+            reasoningStream.stop(chunk.index);
             const block: ReasoningBlock =
               pendingReasoning.type === "redacted_thinking"
                 ? {
@@ -539,6 +550,7 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
       }
 
       // Keep the existing recovery for text and Tool Calls. Reasoning Blocks require a stop event.
+      for (const idx of pendingReasoningBlocks.keys()) reasoningStream.stop(idx);
       for (const [idx, text] of activeTextBlocks) {
         completedBlocksByIndex.set(idx, { type: "text", text });
       }

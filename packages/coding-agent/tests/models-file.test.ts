@@ -499,6 +499,35 @@ describe("Models File declaration validation, composition, and reporting", () =>
       );
     }
   });
+
+  test("keeps the catalog's readable reasoning mark on listed and overridden models, and accepts none", async () => {
+    const markedModels = async (modelOverrides: Record<string, unknown>) => {
+      const home = makeTempDir();
+      writeFileSync(
+        join(home, MODELS_FILE_NAME),
+        JSON.stringify({ providers: { anthropic: { modelOverrides } } }),
+      );
+      const modelsFile = await readModelsFile(home);
+      if (modelsFile.status !== "loaded") return modelsFile.status;
+      const { owner } = createProviderDirectoryStartup(captureCredentialSnapshot({}), {
+        modelsFile,
+      });
+      return ["claude-opus-5", "claude-sonnet-5", "claude-opus-4-8"].filter((id) => {
+        const model = findModel(owner.reader.snapshot(), "anthropic", id);
+        return model?.kind === "physical" && model.readableReasoning === true;
+      });
+    };
+
+    expect(
+      await markedModels({
+        "claude-opus-5": { thinkingLevels: { max: "max" } },
+        "claude-opus-4-8": { thinkingLevels: { max: "max" } },
+      }),
+    ).toEqual(["claude-opus-5", "claude-sonnet-5"]);
+    expect(await markedModels({ "claude-opus-4-8": { readableReasoning: true } })).toBe(
+      "declaration_error",
+    );
+  });
 });
 
 describe("No-fallback blocking, credential precedence, isolation, and add-only redactor", () => {

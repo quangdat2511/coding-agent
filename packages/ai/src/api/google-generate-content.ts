@@ -26,6 +26,7 @@ import type {
   Model,
   ModelStream,
   NormalizedFinishReason,
+  ReasoningBlock,
   StreamOptions,
   TextBlock,
   ToolCallBlock,
@@ -34,6 +35,7 @@ import type {
 import { createModelEventStream } from "../utils/event-stream.ts";
 import { numberOrUndefined } from "../utils/number.ts";
 import { isContextOverflowError } from "../utils/overflow.ts";
+import { asksForReasoning, createReasoningStream } from "../utils/reasoning-stream.ts";
 import { sanitizeMaxRetries } from "../utils/retry.ts";
 
 // ---------------------------------------------------------------------------
@@ -56,6 +58,7 @@ interface GoogleFunctionResponse {
 
 interface GooglePart {
   text?: string;
+  thought?: boolean;
   functionCall?: GoogleFunctionCall;
   functionResponse?: GoogleFunctionResponse;
   // Opaque; Gemini 3 requires it back, unchanged, on the functionCall part it came with.
@@ -180,7 +183,7 @@ interface GoogleRequestBody {
   generationConfig?: {
     temperature?: number;
     maxOutputTokens?: number;
-    thinkingConfig?: { thinkingLevel: string };
+    thinkingConfig?: { thinkingLevel?: string; includeThoughts?: true };
   };
 }
 
@@ -341,6 +344,7 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
   startAiSpan(model, "generate_content", options, async (requestSpan) => {
     try {
       const { thinkingLevel, temperature, maxTokens } = options ?? {};
+      const askForReasoning = asksForReasoning(model, options);
       const providerThinkingLevel =
         thinkingLevel === undefined ? undefined : resolveThinkingLevelValue(model, thinkingLevel);
       const apiKey = await options?.apiKey;
@@ -352,7 +356,8 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
       if (
         temperature !== undefined ||
         maxTokens !== undefined ||
-        providerThinkingLevel !== undefined
+        providerThinkingLevel !== undefined ||
+        askForReasoning
       ) {
         body.generationConfig = {};
         if (temperature !== undefined) {
@@ -361,8 +366,13 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
         if (maxTokens !== undefined) {
           body.generationConfig.maxOutputTokens = maxTokens;
         }
-        if (providerThinkingLevel !== undefined) {
-          body.generationConfig.thinkingConfig = { thinkingLevel: providerThinkingLevel };
+        if (providerThinkingLevel !== undefined || askForReasoning) {
+          body.generationConfig.thinkingConfig = {
+            ...(providerThinkingLevel === undefined
+              ? {}
+              : { thinkingLevel: providerThinkingLevel }),
+            ...(askForReasoning ? { includeThoughts: true } : {}),
+          };
         }
       }
 
@@ -428,11 +438,52 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
       eventStream.push({ type: "stream_start" });
 
       let nextBlockIndex = 0;
-      let activeTextBlockIndex: number | null = null;
-      let currentText = "";
+      let active: { index: number; block: TextBlock | ReasoningBlock } | undefined;
       let finishReason: FinishReason | undefined;
       let usage: Usage | undefined;
-      const completedBlocksByIndex = new Map<number, TextBlock | ToolCallBlock>();
+      const completedBlocksByIndex = new Map<number, AssistantMessage["content"][number]>();
+      const reasoningStream = createReasoningStream(eventStream, "generate_content", options);
+
+      const closeActiveBlock = () => {
+        if (active === undefined) return;
+        const { index, block } = active;
+        active = undefined;
+        completedBlocksByIndex.set(index, block);
+        if (block.type === "reasoning") reasoningStream.stop(index);
+        else eventStream.push({ type: "content_block_stop", index });
+      };
+
+      const appendReasoning = (text: string) => {
+        if (text === "") return;
+        if (active?.block.type !== "reasoning") {
+          closeActiveBlock();
+          active = {
+            index: nextBlockIndex++,
+            block: { type: "reasoning", text: "", api: "generate_content" },
+          };
+        }
+        active.block.text += text;
+        reasoningStream.delta(active.index, text);
+      };
+
+      const appendText = (text: string) => {
+        if (active?.block.type !== "text") {
+          if (text === "") return;
+          closeActiveBlock();
+          active = { index: nextBlockIndex++, block: { type: "text", text: "" } };
+          eventStream.push({
+            type: "content_block_start",
+            index: active.index,
+            block: { type: "text", text: "" },
+          });
+        }
+        active.block.text += text;
+        eventStream.push({
+          type: "content_block_delta",
+          index: active.index,
+          delta: { type: "text_delta", text },
+        });
+      };
 
       // Read the SSE stream line by line
       const reader = response.body?.getReader();
@@ -483,38 +534,12 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
           if (!parts) continue;
 
           for (const part of parts) {
-            if (
-              part.text !== undefined &&
-              (part.text.length > 0 || activeTextBlockIndex !== null)
-            ) {
-              if (activeTextBlockIndex === null) {
-                activeTextBlockIndex = nextBlockIndex++;
-                eventStream.push({
-                  type: "content_block_start",
-                  index: activeTextBlockIndex,
-                  block: { type: "text", text: "" },
-                });
-              }
-              currentText += part.text;
-              eventStream.push({
-                type: "content_block_delta",
-                index: activeTextBlockIndex,
-                delta: { type: "text_delta", text: part.text },
-              });
-            } else if (part.functionCall) {
-              // Close any active text block first
-              if (activeTextBlockIndex !== null) {
-                eventStream.push({
-                  type: "content_block_stop",
-                  index: activeTextBlockIndex,
-                });
-                completedBlocksByIndex.set(activeTextBlockIndex, {
-                  type: "text",
-                  text: currentText,
-                });
-                activeTextBlockIndex = null;
-                currentText = "";
-              }
+            if (part.text !== undefined) {
+              if (part.thought === true) appendReasoning(part.text);
+              else appendText(part.text);
+            }
+            if (part.functionCall) {
+              closeActiveBlock();
 
               // Function call — arguments arrive whole (never streamed)
               const toolCallId =
@@ -574,17 +599,7 @@ export function stream(model: Model, context: Context, options?: StreamOptions):
         throw new Error("Stream ended without a finish reason");
       }
 
-      // Close active text block
-      if (activeTextBlockIndex !== null) {
-        eventStream.push({
-          type: "content_block_stop",
-          index: activeTextBlockIndex,
-        });
-        completedBlocksByIndex.set(activeTextBlockIndex, {
-          type: "text",
-          text: currentText,
-        });
-      }
+      closeActiveBlock();
 
       // Normalize finish reason if tool calls were produced:
       // Google API sends finishReason: "STOP" even when tool calls are generated.

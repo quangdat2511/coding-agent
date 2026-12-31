@@ -1,6 +1,6 @@
-import type { AssistantMessage, Model, ThinkingLevel, UserMessage } from "@coding-agent/ai";
+import type { AssistantMessage, ThinkingLevel, UserMessage } from "@coding-agent/ai";
 import type { JsonValue } from "./json.ts";
-import type { RunLimits } from "./ports.ts";
+import type { ModelPort, RunLimits } from "./ports.ts";
 import type { AgentFailure, AgentFailureCode, AgentResult, UsageTotals } from "./result.ts";
 import type {
   AssistantMessageRef,
@@ -63,7 +63,7 @@ export type SteerTakenEvent = RunEventEnvelope<
 
 export type ModelTurnStartedEvent = RunEventEnvelope<
   "model_turn_started",
-  ModelTurnRef & { model: Model; thinkingLevel?: ThinkingLevel }
+  ModelTurnRef & { model: ModelPort["identity"]; thinkingLevel?: ThinkingLevel }
 >;
 
 export type AssistantMessageStartedEvent = RunEventEnvelope<

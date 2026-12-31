@@ -512,7 +512,8 @@ without a network request. It lists each problem and exits 1 for:
 - an entry without an `id` or a non-blank `name`, or with the wrong `provider`;
 - the same `id` twice within one Model Provider;
 - a key other than `id`, `name`, `provider`, `cost`, `contextWindow`, `maxOutputTokens` and
-  `thinkingLevels`, so a catalog holds no capabilities and no `promptCache`;
+  `thinkingLevels`, so a catalog holds no capabilities and no `promptCache`. The Anthropic and Google
+  catalogs may also hold `readableReasoning`, whose only value is `true`;
 - a Model Cost that is not exactly four finite rates of 0 or more;
 - metadata that `checkComposedModel` rejects.
 

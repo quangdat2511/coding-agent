@@ -104,13 +104,13 @@ When calling `models.stream()`, the returned object is a structural `ModelStream
 
 - **`stream_start`**: Emitted when stream output begins.
 - **`content_block_start`**: Emitted at the start of a content block with `index` and the initial `block`.
-- **`content_block_delta`**: Emitted with chunk deltas (`text_delta`).
+- **`content_block_delta`**: Emitted with chunk deltas (`text_delta`, or `reasoning_delta` with `streamReasoning`).
 - **`content_block_stop`**: Emitted when a content block finishes.
 - **`turn_delta`**: Emitted with incremental `usage` and/or `finishReason`.
 - **`turn_end`**: Emitted at turn completion with the final, complete `AssistantMessage`.
 - **`error`**: Emitted with `{ message: string, code?: string, httpStatus?: number }` if a mid-stream or request error occurs. `httpStatus` carries the last HTTP status when Chat Completions, Anthropic Messages, or Google GenerateContent refuses a request before the stream opens. It is absent for errors inside a successful HTTP stream. The rejection from `.result()` also carries that status when available.
 
-Reasoning Blocks appear only in the completed Assistant Message on `turn_end`.
+The completed Assistant Message on `turn_end` holds the Reasoning Blocks that can be kept. With `streamReasoning` on, readable reasoning also streams like text: `content_block_start`, its `reasoning_delta` pieces, then `content_block_stop`. Encrypted, redacted and empty blocks send no events, so a block `index` can be missing from the stream. The other way around, reasoning can stream and still be missing from the completed message: a Claude block without a Provider Signature, or a Chat Completions reply that was cut off. When a Chat Completions block has `reasoning_details`, the completed message keeps only their text.
 
 ### 3. `ToolDeclaration`
 
@@ -161,11 +161,17 @@ export interface StreamOptions {
   signal?: AbortSignal;
   // Honoured only where the model declares parallelToolCallControl.
   parallelToolCalls?: boolean;
+  // Asks for readable reasoning and streams it. Off by default.
+  streamReasoning?: boolean;
 }
 
 // Usage:
 models.stream(model, context, { temperature: 0.7, maxTokens: 1000 });
 ```
+
+`streamReasoning` asks only the Claude and Gemini models that the Model Catalog marks with `readableReasoning`. It streams the readable reasoning of any other model that sends some, such as those of OpenRouter, OpenCode Go and Custom Providers. OpenAI and xAI reasoning is still dropped. Gemini can report reasoning tokens and still send no readable reasoning.
+
+`examples/reasoning-tool-loop.ts` runs a live tool loop with the switch on.
 
 ### 6. Declarative Custom Providers
 
@@ -277,6 +283,8 @@ Each family provides standard test scenarios:
 - `tool-call-malformed-args.txt`: Tool call with invalid JSON arguments (verifies raw preservation).
 - `finish-reason-length.txt` / `finish-reason-max-tokens.txt`: Max tokens finish reason.
 - `usage-totals.txt`: Token usage reporting.
+
+`anthropic/` and `google/` also hold `reasoning-asked.txt` and `reasoning-not-asked.txt`, recorded with `streamReasoning` on and off for `tests/stream-reasoning.test.ts`.
 
 ### Refreshing Fixtures
 

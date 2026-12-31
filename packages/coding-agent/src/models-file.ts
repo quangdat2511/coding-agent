@@ -873,6 +873,7 @@ function composeOverrideModel(
     ...(contextWindow === undefined ? {} : { contextWindow }),
     ...(maxOutputTokens === undefined ? {} : { maxOutputTokens }),
     ...(thinkingLevels === undefined ? {} : { thinkingLevels }),
+    ...(base.readableReasoning === undefined ? {} : { readableReasoning: base.readableReasoning }),
     ...(cost === undefined ? {} : { cost }),
     ...(promptCache === undefined ? {} : { promptCache }),
   };

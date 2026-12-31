@@ -86,7 +86,7 @@ an error Tool Result instead of disappearing inside a provider adapter.
 **Amendment (CDA-363).** `ContentBlock` and `AssistantContentBlock` include `ReasoningBlock`.
 `AssistantMessage.content` holds text, reasoning and Tool Calls in the order the model produced them.
 `ModelStreamEvent` keeps the same variants and streaming block types. Reasoning Blocks occur only
-inside the completed message.
+inside the completed message, unless the switch of Amendment CDA-596 is on.
 
 ```typescript
 export interface ReasoningBlock {
@@ -298,6 +298,30 @@ with `thinking: { type: "enabled" }`. For a declared `off` it sends only
 a level before HTTP unless the supplied model's value matches the maintained OpenCode Go Model
 Catalog for that model and level. The catalog remains without Thinking Level declarations while
 live gateway verification is pending (see §10).
+
+**Amendment (CDA-596).** `StreamOptions` gains `streamReasoning?: boolean`, off by default, and
+`ContentBlockDelta` gains `{ type: "reasoning_delta"; text: string }`. With the switch on, a
+Reasoning Block sends `content_block_start` with its first readable text, then its pieces, then
+`content_block_stop`. A block without readable text sends nothing. With the switch off, Reasoning
+Blocks occur only inside the completed message, as before.
+
+`Model` gains `readableReasoning?: boolean`. Only a model that the Model Catalog marks is asked, and
+the Models File cannot set the mark. Reasoning that an unmarked model sends unasked streams too. The
+mark is left out of the model identity that Run Events carry. The
+[curated metadata evidence](../research/model-metadata.md) says which models are marked and why.
+
+- `messages` sends `thinking: { type: "adaptive", display: "summarized" }`, beside the effort when a
+  Thinking Level is set. A level of `off` is sent without `display`.
+- `generateContent` sends `thinkingConfig.includeThoughts: true`, beside the Thinking Level. Parts
+  marked `thought: true` become Reasoning Blocks and are never sent back. This is the one exception to
+  "with the switch off, events are as before": such a part, if Gemini sent it unasked, used to join
+  the answer text.
+- `chat_completions` changes no request. It streams the readable text of `reasoning_details`, or else
+  `reasoning_content`, for the Model Providers whose reasoning it keeps.
+
+On 2026-12-30, `packages/ai/examples/reasoning-tool-loop.ts` completed a tool loop with streamed
+reasoning on `claude-haiku-5-5`, `gemini-3-flash-preview`, and `gemini-3.5-flash-lite` at `high`. In
+some of the Gemini loops the model reported reasoning tokens but sent no readable reasoning.
 
 ### 3. `@coding-agent/agent-core`
 
