@@ -1,11 +1,9 @@
-import { expect, it } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import { closeSync, constants, openSync } from "node:fs";
-import { mkdtemp } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { protocolLines } from "../src/standard-output.ts";
 import { noFifos } from "./support/platform.ts";
-import { bunLikeShebang, removeDirectory, runProcess } from "./support/process.ts";
+import { bunLikeShebang, runProcess, withTemporaryDirectory } from "./support/process.ts";
 
 const source = join(import.meta.dir, "../src/standard-output.ts");
 
@@ -40,37 +38,71 @@ it("sends what the console and process.stdout print to standard error where the 
   });
 });
 
-it.skipIf(noFifos)("waits for a slow reader of a pipe that does not block", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "coding-agent-standard-output-"));
-  const path = join(directory, "output");
-  const opened: number[] = [];
-  const open = (flags: number) => {
-    const fd = openSync(path, flags);
-    opened.push(fd);
-    return fd;
+describe.skipIf(noFifos)("the real standard output", () => {
+  const withPipe = async (
+    body: (open: (flags: number) => number, closeAll: () => void) => Promise<void>,
+  ) => {
+    await withTemporaryDirectory(async (directory) => {
+      const path = join(directory, "output");
+      expect((await runProcess(["mkfifo", path])).exitCode).toBe(0);
+      const opened: number[] = [];
+      const closeAll = () => {
+        for (const fd of opened.splice(0)) closeSync(fd);
+      };
+      const open = (flags: number) => {
+        const fd = openSync(path, flags);
+        opened.push(fd);
+        return fd;
+      };
+      try {
+        await body(open, closeAll);
+      } finally {
+        closeAll();
+      }
+    });
   };
-  try {
-    expect((await runProcess(["mkfifo", path])).exitCode).toBe(0);
-    open(constants.O_RDWR);
-    const script = `
-      const { takeStandardOutput } = await import(${JSON.stringify(source)});
-      const output = takeStandardOutput();
-      for (let line = 0; line < 5; line++) await output.write(Buffer.alloc(100_000, "a"));
-      console.error(output.failure());
-    `;
-    const writer = Bun.spawn([...bunLikeShebang, "-e", script], {
-      stdout: open(constants.O_WRONLY | constants.O_NONBLOCK),
-      stderr: "pipe",
+  const startWriter = (stdout: number, lines: number, size: number) =>
+    Bun.spawn(
+      [
+        ...bunLikeShebang,
+        "-e",
+        `const { takeStandardOutput } = await import(${JSON.stringify(source)});
+         const output = takeStandardOutput();
+         await Bun.stdin.text();
+         for (let line = 0; line < ${lines}; line++) {
+           await output.write(Buffer.alloc(${size}, "a")).catch(() => {});
+         }
+         console.error(output.failure());`,
+      ],
+      { stdin: "pipe", stdout, stderr: "pipe" },
+    );
+
+  it("waits for a slow reader of a pipe that does not block", async () => {
+    await withPipe(async (open, closeAll) => {
+      open(constants.O_RDWR);
+      const writer = startWriter(open(constants.O_WRONLY | constants.O_NONBLOCK), 5, 100_000);
+      const reader = Bun.spawn(["sh", "-c", "sleep 1; wc -c"], {
+        stdin: open(constants.O_RDONLY),
+        stdout: "pipe",
+      });
+      closeAll();
+      writer.stdin.end();
+      expect(await new Response(writer.stderr).text()).toBe("undefined\n");
+      expect(Number(await new Response(reader.stdout).text())).toBe(500_000);
     });
-    const reader = Bun.spawn(["sh", "-c", "sleep 1; wc -c"], {
-      stdin: open(constants.O_RDONLY),
-      stdout: "pipe",
-    });
-    for (const fd of opened.splice(0)) closeSync(fd);
-    expect(await new Response(writer.stderr).text()).toBe("undefined\n");
-    expect(Number(await new Response(reader.stdout).text())).toBe(500_000);
-  } finally {
-    for (const fd of opened) closeSync(fd);
-    await removeDirectory(directory);
-  }
+  });
+
+  it.each([10, 200_000])(
+    "tells that the reader has gone, with a line of %d bytes",
+    async (size) => {
+      await withPipe(async (open, closeAll) => {
+        open(constants.O_RDWR);
+        const writer = startWriter(open(constants.O_WRONLY), 1, size);
+        closeAll();
+        writer.stdin.end();
+        expect(await new Response(writer.stderr).text()).toBe("reader_closed\n");
+        expect(await writer.exited).toBe(0);
+      });
+    },
+  );
 });

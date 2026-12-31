@@ -31,6 +31,8 @@ export function withDefaultEnvironment(
   return result;
 }
 
+const TASKKILL_LIMIT_MS = 5_000;
+
 export type ChildProcess = Bun.Subprocess<"ignore", "pipe", "pipe">;
 
 export interface ChildProcessLauncher {
@@ -60,15 +62,17 @@ export function createChildProcessLauncher(
           try {
             if (process.platform === "win32") {
               try {
-                Bun.spawn(
+                // Windows ends the direct child with this process, and its tree is lost to taskkill then.
+                const { success } = Bun.spawnSync(
                   [taskkillExecutable(process.env), "/T", "/F", "/PID", String(child.pid)],
                   {
-                    detached: true,
                     windowsHide: true,
                     stdio: ["ignore", "ignore", "ignore"],
                     env: configured.build(process.env),
+                    timeout: TASKKILL_LIMIT_MS,
                   },
-                ).unref();
+                );
+                if (!success) child.kill();
               } catch {
                 child.kill();
               }

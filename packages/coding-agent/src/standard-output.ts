@@ -24,7 +24,8 @@ function outputOn(fd: number, shared: boolean): StandardOutput {
     failure: () => failure,
     async write(chunk) {
       try {
-        sink.write(chunk);
+        // Typed as a number, but a promise that alone carries the error while a write is pending.
+        await sink.write(chunk);
         await sink.flush();
       } catch (error) {
         failure ??= READER_CLOSED_CODES.has(errnoOf(error)) ? "reader_closed" : "failed";
