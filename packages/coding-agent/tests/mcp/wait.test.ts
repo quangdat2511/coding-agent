@@ -210,7 +210,36 @@ describe("the limit of the wait", () => {
     state: McpServerSnapshot["state"],
   ): McpServerSnapshot => ({ name: server.name, config: server, state }) as McpServerSnapshot;
 
-  it("is each server's own connectTimeout, counted from the start of its load", async () => {
+  it("counts a queued server's connectTimeout from when it began to connect", async () => {
+    let clock = 1_000_000;
+    const first = config("first", 2);
+    const queued = config("queued", 2);
+    let queuedState: McpServerSnapshot["state"] = "disconnected";
+    const wait = createMcpServersWait({
+      servers: () => [snapshot(first, "connecting"), snapshot(queued, queuedState)],
+      onWaiting: () => undefined,
+      now: () => clock,
+    });
+    wait.connecting();
+    const waiting = wait.wait(neverSignal());
+    if (waiting === undefined) throw new Error("no wait");
+
+    // The first server's limit passes while the second still waits in the queue.
+    clock += 2_500;
+    wait.changed();
+    expect(await settled(waiting)).toBe(false);
+    queuedState = "connecting";
+    wait.changed();
+    clock += 1_500;
+    wait.changed();
+    expect(await settled(waiting)).toBe(false);
+
+    clock += 600;
+    wait.changed();
+    expect(await settled(waiting)).toBe(true);
+  });
+
+  it("is each server's own connectTimeout, counted from when it began to connect", async () => {
     let clock = 1_000_000;
     const quick = config("quick", 2);
     const slow = config("slow", 5);

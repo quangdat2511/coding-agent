@@ -241,6 +241,10 @@ export interface OpenSessionOptions {
   // With `signIn: false`, for one-shot mode where nobody can run `/mcp login`, a server that needs
   // sign-in counts as failed (ADR 0026 §5).
   readonly waitForMcp?: { readonly signIn: boolean };
+  // False where the Client has a UI but cannot show a text field, as ACP in an editor without forms
+  // (ADR 0028 §6), so that `/mcp login` waits for the browser instead of cancelling itself
+  // (ADR 0025 §8). Defaults to true.
+  readonly textFields?: boolean;
 }
 
 export type SessionRefusalCode =
@@ -734,6 +738,7 @@ export async function openSession(
             launcher: options.launcher,
             ...(options.openBrowser === undefined ? {} : { launchBrowser: options.openBrowser }),
             ...(options.waitForMcp?.signIn === false ? { signInPossible: false } : {}),
+            ...(options.textFields === undefined ? {} : { textFields: options.textFields }),
             currentWorkingMessage: () => extensionUi.state().workingMessage,
             onDiagnostic: (event) => {
               const diag = fromMcpDiagnosticEvent(

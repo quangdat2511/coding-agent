@@ -568,7 +568,7 @@ describe("/mcp login where the Client cannot show a text field", () => {
   };
 
   // Runs `/mcp login remote` against a port that records what the sign-in was given.
-  async function loginWith(hasUI: boolean) {
+  async function loginWith(hasUI: boolean, textFields?: boolean) {
     const given: McpLoginPrompts[] = [];
     const notices: string[] = [];
     let inputs = 0;
@@ -587,6 +587,7 @@ describe("/mcp login where the Client cannot show a text field", () => {
         return { status: "authenticated", tokens: {} } as unknown as McpOAuthLoginResult;
       },
       logout: async () => ({ ok: true }) as const,
+      ...(textFields === undefined ? {} : { textFields }),
     } satisfies McpCommandPort;
     const ctx = {
       hasUI,
@@ -617,5 +618,12 @@ describe("/mcp login where the Client cannot show a text field", () => {
   it("still offers the text field where the Client has one", async () => {
     const { given } = await loginWith(true);
     expect(given[0]?.promptForRedirectUrl).toBeDefined();
+  });
+
+  it("waits for the browser where a Client with a UI has no forms, as ACP in some editors", async () => {
+    const { given, inputs } = await loginWith(true, false);
+
+    expect(given[0]?.promptForRedirectUrl).toBeUndefined();
+    expect(inputs()).toBe(0);
   });
 });

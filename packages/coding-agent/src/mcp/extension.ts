@@ -59,6 +59,9 @@ export interface McpExtensionOptions {
   // False where nobody can run `/mcp login`, in one-shot mode: a server that needs sign-in then
   // counts as failed (ADR 0026 §5). Defaults to true.
   readonly signInPossible?: boolean;
+  // False where a Client with a UI cannot show a text field (ADR 0028 §6): `/mcp login` then waits
+  // for the browser alone. Defaults to true.
+  readonly textFields?: boolean;
   // How long an Agent Run waits before a notice names the servers it waits for, for tests.
   readonly waitNoticeMs?: number;
   // Replaces parts of the client manager, for tests.
@@ -397,6 +400,7 @@ function setupMcp(
   const servers = (): readonly McpServerView[] => manager.getAllSnapshots().map(viewOf);
 
   const port: McpCommandPort = {
+    ...(options.textFields === undefined ? {} : { textFields: options.textFields }),
     globalConfigPath: globalMcpConfigPath(home),
     logPath: mcpLogFilePath(home),
     servers,

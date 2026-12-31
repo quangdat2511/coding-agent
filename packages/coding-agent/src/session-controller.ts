@@ -1241,13 +1241,14 @@ export function createSessionController(options: SessionControllerOptions): Sess
   let active: ActiveRun | undefined;
   // The Manual Compaction under way. No Agent Run opens and the Session does not change meanwhile.
   let compaction: RunningCompaction | undefined;
-  // Aborts the start under way of an accepted Coding Task: it waits for the MCP Servers, or a
-  // Virtual Model picks its model. No Agent Run is active yet, none opens and the Session does not
-  // change meanwhile.
-  let routing: AbortController | undefined;
-  // What `routing` stands for while it is set.
-  let starting: "mcp" | "routing" = "routing";
-  const startUnderWay = (): string => (starting === "mcp" ? MCP_WAIT_UNDER_WAY : ROUTING_UNDER_WAY);
+  // The start under way of an accepted Coding Task: it waits for the MCP Servers (`mcp`), or a
+  // Virtual Model picks its model (`routing`), until `abort` ends it. No Agent Run is active yet,
+  // none opens and the Session does not change meanwhile.
+  let pendingStart:
+    | { readonly kind: "mcp" | "routing"; readonly abort: AbortController }
+    | undefined;
+  const startUnderWay = (): string =>
+    pendingStart?.kind === "mcp" ? MCP_WAIT_UNDER_WAY : ROUTING_UNDER_WAY;
   // The submission ids of the Coding Tasks that this process accepted.
   const acceptedTasks = new Set<string>();
   // Set while a Session Action waits for the new Session's lock and file.
@@ -1421,7 +1422,9 @@ export function createSessionController(options: SessionControllerOptions): Sess
 
   function state(): ControllerState {
     const shownWaiting =
-      active === undefined && routing === undefined && queue.followUps() > 0 ? waiting : undefined;
+      active === undefined && pendingStart === undefined && queue.followUps() > 0
+        ? waiting
+        : undefined;
     const editing = queue.editing();
     const ui = options.extensionUi?.state();
     const loginDialog = options.logins?.dialog();
@@ -1922,7 +1925,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   }
 
   function settleIdle(): void {
-    if (active !== undefined || routing !== undefined || compaction !== undefined) return;
+    if (active !== undefined || pendingStart !== undefined || compaction !== undefined) return;
     if (syncingFollowUps) return;
     idle?.resolve();
     idle = undefined;
@@ -2029,8 +2032,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
     waiting: Promise<void>,
     started: AbortController,
   ): Promise<Opening> {
-    routing = started;
-    starting = "mcp";
+    const current = { kind: "mcp", abort: started } as const;
+    pendingStart = current;
     idle ??= Promise.withResolvers<void>();
     publishState();
     try {
@@ -2043,8 +2046,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     } catch (error) {
       return { ok: false, message: messageOf(error) };
     } finally {
-      if (routing === started) routing = undefined;
-      starting = "routing";
+      if (pendingStart === current) pendingStart = undefined;
     }
     return await openOnModel(task);
   }
@@ -2068,7 +2070,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
       return { ok: false, message: "Virtual Models are not available here" };
     }
     const started = new AbortController();
-    routing = started;
+    const current = { kind: "routing", abort: started } as const;
+    pendingStart = current;
     idle ??= Promise.withResolvers<void>();
     publishState();
     try {
@@ -2103,7 +2106,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     } catch (error) {
       return { ok: false, message: messageOf(error) };
     } finally {
-      routing = undefined;
+      if (pendingStart === current) pendingStart = undefined;
     }
   }
 
@@ -2249,7 +2252,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   // it waits for the compaction's end.
   function moveOn(): void {
     if (signingIn()) return;
-    if (active !== undefined || routing !== undefined || compaction !== undefined) return;
+    if (active !== undefined || pendingStart !== undefined || compaction !== undefined) return;
     if (waiting === undefined) startFollowUp();
   }
 
@@ -2395,7 +2398,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
         }
         if (
           active !== undefined ||
-          routing !== undefined ||
+          pendingStart !== undefined ||
           compaction !== undefined ||
           switching ||
           transitioning ||
@@ -2434,7 +2437,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     const command = found?.kind === "builtin" ? found.name : undefined;
     if (compaction !== undefined && command !== "export") return refused("compacting");
     if (signingIn()) return refused("signing_in");
-    if (routing !== undefined && command !== "quit" && command !== "export") {
+    if (pendingStart !== undefined && command !== "quit" && command !== "export") {
       return failed(startUnderWay());
     }
     return undefined;
@@ -2806,7 +2809,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     }
     stopping = true;
     unsubscribeDirectory?.();
-    routing?.abort();
+    pendingStart?.abort.abort();
     // A normal Quit ends the Session without `stop()`; warming must not outlive the lock.
     cacheWarmer.dispose();
     options.logins?.cancel();
@@ -2839,7 +2842,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (queue.editing() !== undefined) return refused("editing");
     if (compaction !== undefined) return refused("compacting");
     if (signingIn()) return refused("signing_in");
-    if (routing !== undefined) return failed(startUnderWay());
+    if (pendingStart !== undefined) return failed(startUnderWay());
     if (active !== undefined) {
       queue.promote(itemId);
       publishState();
@@ -2916,7 +2919,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     discard: number,
   ): RunActive | Compacting | FollowUpsWaiting | Failed | Stopping | undefined {
     if (stopping) return { code: "stopping" };
-    if (routing !== undefined) return { code: "failed", message: startUnderWay() };
+    if (pendingStart !== undefined) return { code: "failed", message: startUnderWay() };
     if (active !== undefined) return { code: "run_active" };
     if (compaction !== undefined) return { code: "compacting" };
     // With no run active, the Prompt Queue holds only Follow-ups (ADR 0009 §3.4).
@@ -2975,7 +2978,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (switching || transitioning) return failed(SWITCH_UNDER_WAY);
     if (reloading) return failed(RELOAD_UNDER_WAY);
     if (signingIn()) return failed(SIGN_IN_UNDER_WAY);
-    if (routing !== undefined) return failed(startUnderWay());
+    if (pendingStart !== undefined) return failed(startUnderWay());
     return undefined;
   }
 
@@ -3063,7 +3066,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (compaction !== undefined) return refused("compacting");
     if (switching || transitioning || reloading) return refused("stale");
     if (signingIn()) return failed(SIGN_IN_UNDER_WAY);
-    if (routing !== undefined) return failed(startUnderWay());
+    if (pendingStart !== undefined) return failed(startUnderWay());
     if (
       expectedSelectionRevision !== undefined &&
       expectedSelectionRevision !== modelSelectionRevision
@@ -3245,7 +3248,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   }: ControllerActions["session.resume"]["args"]): HandlerReply<"session.resume"> {
     if (
       !stopping &&
-      routing === undefined &&
+      pendingStart === undefined &&
       active === undefined &&
       compaction === undefined &&
       sessionId === session.id
@@ -3276,7 +3279,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (compaction !== undefined) return refused("compacting");
     if (switching || transitioning || reloading) return failed(RELOAD_UNDER_WAY);
     if (signingIn()) return failed(SIGN_IN_UNDER_WAY);
-    if (routing !== undefined) return failed(startUnderWay());
+    if (pendingStart !== undefined) return failed(startUnderWay());
     const reload = options.extensions?.reload;
     if (reload === undefined) return failed(NO_EXTENSION_RELOAD);
 
@@ -3488,7 +3491,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
 
   function trustRefusal() {
     if (stopping) return refused("stopping");
-    if (routing !== undefined) return failed(startUnderWay());
+    if (pendingStart !== undefined) return failed(startUnderWay());
     if (active !== undefined) return refused("run_active");
     if (compaction !== undefined) return refused("compacting");
     return undefined;
@@ -3587,7 +3590,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (switching || transitioning) return failed(SWITCH_UNDER_WAY);
     if (reloading) return failed(RELOAD_UNDER_WAY);
     if (signingIn()) return failed(SIGN_IN_UNDER_WAY);
-    if (routing !== undefined) return failed(startUnderWay());
+    if (pendingStart !== undefined) return failed(startUnderWay());
     if (active !== undefined) return refused("run_active");
     if (compaction !== undefined) return refused("compacting");
     const trimmed = focus?.trim() ?? "";
@@ -3722,7 +3725,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   }: ControllerActions["session.export"]["args"]): HandlerReply<"session.export"> {
     if (stopping) return refused("stopping");
     if (sessionFile === undefined) return refused("not_saved");
-    if (routing !== undefined) return refused("task_starting");
+    if (pendingStart !== undefined) return refused("task_starting");
     // A Coding Task can be accepted before the file is read, and its outcome saved after.
     const exported = await options.exportSession?.(session.id, path, (submissionId) =>
       acceptedTasks.has(submissionId),
@@ -3754,7 +3757,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   ): HandlerReply<"settings.update"> {
     const blocked = settingsGuard();
     if (blocked !== undefined) return blocked;
-    if (routing !== undefined) return failed(startUnderWay());
+    if (pendingStart !== undefined) return failed(startUnderWay());
     return redactValue(await updateSetting(settingsPort(), update), redact);
   }
 
@@ -3799,7 +3802,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
 
   async function commandWaitForIdle(signal: AbortSignal): Promise<void> {
     if (signal.aborted) throw new Error(COMMAND_ABORTED_MESSAGE);
-    while (active !== undefined || routing !== undefined || compaction !== undefined) {
+    while (active !== undefined || pendingStart !== undefined || compaction !== undefined) {
       await raceWithAbort(idle?.promise ?? Promise.resolve(), signal);
     }
     if (signal.aborted) throw new Error(COMMAND_ABORTED_MESSAGE);
@@ -3813,7 +3816,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     }
     if (compaction !== undefined) return { ok: false, code: "compacting" };
     if (signingIn()) return { ok: false, code: "failed", message: SIGN_IN_UNDER_WAY };
-    if (routing !== undefined) return { ok: false, code: "failed", message: startUnderWay() };
+    if (pendingStart !== undefined) return { ok: false, code: "failed", message: startUnderWay() };
     return undefined;
   }
 
@@ -4022,7 +4025,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
       naming.abort();
       options.extensionUi?.closeDialogs();
       // The accepted Coding Task is still recorded as not started, which idle() waits for.
-      routing?.abort();
+      pendingStart?.abort.abort();
       // The compaction still writes its `cancelled` record, which idle() waits for.
       compaction?.abort.abort();
       publishState();

@@ -11,6 +11,7 @@ import {
   MCP_WAIT_UNDER_WAY,
   type SessionController,
 } from "../src/session-controller.ts";
+import type { SessionLogEntry } from "../src/session-log.ts";
 import { waitFor } from "./support/fake-tui.ts";
 import { type LoopbackModel, toolNames } from "./support/loopback-model.ts";
 import {
@@ -75,26 +76,22 @@ async function openWith(
   return result;
 }
 
-const noticesOf = (controller: SessionController): string[] => {
-  const texts: string[] = [];
+// The Session Log as a new subscriber gets it.
+const logOf = (controller: SessionController): readonly SessionLogEntry[] => {
+  let log: readonly SessionLogEntry[] = [];
   controller.subscribe((update) => {
-    if (update.type === "opened") {
-      for (const entry of update.log) if (entry.type === "session_notice") texts.push(entry.text);
-    }
+    if (update.type === "opened") log = update.log;
   })();
-  return texts;
+  return log;
 };
 
-const outcomesOf = (controller: SessionController): string[] => {
-  const found: string[] = [];
-  controller.subscribe((update) => {
-    if (update.type !== "opened") return;
-    for (const entry of update.log) {
-      if (entry.type === "run_settled") found.push(entry.data.result.outcome);
-    }
-  })();
-  return found;
-};
+const noticesOf = (controller: SessionController): string[] =>
+  logOf(controller).flatMap((entry) => (entry.type === "session_notice" ? [entry.text] : []));
+
+const outcomesOf = (controller: SessionController): string[] =>
+  logOf(controller).flatMap((entry) =>
+    entry.type === "run_settled" ? [entry.data.result.outcome] : [],
+  );
 
 const submit = (controller: SessionController, text: string) =>
   controller.act("session.submit", { text, kind: "followUp" });

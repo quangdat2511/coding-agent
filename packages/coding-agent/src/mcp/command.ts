@@ -53,6 +53,9 @@ export interface McpCommandPort {
     prompts: McpLoginPrompts,
   ): Promise<McpOAuthLoginResult | { readonly status: "busy"; readonly server: string }>;
   logout(server: string): Promise<McpActionResult>;
+  // False where a Client with a UI still cannot show a text field, as ACP in an editor without
+  // forms, whose `input` dialog gets its no-answer value at once (ADR 0028 §6). Defaults to true.
+  readonly textFields?: boolean;
 }
 
 interface ServerSubcommandInfo {
@@ -271,7 +274,7 @@ export function createMcpCommand(port: McpCommandPort): ExtensionCommandOptions 
         ctx.ui.notify(`Open this URL to sign in to MCP server "${name}":\n${url}`, "info"),
       // Where the Client cannot show a text field, its dialog would answer at once and cancel the
       // sign-in, so the sign-in waits for the browser alone (ADR 0025 §8).
-      ...(ctx.hasUI
+      ...(ctx.hasUI && port.textFields !== false
         ? {
             promptForRedirectUrl: (url: string, signal: AbortSignal) =>
               ctx.ui.input(
