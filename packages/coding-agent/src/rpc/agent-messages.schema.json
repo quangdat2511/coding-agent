@@ -4662,7 +4662,33 @@
             }
           },
           "required": ["code"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "code": {
+              "$ref": "#/definitions/SessionRefusalCode"
+            }
+          },
+          "required": ["code"]
         }
+      ]
+    },
+    "SessionRefusalCode": {
+      "type": "string",
+      "enum": [
+        "cancelled",
+        "client_refused",
+        "invalid_root",
+        "session_unavailable",
+        "worktree_failed",
+        "model_unavailable",
+        "unsupported_thinking",
+        "invalid_tools",
+        "extension_failed",
+        "invalid_prompt_template",
+        "invalid_skill",
+        "prepare_failed"
       ]
     }
   },

@@ -8,6 +8,7 @@ import type {
   UsageTotals,
 } from "@coding-agent/agent-core";
 import type { AssistantMessage, ReasoningBlock, TextBlock, ToolCallBlock } from "@coding-agent/ai";
+import type { SessionRefusalCode } from "../open-session.ts";
 import type { ControllerActions, ControllerState, SubmitOutcome } from "../session-controller.ts";
 import type { SessionLogEntry, SessionRoutingCall } from "../session-log.ts";
 import type { SlashCommandEntry } from "../slash-commands.ts";
@@ -55,7 +56,8 @@ export interface InitializeResult {
 
 export type InitializeRefusal =
   | { readonly code: "unsupported_version"; readonly supported: readonly number[] }
-  | { readonly code: "already_initialized" };
+  | { readonly code: "already_initialized" }
+  | { readonly code: SessionRefusalCode };
 
 type NotInitialized = { readonly code: "not_initialized" };
 
@@ -134,10 +136,15 @@ export type RpcFailure =
       readonly error: { readonly code: -32700 | -32600; readonly message: string };
     };
 
-export type RpcState = Omit<
-  ControllerState,
-  "slashCommands" | "shortcuts" | "keybindings" | "keyTableRevision" | "loginDialog"
->;
+export const STATE_KEYS_LEFT_OUT = [
+  "slashCommands",
+  "shortcuts",
+  "keybindings",
+  "keyTableRevision",
+  "loginDialog",
+] as const;
+
+export type RpcState = Omit<ControllerState, (typeof STATE_KEYS_LEFT_OUT)[number]>;
 
 export interface RpcAssistantMessage extends Omit<AssistantMessage, "content" | "usage"> {
   readonly content: readonly (
