@@ -1060,7 +1060,7 @@ only, with a Session notice.
 | `registerVirtualModels` | registers or replaces this Extension's [Virtual Models](#virtual-models) under one provider id |
 | `unregisterVirtualModels` | removes a group of Virtual Models registered by this Extension |
 | `on("tool_call")` | runs before the Approval, and `{ block: true, reason }` refuses the call. A handler that throws blocks it too |
-| `on("input")` | interactive only: passes on, rewrites or consumes what the person submits |
+| `on("input")` | every mode except `coding-agent run`: passes on, rewrites or consumes what the person submits |
 | `on("session_start")`, `on("session_shutdown")` | follow the Session's life |
 | `on("run_event")` | observes each Run Event, without the Agent Run waiting |
 | `registerSystemPromptSection` | adds a section to the Session's [system prompt](#system-prompt) |
@@ -1153,7 +1153,7 @@ asks `confirm` blocks, `notify` goes to standard error, and working messages, st
 shortcuts, and renderers do nothing.
 
 `ctx.hasUI` says only whether the Client can answer dialogs. It is always `true` in the Full-screen
-TUI. A Client that cannot answer gets each dialog's no-answer value at once, and its `input` hooks
+TUI. When the Client cannot answer, each dialog gets its no-answer value at once, and `input` hooks
 and Extension Commands still run. Only `coding-agent run` never runs them.
 
 ### Extension state and reload

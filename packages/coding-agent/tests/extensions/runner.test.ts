@@ -2145,12 +2145,13 @@ describe("ExtensionRunner — Extension Commands (ADR 0014 §3)", () => {
     expect(runner.listCommands()).toHaveLength(1);
     expect(await runner.getCommandArgumentCompletions("ext-headless", "run-me", "")).toBeNull();
     await runner.dispatchCommand("ext-headless", "run-me", "args");
+    await runner.dispatchShortcut("ext.ext-headless.press-me");
     expect(called).toBe(false);
   });
 
   // ADR 0025 §4.2: `hasUI` says only whether the Client answers dialogs. Outside `coding-agent run`,
   // input hooks and Extension Commands run whatever it says.
-  it("dispatches input hooks, commands and completions with hasUI false outside Headless mode", async () => {
+  it("dispatches input hooks, commands, completions and shortcuts with hasUI false outside Headless mode", async () => {
     const calls: string[] = [];
     let seenHasUI: boolean | undefined;
     const runner = createExtensionRunner({
@@ -2178,6 +2179,13 @@ describe("ExtensionRunner — Extension Commands (ADR 0014 §3)", () => {
         calls.push(`command hasUI=${ctx.hasUI}`);
       },
     });
+    tx.api.registerShortcut("press-me", {
+      key: "ctrl+k",
+      description: "Runs for a Client without dialogs",
+      handler: (ctx) => {
+        calls.push(`shortcut hasUI=${ctx.hasUI}`);
+      },
+    });
     tx.commit();
 
     expect(await runner.dispatchInput({ text: "original", kind: "task" })).toEqual({
@@ -2190,7 +2198,8 @@ describe("ExtensionRunner — Extension Commands (ADR 0014 §3)", () => {
       { value: "x" },
     ]);
     await runner.dispatchCommand("ext-program", "run-me", "args");
-    expect(calls).toEqual(["input", "completions", "command hasUI=false"]);
+    await runner.dispatchShortcut("ext.ext-program.press-me");
+    expect(calls).toEqual(["input", "completions", "command hasUI=false", "shortcut hasUI=false"]);
   });
 
   it("never dispatches input hooks or commands in Headless mode, even with hasUI true", async () => {
@@ -2210,6 +2219,13 @@ describe("ExtensionRunner — Extension Commands (ADR 0014 §3)", () => {
       return { action: "transform", text: "rewritten" };
     });
     tx.api.registerCommand("run-me", {
+      description: "Should not run in headless",
+      handler: () => {
+        called = true;
+      },
+    });
+    tx.api.registerShortcut("press-me", {
+      key: "ctrl+k",
       description: "Should not run in headless",
       handler: () => {
         called = true;

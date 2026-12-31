@@ -129,8 +129,9 @@ export interface CreateExtensionRunnerOptions {
   // Backs `ctx.hasUI`: whether the Client can answer Extension Dialogs (ADR 0025 §4.2). It switches
   // off nothing else.
   readonly hasUI: boolean;
-  // True only under `coding-agent run`, where `input` hooks, Extension Commands, their argument
-  // completions and Extension Shortcuts never run (ADR 0011 §4.1, ADR 0014 §3.6). Defaults to
+  // True under `coding-agent run` and the commands that load Extensions without a Session
+  // (`coding-agent models`, `coding-agent auth`). There `input` hooks, Extension Commands, their
+  // argument completions and Extension Shortcuts never run (ADR 0011 §4.1, ADR 0014 §3.6). Defaults to
   // `!hasUI`, so a runner that says nothing keeps the behavior from before ADR 0025.
   readonly headless?: boolean;
   readonly ui: ExtensionUIContext;
