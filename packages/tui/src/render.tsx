@@ -79,6 +79,7 @@ import {
   textColumn,
 } from "./queue-strip.ts";
 import {
+  commandStillRunning,
   describeApprovalRefusal,
   describeCancelRefusal,
   describeCompactionCancelRefusal,
@@ -370,7 +371,13 @@ export function mountTui(
     visibleRows: () => measure().frame.autocomplete,
     onKeyConsumed: () => {
       lastActivity = now();
-      input = { ...input, notice: undefined, quitPending: undefined, switchPending: undefined };
+      input = {
+        ...input,
+        notice: undefined,
+        quitPending: undefined,
+        commandCancelSent: undefined,
+        switchPending: undefined,
+      };
     },
     onReplacePrompt: (nextText) => {
       input = { ...input, prompt: { text: nextText, cursor: nextText.length, start: 0 } };
@@ -967,6 +974,7 @@ export function mountTui(
             model.queue.items.length > 0,
             model.sessionView.some(hasDetails) ? displayView().details : undefined,
             model.compaction !== undefined,
+            model.run === undefined && commandRunning(),
           )}
           // A notice takes the whole bottom border, so a confirmation is never cut for the counts
           // at narrow widths.
@@ -1064,9 +1072,16 @@ export function mountTui(
     if (actions.length === 0) {
       return;
     }
-    // A notice, a pending Quit and a pending switch last until the next key, which this is.
-    const { quitPending, switchPending } = input;
-    input = { ...input, notice: undefined, quitPending: undefined, switchPending: undefined };
+    // A notice, a pending Quit, a sent command cancel and a pending switch last until the next key,
+    // which this is.
+    const { quitPending, commandCancelSent, switchPending } = input;
+    input = {
+      ...input,
+      notice: undefined,
+      quitPending: undefined,
+      commandCancelSent: undefined,
+      switchPending: undefined,
+    };
     let scroll = 0;
     for (const action of actions) {
       const {
@@ -1369,7 +1384,7 @@ export function mountTui(
             resolveDialog(dialog, null);
             break;
           }
-          cancelOrQuit(quitPending);
+          cancelOrQuit(quitPending, commandCancelSent === true);
           break;
         case "allow":
           if (mode === "approval" && approval !== undefined && quiet && canAllow(overlay)) {
@@ -2266,11 +2281,14 @@ export function mountTui(
     };
   }
 
-  // The cancel keys cancel the run or the Manual Compaction shown. With neither, the first press
-  // asks to press again, giving the number of waiting Follow-ups Quit discards, and the second, if
-  // it is the very next key, quits with that number (ADR 0009 §8.6). When the number changed in
-  // between, the refusal gives the new one and asks again.
-  function cancelOrQuit(quitPending: number | undefined) {
+  // The cancel keys cancel the run or the Manual Compaction shown. With neither, they stop the
+  // Extension Commands that run, with `run.cancel` and no run id (ADR 0025 §6). With none of the
+  // three, the first press asks to press again, giving the number of waiting Follow-ups Quit
+  // discards, and the second, if it is the very next key, quits with that number (ADR 0009 §8.6).
+  // When the number changed in between, the refusal gives the new one and asks again. A command
+  // that ignores its signal still runs at the very next cancel press, which then asks to quit, so
+  // the keys can always quit.
+  function cancelOrQuit(quitPending: number | undefined, commandCancelSent: boolean) {
     const run = model.run;
     if (run !== undefined) {
       settle(handlers.onAction("run.cancel", { runId: run.id }), describeCancelRefusal);
@@ -2282,9 +2300,17 @@ export function mountTui(
       settle(reply, describeCompactionCancelRefusal);
       return;
     }
+    if (commandRunning() && !commandCancelSent && quitPending === undefined) {
+      input = { ...input, commandCancelSent: true };
+      settle(handlers.onAction("run.cancel", {}), (reason) => describeCancelRefusal(reason, true));
+      return;
+    }
     if (quitPending === undefined) {
       const followUps = model.queue.items.filter((item) => item.kind === "followUp").length;
-      input = { ...input, quitPending: followUps, notice: quitConfirmation(followUps) };
+      const notice = commandRunning()
+        ? commandStillRunning(followUps)
+        : quitConfirmation(followUps);
+      input = { ...input, quitPending: followUps, notice };
       return;
     }
     const reply = handlers.onAction("app.quit", { discard: quitPending });
@@ -2295,6 +2321,10 @@ export function mountTui(
         ...(reply.reason.code === "follow_ups_waiting" ? { quitPending: reply.reason.count } : {}),
       };
     }
+  }
+
+  function commandRunning(): boolean {
+    return (model.extensionCommands?.length ?? 0) > 0;
   }
 
   // An Approval belongs to the run shown. With no run shown the controller refuses it as settled.

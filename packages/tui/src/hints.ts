@@ -71,7 +71,8 @@ const DOWN_KEY = "down";
 // Tool Call and no compaction row with notes. The details hint comes last, so a narrow terminal
 // cuts it first. `thinking.toggle` has no hint (ADR 0017 §3). While `compacting`, a Manual
 // Compaction is shown: the Prompt names only its cancel key, and the other modes that read the key
-// table name it in place of Quit.
+// table name it in place of Quit. `commanding` is the same while an Extension Command runs and no
+// run is shown, except that the Prompt keeps its other keys, since a Coding Task can still start.
 export function keyHints(
   mode: HintMode,
   bindings: KeyBindings,
@@ -79,6 +80,7 @@ export function keyHints(
   queued = false,
   details?: DetailsView,
   compacting = false,
+  commanding = false,
 ): string {
   const bound = <C extends KeyContext>(context: C, id: ContextBindings[C], label: string) => {
     const key = firstKeyLabel(bindings, context, id, style);
@@ -90,8 +92,13 @@ export function keyHints(
     const cancel = firstKeyLabel(bindings, context, "run.cancel", style);
     return cancel === undefined ? undefined : `${cancel} ${cancel} quit`;
   };
-  const cancelCompaction = (context: KeyContext) =>
-    compacting ? bound(context, "run.cancel", "cancel compaction") : undefined;
+  // What the cancel key stops when no run is shown, or undefined when it quits.
+  const cancelShown = (context: KeyContext) =>
+    compacting
+      ? bound(context, "run.cancel", "cancel compaction")
+      : commanding
+        ? bound(context, "run.cancel", "cancel command")
+        : undefined;
   const queue = queued ? binding("queue.select", "queue") : undefined;
   const detailsHint =
     details === undefined
@@ -113,7 +120,7 @@ export function keyHints(
       break;
     case "idle":
       if (compacting) {
-        hints = [cancelCompaction("prompt")];
+        hints = [cancelShown("prompt")];
         break;
       }
       hints = [
@@ -122,7 +129,7 @@ export function keyHints(
         binding("picker.open", "resume"),
         binding("model.open", "model"),
         binding("session.new", "new"),
-        quit("prompt"),
+        cancelShown("prompt") ?? quit("prompt"),
         detailsHint,
       ];
       break;
@@ -138,7 +145,7 @@ export function keyHints(
         bound("queue", "mode.leave", "back"),
         mode === "queue"
           ? bound("queue", "run.cancel", "cancel run")
-          : (cancelCompaction("queue") ?? quit("queue")),
+          : (cancelShown("queue") ?? quit("queue")),
       ];
       break;
     case "edit":
@@ -146,7 +153,7 @@ export function keyHints(
         bound("edit", "queue.editEnd", "save"),
         bound("edit", "prompt.newLine", "new line"),
         bound("edit", "mode.leave", "keep old text"),
-        cancelCompaction("edit"),
+        cancelShown("edit"),
       ];
       break;
     case "picker":
@@ -154,7 +161,7 @@ export function keyHints(
         bound("picker", "session.resume", "open"),
         move,
         bound("picker", "mode.leave", "close"),
-        cancelCompaction("picker"),
+        cancelShown("picker"),
       ];
       break;
     case "modelSelector":

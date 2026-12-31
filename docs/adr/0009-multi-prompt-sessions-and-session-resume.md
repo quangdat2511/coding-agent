@@ -1425,7 +1425,8 @@ during an Agent Run.
 - In the queue selection mode, an edit and the Session picker, Esc only leaves the mode, while
   Ctrl+C still cancels the active run. At the Prompt both keys cancel the run shown, with
   `run.cancel {runId}`. The cancel keys no longer work the same in every mode.
-- With no run shown, the cancel key is a Quit press in every mode. The first press asks for
+- With no run shown, the cancel key is a Quit press in every mode. (**Amendment (CDA-624)**: not
+  while a Manual Compaction or an Extension Command runs, which the key cancels.) The first press asks for
   confirmation, giving the number of waiting Follow-ups: "Quit discards 2 waiting Follow-ups. Press
   again to quit." The second calls `app.quit {discard}`. The request to press again shows in the
   bottom border, no longer in the Session view.
@@ -2488,6 +2489,21 @@ On 2026-12-30, [CDA-578](https://datn-fit-hcmus.atlassian.net/browse/CDA-578) am
   - Rejected: a run id for an Extension Command, which would make a Client track two kinds of id.
     Rejected: refusing a cancel without a run id, which would leave a Client no way to stop a
     command that starts no run.
+
+On 2026-12-31, [CDA-624](https://datn-fit-hcmus.atlassian.net/browse/CDA-624) amended this record:
+
+- **Cancel keys** (§8.6): with no run and no Manual Compaction shown, while an Extension Command
+  runs, the cancel key sends `run.cancel` without a run id and is no Quit press. The TUI model
+  mirrors `extensionCommands`, and the key hint names "cancel command" in place of Quit. Once the
+  last command ends, the cancel key is a Quit press again. A cancel that comes after the command
+  ended shows "That command had already ended." `run.cancel` without a run id stops whatever runs
+  or is about to start (§7.3, CDA-578), so the press also stops a Coding Task that is being
+  prepared or a Follow-up about to start. A press that comes just after the last command ended,
+  before the TUI saw it end, can stop such a Follow-up, and the queue then waits as cancelled.
+  When a command still runs at the very next cancel press, because it has not answered its
+  signal, that press is the first Quit press, with "The command has not stopped yet. Press again
+  to quit.", so the cancel keys can always quit. The hint names "cancel command" only while no
+  run is shown, since with a run the key cancels the run.
 
 ## Considered options
 

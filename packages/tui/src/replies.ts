@@ -28,6 +28,12 @@ export function quitConfirmation(followUps: number): string {
   return `Quit discards ${followUps} waiting ${noun}. ${QUIT_CONFIRMATION}`;
 }
 
+// The quit confirmation of a cancel press that comes right after a cancel of the Extension Commands,
+// while one still runs because it has not answered its signal yet.
+export function commandStillRunning(followUps: number): string {
+  return `The command has not stopped yet. ${quitConfirmation(followUps)}`;
+}
+
 const STOPPING = "Coding Agent is stopping.";
 const SIGNING_IN = "A sign-in is under way; try again once it ends.";
 export const NO_MODEL_SELECTED =
@@ -133,10 +139,11 @@ export function describeModelCycleRefusal(reason: Refusal<"model.cycle">): strin
   }
 }
 
-export function describeCancelRefusal(reason: Refusal<"run.cancel">): string {
+// `command` is true for a cancel sent without a run id, while only Extension Commands ran.
+export function describeCancelRefusal(reason: Refusal<"run.cancel">, command = false): string {
   switch (reason.code) {
     case "settled":
-      return "That Coding Task had already ended.";
+      return command ? "That command had already ended." : "That Coding Task had already ended.";
     case "failed":
       return `The cancel was not sent: ${reason.message}`;
     case "stopping":

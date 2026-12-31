@@ -80,6 +80,9 @@ export interface InputState {
   // Set by a cancel press while no run is shown, to the number of waiting Follow-ups its
   // confirmation gave: the next key, if it is a cancel key too, quits and discards that many.
   readonly quitPending?: number;
+  // Set by a cancel press that sent `run.cancel` for the Extension Commands that run: the next key,
+  // if it is a cancel key too while a command still runs, asks to quit in place of a new cancel.
+  readonly commandCancelSent?: true;
   readonly picker?: PickerState;
   readonly modelSelector?: ModelSelectorState;
   readonly thinkingLevel?: ThinkingLevelState;
