@@ -3436,19 +3436,26 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (switching || transitioning || reloading) return failed(SWITCH_UNDER_WAY);
     if (signingIn()) return failed(SIGN_IN_UNDER_WAY);
     switching = true;
-    let switched: Switched<Refusal>;
+    let switched: Switched<Refusal | Failed>;
     try {
       switched = await open(options.sessions);
     } catch (error) {
-      return failed(messageOf(error));
+      switched = failed(messageOf(error));
     } finally {
       switching = false;
       underWayEnded();
     }
-    if (!switched.ok) return switched;
+    // Follow-ups whose run was being prepared went back to the queue without a reason while the
+    // switch was under way. When the switch does not happen, they start as after `/login`, so the
+    // Session does not stay not idle with nothing about to start (ADR 0025 §5.8).
+    if (!switched.ok) {
+      moveOn();
+      return switched;
+    }
     const after = switchRefusal(discard);
     if (after !== undefined) {
       switched.opened.abandon();
+      moveOn();
       return { ok: false, reason: after };
     }
     transitioning = true;

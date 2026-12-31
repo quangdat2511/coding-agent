@@ -2068,6 +2068,39 @@ describe("waits before a run opens (ADR 0025 §5.8, ADR 0009 §7.3 as CDA-578 am
     );
   });
 
+  it("starts the Follow-ups after a resume that fails while their run is being prepared", async () => {
+    const check = heldCredentialsCheck();
+    const resumed = Promise.withResolvers<void>();
+    const { controller, fakes } = setupWithRunner({
+      checkCredentials: check.checkCredentials,
+      sessions: {
+        list: async () => [],
+        openNew: async () => ({ ok: false, reason: { code: "failed", message: "unused" } }),
+        resume: async () => {
+          await resumed.promise;
+          return { ok: false, reason: { code: "not_found" } };
+        },
+      },
+    });
+    await controller.act("session.submit", { text: "first", kind: "steer" });
+    await until(() => fakes.runs.length === 1, "the first run");
+    await controller.act("session.submit", { text: "later", kind: "followUp" });
+    check.hold();
+    fakes.runs[0]?.settle(SUCCEEDED);
+    await until(() => check.calls() === 2, "the check before the Follow-up's run");
+    const resume = controller.act("session.resume", { sessionId: "other", discard: 1 });
+    await Bun.sleep(5);
+    check.release();
+    await until(() => controller.state().queue.items.length === 1, "the Follow-up back in queue");
+    expect(controller.state().idle).toBe(false);
+    resumed.resolve();
+    expect(await resume).toMatchObject({ ok: false, reason: { code: "not_found" } });
+    await until(() => fakes.runs.length === 2, "the Follow-up's run");
+    expect(controller.state().queue.items).toHaveLength(0);
+    fakes.runs[1]?.settle(SUCCEEDED);
+    await until(() => controller.state().idle, "the Session to be idle");
+  });
+
   it("gives no failure notice for a command that the person cancelled", async () => {
     const { controller, fakes, updates } = setupWithRunner({
       commands: [
