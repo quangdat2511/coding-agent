@@ -1442,10 +1442,11 @@ On 2026-12-30, [Wayfinder: Stage 6 Group 2, Package manager](https://datn-fit-hc
   `user-global` -> `repo-local` -> `repository packages` -> `global packages` -> `temporary
   packages` (`--package`) -> CLI `--extension`. `ExtensionTrustGate` (§2.6) adds defense-in-depth
   requiring `projectTrust.isTrusted("packages")` for `repository` package extensions.
-- **Multi-entry `ExtensionId` and `codingAgent.replaces`** (§2, §6.2, §7): multi-entry packages
-  derive `<packageName>--<sanitized-relative-stem>` when `export const id` is absent, bounding the
-  post-scope segment to 64 characters (truncating to 55 characters plus `-<hash8>` when longer) to
-  stay within `USER_EXTENSION_ID_PATTERN`; `replaces` takes effect only when explicitly declared
+- **Derived `ExtensionId` and `codingAgent.replaces`** (§2, §6.2, §7): when `export const id` is
+  absent, single-entry packages derive `packageName` and multi-entry packages derive
+  `<packageName>--<sanitized-relative-stem>`; both bound the post-scope segment to 64 characters
+  (truncating to 55 characters plus `-<hash8>` over the full un-truncated derived ID when longer)
+  to stay within `USER_EXTENSION_ID_PATTERN`; `replaces` takes effect only when explicitly declared
   and at least one package extension loads.
 - **Package store cache eviction on `/reload`** (§2.7): `ExtensionCacheEvictionPlan` adds
   `storeRoots` so `evictExtensionCaches()` evicts `<store>/node_modules` for active package stores
