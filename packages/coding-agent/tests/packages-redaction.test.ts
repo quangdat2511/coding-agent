@@ -113,3 +113,40 @@ describe("DiagnosticStore — subsystem: package", () => {
     expect(entry?.message).not.toContain("ghp_secret999");
   });
 });
+
+describe("sanitizeStage3 & redactPackageIdentity — review regressions", () => {
+  test("redacts quoted token= and _authToken= values without leaking quotes or secrets", () => {
+    expect(sanitizeStage3('token="abc" _authToken="xyz" token=\'single\'')).toBe(
+      "token=[redacted] _authToken=[redacted] token=[redacted]",
+    );
+  });
+
+  test("scrubs private URLs with userinfo in bugReport mode and passwords containing @", () => {
+    expect(sanitizeStage3("https://user:pw@git.corp.internal/team/repo", { bugReport: true })).toBe(
+      "<redacted-url>",
+    );
+    expect(sanitizeStage3("https://user:p@ss@host.example/x")).toBe(
+      "https://[redacted]@host.example/x",
+    );
+  });
+
+  test("avoids over-redacting prose Basic/key= while still scrubbing Basic base64 and query params", () => {
+    expect(sanitizeStage3("Basic usage of shortcut key=ctrl+a")).toBe(
+      "Basic usage of shortcut key=ctrl+a",
+    );
+    expect(sanitizeStage3("Basic dXNlcjpwYXNz")).toBe("Basic [redacted]");
+    expect(sanitizeStage3("https://github.com/org/repo?key=secret1&auth=secret2")).toBe(
+      "https://github.com/org/repo?key=[redacted]&auth=[redacted]",
+    );
+  });
+
+  test("respects path segment boundaries when scrubbing local paths", () => {
+    expect(
+      redactPackageIdentity("local:/Users/alice/pkg", {
+        tier: "local",
+        homeDir: "/Users/al",
+        platform: "darwin",
+      }),
+    ).toBe("local:/Users/alice/pkg");
+  });
+});

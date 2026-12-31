@@ -3,7 +3,7 @@ import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import { basename, extname, join, relative, resolve } from "node:path";
 import { errnoOf } from "@coding-agent/tools";
 import { messageOf } from "../diagnostics.ts";
-import { isSupportedExtensionFile } from "../extensions/discovery.ts";
+import { isSupportedExtensionFile, readExtensionPackageManifest } from "../extensions/discovery.ts";
 import { canonicalPathKey, isPathWithin } from "../extensions/path-key.ts";
 import {
   matchesExactPackagePath,
@@ -248,10 +248,15 @@ async function verifyContainedFile(
 ): Promise<PackageResourceEntry | undefined> {
   const canonicalPath = await verifyContainedPath(candidatePath, "resource", ctx);
   if (canonicalPath === undefined) return undefined;
+  // Preserve the declared/discovered path relative to canonicalPackageRoot so in-package symlinks
+  // (e.g., extensions/a.ts -> ../src/a.ts) still match filters by their declared path.
+  const logicalRelative = isPathWithin(ctx.canonicalPackageRoot, candidatePath, ctx.platform)
+    ? toPosixRelative(ctx.canonicalPackageRoot, candidatePath)
+    : toPosixRelative(ctx.canonicalPackageRoot, canonicalPath);
   return {
     path: candidatePath,
     canonicalPath,
-    relativePath: toPosixRelative(ctx.canonicalPackageRoot, canonicalPath),
+    relativePath: logicalRelative,
   };
 }
 
@@ -316,7 +321,10 @@ async function walkExtensionsDirectory(
   const canonicalDir = await verifyContainedDirectory(dirPath, ctx);
   if (canonicalDir === undefined) return [];
 
-  const dirRel = toPosixRelative(ctx.canonicalPackageRoot, canonicalDir);
+  const logicalDir = isPathWithin(ctx.canonicalPackageRoot, dirPath, ctx.platform)
+    ? dirPath
+    : canonicalDir;
+  const dirRel = toPosixRelative(ctx.canonicalPackageRoot, logicalDir);
   const rules = [...inheritedRules, ...(await readIgnoreRules(canonicalDir, dirRel))];
   const entries = await safeReaddir(canonicalDir, ctx);
   if (entries === undefined) return [];
@@ -325,7 +333,7 @@ async function walkExtensionsDirectory(
 
   for (const entry of entries) {
     if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
-    const fullPath = join(canonicalDir, entry.name);
+    const fullPath = join(logicalDir, entry.name);
     const relPosix = toPosixRelative(ctx.canonicalPackageRoot, fullPath);
 
     const stats = await resolveEntryStats(fullPath);
@@ -344,38 +352,82 @@ async function walkExtensionsDirectory(
       const subCanonical = await verifyContainedDirectory(fullPath, ctx);
       if (subCanonical === undefined) continue;
 
-      // 1-level subdirectory: check package.json "codingAgent.extensions" or index.ts/index.js
-      const subPkgJsonPath = join(subCanonical, "package.json");
-      let declaredEntries: readonly string[] | undefined;
-      try {
-        const raw = await readFile(subPkgJsonPath, "utf8");
-        const parsed = JSON.parse(raw) as Record<string, unknown>;
-        const ca = parsed?.codingAgent as Record<string, unknown> | undefined;
-        if (
-          ca !== undefined &&
-          typeof ca === "object" &&
-          ca !== null &&
-          Array.isArray(ca.extensions) &&
-          ca.extensions.every((v): v is string => typeof v === "string" && v.trim().length > 0)
-        ) {
-          declaredEntries = ca.extensions;
-        }
-      } catch {
-        // No valid sub-package.json; fall back to index.ts / index.js.
+      // 1-level subdirectory (ADR 0011 §2.1): check package.json "codingAgent.extensions" or
+      // fall back to index.ts/index.js only when no codingAgent.extensions key is declared.
+      const subPkgJsonPath = join(fullPath, "package.json");
+      const subPkgJsonCanonical = await verifyContainedPath(subPkgJsonPath, "resource", ctx);
+      const subManifest =
+        subPkgJsonCanonical !== undefined
+          ? await readExtensionPackageManifest(subPkgJsonCanonical)
+          : { exists: false, hasCodingAgentExtensions: false };
+
+      if (subManifest.error !== undefined) {
+        ctx.diagnostics.push({
+          severity: "warning",
+          code: "invalid_manifest",
+          path: subPkgJsonPath,
+          message: subManifest.error,
+        });
+        continue;
       }
 
-      if (declaredEntries !== undefined) {
-        for (const relEntry of declaredEntries) {
-          const entryFull = resolve(subCanonical, relEntry);
-          const entryStats = await resolveEntryStats(entryFull);
-          if (entryStats?.isFile()) {
-            const verified = await verifyContainedFile(entryFull, ctx);
-            if (verified !== undefined) found.push(verified);
+      if (subManifest.hasCodingAgentExtensions) {
+        if (subManifest.extensionsError !== undefined || subManifest.extensions === undefined) {
+          ctx.diagnostics.push({
+            severity: "warning",
+            code: "invalid_manifest_key",
+            path: subPkgJsonPath,
+            message:
+              subManifest.extensionsError ??
+              'package.json "codingAgent.extensions" must be a non-empty array of non-empty strings',
+          });
+          continue;
+        }
+        for (const relEntry of subManifest.extensions) {
+          if (!isSupportedExtensionFile(relEntry)) {
+            ctx.diagnostics.push({
+              severity: "warning",
+              code: "invalid_manifest_key",
+              path: resolve(fullPath, relEntry),
+              message: `Unsupported extension entry "${relEntry}" in ${subPkgJsonPath}.`,
+            });
+            continue;
           }
+          const entryFull = resolve(fullPath, relEntry);
+          const entryStats = await resolveEntryStats(entryFull);
+          if (entryStats === undefined) {
+            if (!isPathWithin(ctx.canonicalPackageRoot, entryFull, ctx.platform)) {
+              ctx.diagnostics.push({
+                severity: "warning",
+                code: "path_escape",
+                path: entryFull,
+                message: `Declared extension entry escapes package root: ${relEntry}`,
+              });
+            } else {
+              ctx.diagnostics.push({
+                severity: "warning",
+                code: "missing_entry",
+                path: entryFull,
+                message: `Declared extension entry not found: ${relEntry}`,
+              });
+            }
+            continue;
+          }
+          if (!entryStats.isFile()) {
+            ctx.diagnostics.push({
+              severity: "warning",
+              code: "invalid_manifest_key",
+              path: entryFull,
+              message: `Declared extension entry is not a file: ${relEntry}`,
+            });
+            continue;
+          }
+          const verified = await verifyContainedFile(entryFull, ctx);
+          if (verified !== undefined) found.push(verified);
         }
       } else {
         for (const indexName of INDEX_CANDIDATES) {
-          const indexPath = join(subCanonical, indexName);
+          const indexPath = join(fullPath, indexName);
           const indexStats = await resolveEntryStats(indexPath);
           if (indexStats?.isFile()) {
             const indexRel = toPosixRelative(ctx.canonicalPackageRoot, indexPath);
@@ -407,30 +459,32 @@ async function walkSkillsDirectory(
   if (visitedDirs.has(dirKey)) return [];
   visitedDirs.add(dirKey);
 
-  const dirRel = toPosixRelative(ctx.canonicalPackageRoot, canonicalDir);
+  const logicalDir = isPathWithin(ctx.canonicalPackageRoot, dirPath, ctx.platform)
+    ? dirPath
+    : canonicalDir;
+  const dirRel = toPosixRelative(ctx.canonicalPackageRoot, logicalDir);
   const rules = [...inheritedRules, ...(await readIgnoreRules(canonicalDir, dirRel))];
   const entries = await safeReaddir(canonicalDir, ctx);
   if (entries === undefined) return [];
 
-  // Native mode (ADR 0015): if directory contains SKILL.md, load it and stop recursing inside.
-  if (!isRoot) {
-    const skillMdEntry = entries.find((e) => e.name === "SKILL.md");
-    if (skillMdEntry !== undefined) {
-      const skillMdPath = join(canonicalDir, "SKILL.md");
-      const relPosix = toPosixRelative(ctx.canonicalPackageRoot, skillMdPath);
-      const stats = await resolveEntryStats(skillMdPath);
-      if (stats?.isFile() && !isIgnoredByRules(relPosix, false, rules)) {
-        const verified = await verifyContainedFile(skillMdPath, ctx);
-        return verified === undefined ? [] : [verified];
-      }
-      return [];
+  // Native mode (ADR 0015): if this directory contains SKILL.md (even when passed directly via
+  // manifest `skills: ["skills/foo"]` or `skills/*`), load only SKILL.md and stop recursing.
+  const skillMdEntry = entries.find((e) => e.name === "SKILL.md");
+  if (skillMdEntry !== undefined) {
+    const skillMdPath = join(logicalDir, "SKILL.md");
+    const relPosix = toPosixRelative(ctx.canonicalPackageRoot, skillMdPath);
+    const stats = await resolveEntryStats(skillMdPath);
+    if (stats?.isFile() && !isIgnoredByRules(relPosix, false, rules)) {
+      const verified = await verifyContainedFile(skillMdPath, ctx);
+      return verified === undefined ? [] : [verified];
     }
+    return [];
   }
 
   const found: PackageResourceEntry[] = [];
   for (const entry of entries) {
     if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
-    const fullPath = join(canonicalDir, entry.name);
+    const fullPath = join(logicalDir, entry.name);
     const relPosix = toPosixRelative(ctx.canonicalPackageRoot, fullPath);
     const stats = await resolveEntryStats(fullPath);
     if (stats === undefined) continue;
@@ -464,7 +518,10 @@ async function walkPromptsDirectory(
   if (visitedDirs.has(dirKey)) return [];
   visitedDirs.add(dirKey);
 
-  const dirRel = toPosixRelative(ctx.canonicalPackageRoot, canonicalDir);
+  const logicalDir = isPathWithin(ctx.canonicalPackageRoot, dirPath, ctx.platform)
+    ? dirPath
+    : canonicalDir;
+  const dirRel = toPosixRelative(ctx.canonicalPackageRoot, logicalDir);
   const rules = [...inheritedRules, ...(await readIgnoreRules(canonicalDir, dirRel))];
   const entries = await safeReaddir(canonicalDir, ctx);
   if (entries === undefined) return [];
@@ -472,7 +529,7 @@ async function walkPromptsDirectory(
   const found: PackageResourceEntry[] = [];
   for (const entry of entries) {
     if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
-    const fullPath = join(canonicalDir, entry.name);
+    const fullPath = join(logicalDir, entry.name);
     const relPosix = toPosixRelative(ctx.canonicalPackageRoot, fullPath);
     const stats = await resolveEntryStats(fullPath);
     if (stats === undefined) continue;
@@ -925,13 +982,13 @@ export async function discoverPackageResources(
       existsAsDir(promptsDir),
     ]);
 
-    if (hasExtDir) {
+    if (hasExtDir && !isIgnoredByRules("extensions", true, rootRules)) {
       extensions = await walkExtensionsDirectory(extDir, ctx, rootRules);
     }
-    if (hasSkillsDir) {
+    if (hasSkillsDir && !isIgnoredByRules("skills", true, rootRules)) {
       skills = await walkSkillsDirectory(skillsDir, ctx, rootRules, true);
     }
-    if (hasPromptsDir) {
+    if (hasPromptsDir && !isIgnoredByRules("prompts", true, rootRules)) {
       prompts = await walkPromptsDirectory(promptsDir, ctx, rootRules);
     }
 

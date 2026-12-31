@@ -127,11 +127,19 @@ function parseNpmSource(raw: string): ParsePackageSourceResult {
     );
   }
 
-  if (version !== undefined && version.length === 0) {
-    return fail(
-      "invalid_npm_source",
-      `Invalid npm Package Source "${raw}": version after "@" cannot be empty.`,
-    );
+  if (version !== undefined) {
+    if (version.length === 0) {
+      return fail(
+        "invalid_npm_source",
+        `Invalid npm Package Source "${raw}": version after "@" cannot be empty.`,
+      );
+    }
+    if (hasInlineCredentialsInSpec(version)) {
+      return fail(
+        "inline_credentials",
+        "Package Source must not contain inline credentials. Configure registry or git authentication outside the package specifier.",
+      );
+    }
   }
 
   const canonicalIdentity = `npm:${name.toLowerCase()}`;
@@ -271,6 +279,51 @@ function normalizeGitRepoPath(
   return { ok: true, repoPath: normalizedSegments.join("/") };
 }
 
+// Valid DNS hostname, IPv4, or bracketed IPv6; rejects `.`, `..`, path separators, and percent
+// escapes so `<scopeStore>/git/<host>/<path>` can never traverse outside the store.
+const SAFE_GIT_HOST_PATTERN =
+  /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*|\[[0-9a-f:]+\])$/;
+
+function validateGitHost(host: string): PackageSourceParseError | undefined {
+  const lower = host.toLowerCase();
+  if (lower.length === 0 || !SAFE_GIT_HOST_PATTERN.test(lower)) {
+    return {
+      code: "invalid_git_source",
+      message: `Invalid git host "${host}": expected a valid hostname or IP address.`,
+    };
+  }
+  return undefined;
+}
+
+function hasInlinePassword(userinfo: string): boolean {
+  if (userinfo.includes(":")) return true;
+  try {
+    return decodeURIComponent(userinfo).includes(":");
+  } catch {
+    // Malformed percent-encoding in userinfo is treated as unsafe.
+    return true;
+  }
+}
+
+function hasInlineCredentialsInSpec(spec: string): boolean {
+  const urlMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\/([^/?#]*)/.exec(spec);
+  if (urlMatch !== null) {
+    const scheme = (urlMatch[1] ?? "").toLowerCase();
+    const authority = urlMatch[2] ?? "";
+    const atIndex = authority.lastIndexOf("@");
+    if (atIndex === -1) return false;
+    const userinfo = authority.slice(0, atIndex);
+    if (scheme === "http" || scheme === "https") return true;
+    return hasInlinePassword(userinfo);
+  }
+  const atIndex = spec.lastIndexOf("@");
+  if (atIndex !== -1) {
+    const beforeAt = spec.slice(0, atIndex);
+    if (hasInlinePassword(beforeAt)) return true;
+  }
+  return false;
+}
+
 function parseGitUrlBody(
   rawSource: string,
   urlText: string,
@@ -312,14 +365,11 @@ function parseGitUrlBody(
     if (scheme === "http" || scheme === "https") {
       return fail(
         "inline_credentials",
-        `Package Source "${rawSource}" must not contain inline HTTP/HTTPS credentials.`,
+        "Package Source must not contain inline HTTP/HTTPS credentials.",
       );
     }
-    if (userinfo.includes(":")) {
-      return fail(
-        "inline_credentials",
-        `Package Source "${rawSource}" must not contain an inline password.`,
-      );
+    if (hasInlinePassword(userinfo)) {
+      return fail("inline_credentials", "Package Source must not contain an inline password.");
     }
   }
 
@@ -330,8 +380,9 @@ function parseGitUrlBody(
     return fail("invalid_git_source", `Invalid git URL in Package Source "${rawSource}".`);
   }
 
-  if (parsed.hostname.length === 0) {
-    return fail("invalid_git_source", `Missing host in git Package Source "${rawSource}".`);
+  const hostError = validateGitHost(parsed.hostname);
+  if (hostError !== undefined) {
+    return { ok: false, error: hostError };
   }
 
   // Split path/query/hash while preserving raw path before query.
@@ -468,19 +519,17 @@ function parseGitPrefixedSource(raw: string): ParsePackageSourceResult {
     let host: string;
     if (atInHost !== -1) {
       const userinfo = hostPart.slice(0, atInHost);
-      if (userinfo.includes(":")) {
-        return fail(
-          "inline_credentials",
-          `Package Source "${raw}" must not contain an inline password.`,
-        );
+      if (hasInlinePassword(userinfo)) {
+        return fail("inline_credentials", "Package Source must not contain an inline password.");
       }
       host = hostPart.slice(atInHost + 1);
     } else {
       host = hostPart;
     }
 
-    if (host.length === 0) {
-      return fail("invalid_git_source", `Missing host in git Package Source "${raw}".`);
+    const hostError = validateGitHost(host);
+    if (hostError !== undefined) {
+      return { ok: false, error: hostError };
     }
 
     return buildGitSourceResult(raw, host, pathAndRef, (cleanPath) => `${hostPart}:${cleanPath}`);
@@ -496,13 +545,14 @@ function parseGitPrefixedSource(raw: string): ParsePackageSourceResult {
   const hostPart = body.slice(0, slashIndex);
   const pathAndRef = body.slice(slashIndex + 1);
   if (hostPart.includes("@")) {
-    return fail(
-      "inline_credentials",
-      `Package Source "${raw}" must not contain inline credentials.`,
-    );
+    return fail("inline_credentials", "Package Source must not contain inline credentials.");
   }
-  if (hostPart.length === 0 || !hostPart.includes(".")) {
+  if (!hostPart.includes(".")) {
     return fail("invalid_git_source", `Invalid git host "${hostPart}" in Package Source "${raw}".`);
+  }
+  const hostError = validateGitHost(hostPart);
+  if (hostError !== undefined) {
+    return { ok: false, error: hostError };
   }
 
   return buildGitSourceResult(

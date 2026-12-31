@@ -316,3 +316,33 @@ describe("parsePackageSource — git shorthand query stripping", () => {
     }
   });
 });
+
+describe("parsePackageSource — review regressions", () => {
+  test("rejects traversal and invalid git hosts across shorthand and SCP forms", () => {
+    for (const raw of ["git:../foo/bar", "git:..:foo/bar", "git:.:foo/bar", "git:foo..bar/a/b"]) {
+      const result = parsePackageSource(raw);
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.error.code).toBe("invalid_git_source");
+      }
+    }
+  });
+
+  test("rejects inline credentials in npm version URLs and percent-encoded SSH passwords without echoing secrets", () => {
+    const cases = [
+      "npm:foo@https://user:hunter2@h.com/x.tgz",
+      "ssh://git%3Ahunter2@h.com/o/r",
+      "git:user:hunter2@host.com:o/r",
+      "https://hunter2@github.com/org/repo",
+      "git:hunter2@github.com/org/repo",
+    ];
+    for (const raw of cases) {
+      const result = parsePackageSource(raw);
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.error.code).toBe("inline_credentials");
+        expect(result.error.message).not.toContain("hunter2");
+      }
+    }
+  });
+});

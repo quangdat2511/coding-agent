@@ -109,12 +109,18 @@ export interface Stage3SanitizeOptions {
   readonly bugReport?: boolean;
 }
 
-const URL_USERINFO_PATTERN = /\b(https?|ssh|git):\/\/[^/\s@]+@/gi;
+const URL_USERINFO_PATTERN = /\b(https?|ssh|git):\/\/[^/\s?#]+@/gi;
 const SENSITIVE_HEADER_PATTERN =
   /\b(authorization|x-api-key|api-key|cookie|set-cookie)\s*:[^\n]*/gi;
-const BEARER_OR_BASIC_PATTERN = /\b(Bearer|Basic)[ \t]+[^\s,;]+/gi;
-const AUTH_TOKEN_PATTERN = /(:?_authToken)=[^\s'",;)}\]]+/gi;
-const SECRET_QUERY_PATTERN = /\b(api_key|token|access_token|password|secret|auth|key)=[^&#\s'"]*/gi;
+const BEARER_PATTERN = /\bBearer[ \t]+[^\s,;]+/gi;
+// Match HTTP Basic base64 credentials (4-char base64 quanta containing at least one uppercase
+// letter, digit, `+`, `/`, or `=`) without clobbering plain English prose like "Basic usage".
+const BASIC_AUTH_PATTERN =
+  /\b([Bb][Aa][Ss][Ii][Cc])[ \t]+(?=[A-Za-z0-9+/]*[A-Z0-9+/=])(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{4})(?=[\s,;'")]|$)/g;
+const AUTH_TOKEN_PATTERN = /(:?_authToken)=(?:"[^"]*"|'[^']*'|[^\s'",;)}\]]+)/gi;
+const SECRET_PARAM_PATTERN = /\b(api_key|token|access_token)=(?:"[^"]*"|'[^']*'|[^&#\s]*)/gi;
+const SECRET_QUERY_PARAM_PATTERN =
+  /([?&])(password|secret|auth|key)=(?:"[^"]*"|'[^']*'|[^&#\s]*)/gi;
 const TOKEN_PREFIX_PATTERN =
   /\b(?:npm_|ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|glpat-)[A-Za-z0-9_=-]+/g;
 const FREE_TEXT_URL_PATTERN = /\b(?:https?|ssh|git):\/\/[^\s'",;)}\]]+/gi;
@@ -126,7 +132,7 @@ function scrubPrivateUrls(text: string): string {
       const host = new URL(match).hostname.toLowerCase();
       if (PUBLIC_URL_HOSTS.has(host)) return match;
     } catch {
-      // Malformed URL falls through to redaction.
+      // Malformed URL (including unencoded `@` in userinfo) falls through to redaction.
     }
     return "<redacted-url>";
   });
@@ -138,16 +144,17 @@ function scrubPrivateUrls(text: string): string {
 
 // Extended Stage 3 defense-in-depth sanitizer (ADR 0022 §4.1 & ADR 0030 §7.1).
 export function sanitizeStage3(text: string, options: Stage3SanitizeOptions = {}): string {
-  let clean = text
+  // Scrub private URLs before inserting `[redacted]` userinfo so `]` cannot truncate URL matching.
+  let clean = options.bugReport === true ? scrubPrivateUrls(text) : text;
+  clean = clean
     .replace(URL_USERINFO_PATTERN, "$1://[redacted]@")
     .replace(SENSITIVE_HEADER_PATTERN, "$1: [redacted]")
-    .replace(BEARER_OR_BASIC_PATTERN, "$1 [redacted]")
+    .replace(BEARER_PATTERN, "Bearer [redacted]")
+    .replace(BASIC_AUTH_PATTERN, "$1 [redacted]")
     .replace(AUTH_TOKEN_PATTERN, "$1=[redacted]")
-    .replace(SECRET_QUERY_PATTERN, "$1=[redacted]")
+    .replace(SECRET_PARAM_PATTERN, "$1=[redacted]")
+    .replace(SECRET_QUERY_PARAM_PATTERN, "$1$2=[redacted]")
     .replace(TOKEN_PREFIX_PATTERN, "[redacted]");
-  if (options.bugReport === true) {
-    clean = scrubPrivateUrls(clean);
-  }
   return clean;
 }
 
@@ -181,11 +188,13 @@ function scrubLocalPath(pathText: string, options: RedactPackageIdentityOptions)
 
   let scrubbed = pathText;
   for (const { path, label } of replacements) {
+    const trimmedPath = path.replace(/[\\/]+$/, "");
+    if (trimmedPath.length <= 1) continue;
     const pattern = new RegExp(
-      path
+      `${trimmedPath
         .split(/[\\/]/)
         .map((part) => escapeRegExp(part))
-        .join("[\\\\/]"),
+        .join("[\\\\/]")}(?=[\\\\/]|$)`,
       platform === "win32" ? "gi" : "g",
     );
     scrubbed = scrubbed.replace(pattern, label);

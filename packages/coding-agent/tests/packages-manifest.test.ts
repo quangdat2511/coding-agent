@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { discoverPackageResources } from "../src/packages/manifest.ts";
 import { symlinksDisallowed } from "./support/platform.ts";
 
+const noSymlinks = await symlinksDisallowed();
+
 const tempDirs: string[] = [];
 
 async function makeTempDir(prefix: string): Promise<string> {
@@ -79,25 +81,27 @@ describe("discoverPackageResources — convention fallback & ignore rules", () =
     expect(result.diagnostics).toEqual([]);
   });
 
-  test("rejects symlink escapes outside canonicalPackageRoot with path_escape", async () => {
-    if (await symlinksDisallowed()) return;
+  // Creating a symbolic link requires a privilege that Windows accounts may not hold.
+  test.skipIf(noSymlinks)(
+    "rejects symlink escapes outside canonicalPackageRoot with path_escape",
+    async () => {
+      const root = await makeTempDir("pkg-escape-");
+      const outside = await makeTempDir("pkg-outside-");
+      await mkdir(join(root, "prompts"), { recursive: true });
+      const secretFile = join(outside, "secret.md");
+      await writeFile(secretFile, "secret\n");
+      await symlink(secretFile, join(root, "prompts", "escape.md"));
 
-    const root = await makeTempDir("pkg-escape-");
-    const outside = await makeTempDir("pkg-outside-");
-    await mkdir(join(root, "prompts"), { recursive: true });
-    const secretFile = join(outside, "secret.md");
-    await writeFile(secretFile, "secret\n");
-    await symlink(secretFile, join(root, "prompts", "escape.md"));
+      const result = await discoverPackageResources({
+        packageRoot: root,
+        sourceKind: "local",
+        scope: "global",
+      });
 
-    const result = await discoverPackageResources({
-      packageRoot: root,
-      sourceKind: "local",
-      scope: "global",
-    });
-
-    expect(result.offered.prompts).toEqual([]);
-    expect(result.diagnostics.some((d) => d.code === "path_escape")).toBe(true);
-  });
+      expect(result.offered.prompts).toEqual([]);
+      expect(result.diagnostics.some((d) => d.code === "path_escape")).toBe(true);
+    },
+  );
 });
 
 describe("discoverPackageResources — explicit codingAgent manifest and warnings", () => {
@@ -204,10 +208,12 @@ describe("discoverPackageResources — explicit codingAgent manifest and warning
 });
 
 describe("discoverPackageResources — review regressions", () => {
-  test("walks directories matched by manifest globs and rejects symlinked package.json outside root", async () => {
+  test("walks directories matched by manifest globs and stops at SKILL.md without loading sibling or nested markdown", async () => {
     const root = await makeTempDir("pkg-glob-dir-");
-    await mkdir(join(root, "skills", "alpha"), { recursive: true });
+    await mkdir(join(root, "skills", "alpha", "refs"), { recursive: true });
     await writeFile(join(root, "skills", "alpha", "SKILL.md"), "# alpha\n");
+    await writeFile(join(root, "skills", "alpha", "README.md"), "# readme\n");
+    await writeFile(join(root, "skills", "alpha", "refs", "SKILL.md"), "# nested\n");
     await writeFile(
       join(root, "package.json"),
       JSON.stringify({ codingAgent: { skills: ["skills/*"] } }),
@@ -220,18 +226,105 @@ describe("discoverPackageResources — review regressions", () => {
     });
     expect(globRes.offered.skills.map((s) => s.relativePath)).toEqual(["skills/alpha/SKILL.md"]);
 
-    if (await symlinksDisallowed()) return;
-    const symRoot = await makeTempDir("pkg-sym-pkgjson-");
-    const outside = await makeTempDir("pkg-sym-outside-");
-    const outsidePkg = join(outside, "package.json");
-    await writeFile(outsidePkg, JSON.stringify({ codingAgent: { extensions: [] } }));
-    await symlink(outsidePkg, join(symRoot, "package.json"));
-
-    const symRes = await discoverPackageResources({
-      packageRoot: symRoot,
+    // Also verify explicit directory path `skills: ["skills/alpha"]`.
+    await writeFile(
+      join(root, "package.json"),
+      JSON.stringify({ codingAgent: { skills: ["skills/alpha"] } }),
+    );
+    const dirRes = await discoverPackageResources({
+      packageRoot: root,
       sourceKind: "npm",
       scope: "global",
     });
-    expect(symRes.diagnostics.some((d) => d.code === "path_escape")).toBe(true);
+    expect(dirRes.offered.skills.map((s) => s.relativePath)).toEqual(["skills/alpha/SKILL.md"]);
   });
+
+  test("enforces ADR 0011 §2.1 rules for 1-level extension subdirectories", async () => {
+    const root = await makeTempDir("pkg-subext-");
+    await mkdir(join(root, "extensions", "bad-type"), { recursive: true });
+    await mkdir(join(root, "extensions", "missing-and-txt"), { recursive: true });
+
+    // Invalid codingAgent.extensions must NOT fall back to index.ts.
+    await writeFile(
+      join(root, "extensions", "bad-type", "package.json"),
+      JSON.stringify({ codingAgent: { extensions: "not-an-array" } }),
+    );
+    await writeFile(join(root, "extensions", "bad-type", "index.ts"), "export default {};\n");
+
+    // Missing declared file and non-extension .txt file emit warnings and are not accepted.
+    await writeFile(
+      join(root, "extensions", "missing-and-txt", "package.json"),
+      JSON.stringify({ codingAgent: { extensions: ["./missing.ts", "./notes.txt"] } }),
+    );
+    await writeFile(join(root, "extensions", "missing-and-txt", "notes.txt"), "text\n");
+
+    const res = await discoverPackageResources({
+      packageRoot: root,
+      sourceKind: "npm",
+      scope: "global",
+    });
+
+    expect(res.offered.extensions).toEqual([]);
+    const codes = res.diagnostics.map((d) => d.code).sort();
+    expect(codes).toEqual(["invalid_manifest_key", "invalid_manifest_key", "missing_entry"]);
+  });
+
+  test("respects root .gitignore entries for top-level convention directories", async () => {
+    const root = await makeTempDir("pkg-ignore-top-");
+    await mkdir(join(root, "prompts"), { recursive: true });
+    await mkdir(join(root, "skills"), { recursive: true });
+    await mkdir(join(root, "extensions"), { recursive: true });
+    await writeFile(join(root, ".gitignore"), "prompts/\nskills/\nextensions/\n");
+    await writeFile(join(root, "prompts", "a.md"), "prompt\n");
+    await writeFile(join(root, "skills", "a.md"), "skill\n");
+    await writeFile(join(root, "extensions", "a.ts"), "export default {};\n");
+
+    const res = await discoverPackageResources({
+      packageRoot: root,
+      sourceKind: "npm",
+      scope: "global",
+    });
+    expect(res.offered.prompts).toEqual([]);
+    expect(res.offered.skills).toEqual([]);
+    expect(res.offered.extensions).toEqual([]);
+  });
+
+  // Creating a symbolic link requires a privilege that Windows accounts may not hold.
+  test.skipIf(noSymlinks)(
+    "rejects symlinked package.json outside package root with path_escape",
+    async () => {
+      const symRoot = await makeTempDir("pkg-sym-pkgjson-");
+      const outside = await makeTempDir("pkg-sym-outside-");
+      const outsidePkg = join(outside, "package.json");
+      await writeFile(outsidePkg, JSON.stringify({ codingAgent: { extensions: [] } }));
+      await symlink(outsidePkg, join(symRoot, "package.json"));
+
+      const symRes = await discoverPackageResources({
+        packageRoot: symRoot,
+        sourceKind: "npm",
+        scope: "global",
+      });
+      expect(symRes.diagnostics.some((d) => d.code === "path_escape")).toBe(true);
+    },
+  );
+
+  // Creating a symbolic link requires a privilege that Windows accounts may not hold.
+  test.skipIf(noSymlinks)(
+    "preserves declared relativePath for in-package symlinks so filters match",
+    async () => {
+      const root = await makeTempDir("pkg-inpkg-sym-");
+      await mkdir(join(root, "src"), { recursive: true });
+      await mkdir(join(root, "extensions"), { recursive: true });
+      const target = join(root, "src", "a.ts");
+      await writeFile(target, "export default {};\n");
+      await symlink(target, join(root, "extensions", "a.ts"));
+
+      const res = await discoverPackageResources({
+        packageRoot: root,
+        sourceKind: "npm",
+        scope: "global",
+      });
+      expect(res.offered.extensions.map((e) => e.relativePath)).toEqual(["extensions/a.ts"]);
+    },
+  );
 });
