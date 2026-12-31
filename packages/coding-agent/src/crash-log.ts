@@ -5,7 +5,7 @@ import { basename, join } from "node:path";
 import { errnoOf } from "@coding-agent/tools";
 import { BUILD_INFO } from "./build-info.ts";
 import type { ParseCommandLineResult } from "./command-line.ts";
-import { type Redact, withoutControls } from "./diagnostics.ts";
+import { type Redact, sanitizeStage3, withoutControls } from "./diagnostics.ts";
 import { createOwnerOnlyFile } from "./files.ts";
 import { shownPath } from "./session-lock.ts";
 
@@ -39,13 +39,7 @@ function sanitizer({ home, repoRoot, redact }: CrashContext): Redact {
       label,
     }));
   return (text) => {
-    let clean = redact(withoutControls(text))
-      .replace(
-        /\b(authorization|x-api-key|api-key|cookie|set-cookie)\s*:[^\n]*/gi,
-        "$1: [redacted]",
-      )
-      .replace(/\bBearer[ \t]+[^\s,;]+/gi, "Bearer [redacted]")
-      .replace(/\b(api_key|token|access_token)=[^&#\s]*/gi, "$1=[redacted]");
+    let clean = sanitizeStage3(redact(withoutControls(text)));
     for (const { pattern, label } of paths) clean = clean.replace(pattern, label);
     return clean;
   };

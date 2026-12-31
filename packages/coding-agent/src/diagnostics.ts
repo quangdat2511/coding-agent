@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { homedir, userInfo } from "node:os";
 import { stripVTControlCharacters } from "node:util";
 // Helpers for the text that Coding Agent prints and shows, shared by both entry points.
 
@@ -92,3 +94,153 @@ export function redactValue<T>(value: T, redact: Redact): T {
 // Remove terminal escapes before matching credentials they might split.
 export const withoutControls = (text: string): string =>
   stripVTControlCharacters(text).replace(/(?![\n\t])[\p{Cc}\u202A-\u202E\u2066-\u2069]/gu, "");
+
+// Well-known public Git hosts retained in shareable Bug Reports (ADR 0030 §7.1).
+export const PUBLIC_GIT_HOSTS: ReadonlySet<string> = new Set([
+  "github.com",
+  "gitlab.com",
+  "bitbucket.org",
+  "codeberg.org",
+]);
+
+const PUBLIC_URL_HOSTS: ReadonlySet<string> = new Set([...PUBLIC_GIT_HOSTS, "registry.npmjs.org"]);
+
+export interface Stage3SanitizeOptions {
+  readonly bugReport?: boolean;
+}
+
+const URL_USERINFO_PATTERN = /\b(https?|ssh|git):\/\/[^/\s@]+@/gi;
+const SENSITIVE_HEADER_PATTERN =
+  /\b(authorization|x-api-key|api-key|cookie|set-cookie)\s*:[^\n]*/gi;
+const BEARER_OR_BASIC_PATTERN = /\b(Bearer|Basic)[ \t]+[^\s,;]+/gi;
+const AUTH_TOKEN_PATTERN = /(:?_authToken)=[^\s'",;)}\]]+/gi;
+const SECRET_QUERY_PATTERN = /\b(api_key|token|access_token|password|secret|auth|key)=[^&#\s'"]*/gi;
+const TOKEN_PREFIX_PATTERN =
+  /\b(?:npm_|ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|glpat-)[A-Za-z0-9_=-]+/g;
+const FREE_TEXT_URL_PATTERN = /\b(?:https?|ssh|git):\/\/[^\s'",;)}\]]+/gi;
+const FREE_TEXT_SCP_PATTERN = /\b[a-zA-Z0-9._-]+@([a-zA-Z0-9.-]+):[^\s'",;)}\]]+/g;
+
+function scrubPrivateUrls(text: string): string {
+  const afterUrls = text.replace(FREE_TEXT_URL_PATTERN, (match) => {
+    try {
+      const host = new URL(match).hostname.toLowerCase();
+      if (PUBLIC_URL_HOSTS.has(host)) return match;
+    } catch {
+      // Malformed URL falls through to redaction.
+    }
+    return "<redacted-url>";
+  });
+  return afterUrls.replace(FREE_TEXT_SCP_PATTERN, (match, host: string) => {
+    if (PUBLIC_GIT_HOSTS.has(host.toLowerCase())) return match;
+    return "<redacted-url>";
+  });
+}
+
+// Extended Stage 3 defense-in-depth sanitizer (ADR 0022 §4.1 & ADR 0030 §7.1).
+export function sanitizeStage3(text: string, options: Stage3SanitizeOptions = {}): string {
+  let clean = text
+    .replace(URL_USERINFO_PATTERN, "$1://[redacted]@")
+    .replace(SENSITIVE_HEADER_PATTERN, "$1: [redacted]")
+    .replace(BEARER_OR_BASIC_PATTERN, "$1 [redacted]")
+    .replace(AUTH_TOKEN_PATTERN, "$1=[redacted]")
+    .replace(SECRET_QUERY_PATTERN, "$1=[redacted]")
+    .replace(TOKEN_PREFIX_PATTERN, "[redacted]");
+  if (options.bugReport === true) {
+    clean = scrubPrivateUrls(clean);
+  }
+  return clean;
+}
+
+export type PackageRedactionTier = "local" | "bugReport";
+
+export interface RedactPackageIdentityOptions {
+  readonly tier?: PackageRedactionTier;
+  readonly repoRoot?: string;
+  readonly codingAgentHome?: string;
+  readonly homeDir?: string;
+  readonly username?: string;
+  readonly platform?: NodeJS.Platform;
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function scrubLocalPath(pathText: string, options: RedactPackageIdentityOptions): string {
+  const platform = options.platform ?? process.platform;
+  const homeDir = options.homeDir ?? homedir();
+  const replacements = [
+    ...(options.repoRoot ? [{ path: options.repoRoot, label: "<REPO>" }] : []),
+    ...(options.codingAgentHome
+      ? [{ path: options.codingAgentHome, label: "<CODING_AGENT_HOME>" }]
+      : []),
+    ...(homeDir ? [{ path: homeDir, label: "<HOME>" }] : []),
+  ]
+    .filter(({ path }) => path.length > 1)
+    .sort((a, b) => b.path.length - a.path.length);
+
+  let scrubbed = pathText;
+  for (const { path, label } of replacements) {
+    const pattern = new RegExp(
+      path
+        .split(/[\\/]/)
+        .map((part) => escapeRegExp(part))
+        .join("[\\\\/]"),
+      platform === "win32" ? "gi" : "g",
+    );
+    scrubbed = scrubbed.replace(pattern, label);
+  }
+
+  if (options.tier === "bugReport") {
+    let username = options.username;
+    if (username === undefined) {
+      try {
+        username = userInfo().username;
+      } catch {
+        username = undefined;
+      }
+    }
+    if (username !== undefined && username.length > 0) {
+      const userPattern = new RegExp(
+        `(^|[\\\\/])${escapeRegExp(username)}(?=[\\\\/]|$)`,
+        platform === "win32" ? "gi" : "g",
+      );
+      scrubbed = scrubbed.replace(userPattern, "$1<USER>");
+    }
+  }
+
+  return scrubbed;
+}
+
+// Tiered Canonical Identity redaction (ADR 0030 §7.1).
+export function redactPackageIdentity(
+  canonicalIdentity: string,
+  options: RedactPackageIdentityOptions = {},
+): string {
+  const tier = options.tier ?? "local";
+  const cleaned = withoutControls(canonicalIdentity).trim();
+
+  if (cleaned.startsWith("npm:")) {
+    return cleaned.split("?")[0] ?? cleaned;
+  }
+
+  if (cleaned.startsWith("git:")) {
+    const body = (cleaned.slice("git:".length).split("?")[0] ?? "").replace(/^[^/\s@]+@/, "");
+    const normalized = `git:${body}`;
+    if (tier === "local") return normalized;
+
+    const slashIndex = body.indexOf("/");
+    const host = (slashIndex === -1 ? body : body.slice(0, slashIndex)).toLowerCase();
+    if (PUBLIC_GIT_HOSTS.has(host)) return normalized;
+
+    const hash8 = createHash("sha256").update(normalized).digest("hex").slice(0, 8);
+    return `git:<redacted-host>/${hash8}`;
+  }
+
+  if (cleaned.startsWith("local:")) {
+    const rawPath = cleaned.slice("local:".length);
+    return `local:${scrubLocalPath(rawPath, options)}`;
+  }
+
+  return sanitizeStage3(cleaned, { bugReport: tier === "bugReport" });
+}
