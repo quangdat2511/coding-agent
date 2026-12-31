@@ -266,6 +266,7 @@ credential names. Registration neither exposes resolved values nor expands crede
     readonly ok: false;
     readonly reason:
       | { readonly code: "run_active" }
+      | { readonly code: "routing_active" } // Amendment (CDA-388)
       | { readonly code: "stopping" }
       | { readonly code: "failed"; readonly message: string };
   };
@@ -310,6 +311,14 @@ so the reload needs no step of its own for them. The resolution itself reads no 
 Models File or environment. An entry whose Extension is gone is skipped, even if another Model
 Provider now matches its text, and it is used again when a later reload restores the registration.
 The Session keeps its selection either way.
+
+**Amendment (CDA-388).** Step 1 also refuses with `routing_active` while a Virtual Model picks a
+model (§7.2), before anything is torn down. The person cancels the routing, then reloads. The
+teardown removes the old runner's Virtual Model registrations with its Model Provider ones and
+invalidates its handles, so a registration with the same ids after the reload gets the next Coding
+Task. The saved state of a Virtual Model (§6.3) stays. If the selected Virtual Model is gone, the
+Session keeps that exact reference and refuses to start a Coding Task until the registration is back
+or the person selects another model. It never falls back to the last physical model or a default.
 
 ### 3. Extension Tools, Path Jail, Approval Policy, Output Budget, and conflict resolution
 
@@ -842,6 +851,9 @@ There is no fallback. When `route` throws, picks a model that cannot be used or 
 its calls is still running, no Agent Run opens, the state is not saved, and
 `coding_task_not_started` holds the redacted reason. The person gets the prompt back. Routing has
 no timeout. A Quit or a signal aborts it, and that is final whatever `route` returns afterwards.
+**Amendment (CDA-388).** So do `run.cancel` without a run id, `session.new` and `session.resume` (ADR
+0009 §7.3).
+A switch waits until the model calls and the Coding Task are recorded in the Session they belong to.
 
 **`callModel`.** It sends one user prompt with an optional system prompt and no tools to a physical
 model of the captured set. Options and an unsupported explicit Thinking Level are refused before a
@@ -855,10 +867,11 @@ Cancellation Grace Period at most, then records the call with `accountingComplet
 
 A model call that an Extension makes on its own, outside `callModel`, is not counted.
 
-**Not included yet.** While a Virtual Model is picking a model, Actions that would change the
-Session are refused with `failed`, except a Quit, by `app.quit` or `/quit`. A `routing_active`
-refusal, a cancel key and starting a new Session during routing belong to
-[CDA-388](https://datn-fit-hcmus.atlassian.net/browse/CDA-388). Showing Virtual Models in the Model
+**Amendment (CDA-388).** While a Virtual Model is picking a model, Actions that would change the
+Session are refused with `failed`, except a Quit, `session.new` and `session.resume`, which end the
+routing. `extensions.reload` is refused with `routing_active` (§2.7).
+
+**Not included yet.** Showing Virtual Models in the Model
 selector, the Footer and `coding-agent models` belongs to
 [CDA-389](https://datn-fit-hcmus.atlassian.net/browse/CDA-389).
 

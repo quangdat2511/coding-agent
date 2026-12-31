@@ -8173,6 +8173,145 @@ describe("Virtual Models in interactive Sessions", () => {
   const chatFixture =
     'data: {"id":"turn","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: {"id":"turn","object":"chat.completion.chunk","created":1,"model":"m","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}\n\ndata: [DONE]\n\n';
 
+  // Its `route` picks a model even when its call was aborted.
+  const routerExtension = (origin: string, turn: string) => `
+    export default (api) => {
+      api.registerProvider({
+        id: "company",
+        variant: "chat_completions",
+        baseUrl: ${JSON.stringify(origin)},
+        models: [{ id: "small", cost: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 } }],
+      });
+      api.registerVirtualModels({
+        provider: "router",
+        models: [{ id: "auto", route: async ({ callModel, prompt, state }) => {
+          const model = { provider: "company", id: "small" };
+          try { await callModel({ model, prompt }); } catch {}
+          return { ...model, state: { turn: ${JSON.stringify(turn)}, before: state } };
+        } }],
+      });
+    };
+  `;
+  async function withHangingRouter(
+    body: (context: {
+      origin: string;
+      path: string;
+      setup: Setup;
+      hang: (on: boolean) => void;
+      asked: () => number;
+    }) => Promise<void>,
+  ) {
+    let hanging = true;
+    let asked = 0;
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () => {
+        asked += 1;
+        return new Response(hanging ? new ReadableStream({ start() {} }) : chatFixture, {
+          headers: { "content-type": "text/event-stream" },
+        });
+      },
+    });
+    const path = join(repoRoot, "router.ts");
+    await writeFile(path, routerExtension(server.url.origin, "old"));
+    try {
+      await body({
+        origin: server.url.origin,
+        path,
+        setup: {
+          extensions: [path],
+          prepare: undefined,
+          env: offlineEnv(),
+          provider: "router",
+          model: "auto",
+        },
+        hang: (on) => {
+          hanging = on;
+        },
+        asked: () => asked,
+      });
+    } finally {
+      await server.stop(true);
+    }
+  }
+  const act = (tui: FakeTui) => tui.handlers().onAction as unknown as SessionController["act"];
+
+  it("ends a hanging routing on a new Session, and keeps its records in the old one", async () => {
+    await withHangingRouter(async ({ setup, asked }) => {
+      const next = "0b8f7a2e-4c1d-4e5f-9a6b-7c8d9e0f1aff";
+      const run = start({ ...setup, sessionIds: [SESSION_ID, next] });
+      await waitFor(() => run.tui.mounted(), "the TUI");
+      const task = submit(run.tui, "Say ok.");
+      await waitFor(() => asked() === 1, "the routing call");
+      expect(await run.tui.act("session.new", { discard: 0 })).toMatchObject({
+        ok: true,
+        sessionId: next,
+      });
+      expect((await task).ok).toBe(false);
+      const lines = await savedLines(sessionsFolder(agentHome, repoRoot), SESSION_ID);
+      expect(lines.slice(-3)).toMatchObject([
+        { record: "routing_call_started" },
+        { record: "routing_call_completed", outcome: "cancelled", accountingComplete: false },
+        { record: "coding_task_not_started" },
+      ]);
+      expect(lines.some(({ customType }) => customType === "virtual_model_state.v1")).toBe(false);
+      expect(run.tui.latest().session).toMatchObject({
+        id: next,
+        model: { provider: "router", id: "auto" },
+      });
+      expect(outcomes(run.tui.latest())).toEqual([]);
+      await finish(run);
+    });
+  }, 30_000);
+
+  it("reloads after a cancel: a same-id registration replaces the old one, a missing one blocks", async () => {
+    await withHangingRouter(async ({ setup, asked, hang, origin, path }) => {
+      const run = start(setup);
+      await waitFor(() => run.tui.mounted(), "the TUI");
+      const states = async () =>
+        (await savedLines(sessionsFolder(agentHome, repoRoot), SESSION_ID))
+          .filter(({ customType }) => customType === "virtual_model_state.v1")
+          .map(({ data }) => (data as { state: unknown }).state);
+      const reload = () => act(run.tui)("extensions.reload", {});
+
+      const cancelled = submit(run.tui, "Say ok.");
+      await waitFor(() => asked() === 1, "the routing call");
+      await writeFile(path, routerExtension(origin, "new"));
+      expect(await reload()).toMatchObject({ ok: false, reason: { code: "routing_active" } });
+      expect(await run.tui.act("run.cancel", {})).toEqual({ ok: true });
+      expect((await cancelled).ok).toBe(false);
+      expect(await states()).toEqual([]);
+
+      expect(await reload()).toMatchObject({ ok: true });
+      hang(false);
+      expect(await submit(run.tui, "Say ok.")).toMatchObject({ ok: true });
+      await awaitOutcomes(run.tui, 1);
+      await awaitIdle(run.tui);
+      const first = { turn: "new", before: null };
+      expect(await states()).toEqual([first]);
+
+      await writeFile(path, "export default () => {}");
+      expect(await reload()).toMatchObject({ ok: true });
+      expect(run.tui.latest().session).toMatchObject({
+        virtual: true,
+        model: { provider: "router", id: "auto" },
+      });
+      const requests = asked();
+      expect((await submit(run.tui, "Say ok.")).ok).toBe(false);
+      expect(asked()).toBe(requests);
+      expect(await states()).toEqual([first]);
+
+      await writeFile(path, routerExtension(origin, "restored"));
+      expect(await reload()).toMatchObject({ ok: true });
+      expect(await submit(run.tui, "Say ok.")).toMatchObject({ ok: true });
+      await awaitOutcomes(run.tui, 2);
+      await awaitIdle(run.tui);
+      expect(await states()).toEqual([first, { turn: "restored", before: first }]);
+      await finish(run);
+    });
+  }, 30_000);
+
   it("routes a Coding Task, and Resume restores the selection, the state and the spending", async () => {
     const server = Bun.serve({
       hostname: "127.0.0.1",

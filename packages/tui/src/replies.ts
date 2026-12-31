@@ -49,6 +49,8 @@ export function describeSubmitRefusal(reason: Refusal<"session.submit">): string
       return "There is no Coding Task to run.";
     case "run_active":
       return "A Coding Task is running; run this command once it ends.";
+    case "routing_active":
+      return "A Virtual Model is picking a model; cancel it or try again once it ends.";
     case "compacting":
       return "A compaction is running; send this again once it ends.";
     case "no_model":

@@ -139,7 +139,7 @@ when the action is unbound.
 | Surface | Contents |
 | --- | --- |
 | Top border, left | `~/root (branch) · session.name`. Omit the branch outside Git and omit the separator when the Session has no name. |
-| Top border, right (**Amendment (CDA-627)**) | `● idle`, `⠋ running · turn N/M`, `⠋ compacting`, `⠋ /name +N`, or `! waiting`. A working message may replace `running` while preserving the turn counter. With no run and no Manual Compaction shown, a running Extension Command shows its name, and `+N` counts the other Extension Commands that run. |
+| Top border, right (**Amendment (CDA-627)**) | `● idle`, `⠋ running · turn N/M`, `⠋ compacting`, `⠋ picking a model` (**Amendment (CDA-388)**), `⠋ /name +N`, or `! waiting`. A working message may replace `running` while preserving the turn counter. With no run, no Manual Compaction and no routing shown, a running Extension Command shows its name, and `+N` counts the other Extension Commands that run. |
 | Scope row (**Amendment (CDA-387)**) | Below the model rows, while a Scoped Model is listed: the position or `outside`, the counts and the cycle keys (ADR 0009 §8.2). |
 | Model rows (**Amendment (CDA-379)**) | Selected, or Now and a distinct Next, below the Prompt (ADR 0009 §8.2). |
 | Footer, main row (**Amendment (CDA-379)**) | The last interior row. Shows Session Usage and Context Tokens on the left, as specified in ADR 0009 §8.2. |

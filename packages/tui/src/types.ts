@@ -14,6 +14,9 @@ export interface TuiModel {
   // The Manual Compaction under way, from its start until its compaction entry is in the Session
   // view.
   readonly compaction?: TuiCompaction;
+  // While a Virtual Model picks the model of a Coding Task, before its Agent Run opens. The cancel
+  // keys end it.
+  readonly routing?: { readonly submissionId: string };
   // The Agent Run shown, from its start until it settles. The cancel keys name it.
   readonly run?: TuiRun;
   // The Extension Commands that run, in the order they started, from the Session Controller's
@@ -493,6 +496,7 @@ type Failed = { readonly code: "failed"; readonly message: string };
 type Settled = { readonly code: "settled" };
 type RunActive = { readonly code: "run_active" };
 type Compacting = { readonly code: "compacting" };
+type RoutingActive = { readonly code: "routing_active" };
 // No model is selected yet.
 type NoModel = { readonly code: "no_model" };
 type Reloading = { readonly code: "reloading" };
@@ -787,6 +791,7 @@ export interface TuiActions {
           },
         | EmptyText
         | RunActive
+        | RoutingActive
         | Compacting
         | NoModel
         | Reloading
@@ -836,8 +841,8 @@ export interface TuiActions {
     readonly args: Readonly<Record<string, never>>;
     readonly reply: TuiReply<{ readonly texts: readonly string[] }, Editing | Stopping>;
   };
-  // With `runId`, cancels that run. Without it, stops whatever runs or is about to start, as the
-  // Extension Commands that run while no run is shown (ADR 0025 §6).
+  // With `runId`, cancels that run. Without it, stops whatever runs or is about to start, such as the
+  // routing of a Coding Task or the Extension Commands that run while no run is shown (ADR 0025 §6).
   readonly "run.cancel": {
     readonly args: { readonly runId?: string };
     readonly reply: Promise<TuiReply<object, Settled | Failed | Stopping>>;

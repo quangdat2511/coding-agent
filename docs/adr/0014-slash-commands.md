@@ -89,7 +89,7 @@ Stage 3 Group 2 ships **exactly six** Built-in Slash Commands, with no aliases (
 | `/new` | None | Refused (`run_active` / `compacting`), restores `Prompt` | Starts a new `Session` immediately when `followUps === 0`; returns `Client Action` `confirm_new` when `followUps > 0`. |
 | `/resume` | None | Refused (`run_active` / `compacting`), restores `Prompt` | Returns `Client Action` `open_picker` so the `Client` opens the `Session picker`. |
 | `/compact [focus]` | Optional trimmed text (multi-line allowed) | Refused (`run_active` / `compacting`), restores `Prompt` | Delegates to `session.compact` (ADR 0013 §11); empty/whitespace means no focus. |
-| `/reload` | None | Refused (`run_active` / `compacting`), restores `Prompt` | Delegates to `extensions.reload` (ADR 0011 §2.7), which also reloads `Prompt Template`s and rebuilds `SlashCommandRegistry`. |
+| `/reload` | None | Refused (`run_active` / `compacting` / `routing_active`, **Amendment (CDA-388)**), restores `Prompt` | Delegates to `extensions.reload` (ADR 0011 §2.7), which also reloads `Prompt Template`s and rebuilds `SlashCommandRegistry`. |
 | `/model [reference]` (**Amendment (CDA-379)**) | Optional trimmed Model Reference or search text | Executes immediately, applying a selection to the next Agent Run; refused with `compacting` during `Manual Compaction` (ADR 0009 §12) | Delegates exact Available Model selection to `model.select`, or returns `open_model_selector` (ADR 0009 §8.5a). |
 | `/thinking [level\|default]` (**Amendment (CDA-383)**) | Optional level (`off`, `low`, `medium`, `high`, `max`) or `default` | Executes immediately for the next Agent Run, or refuses during Manual Compaction with `compacting` | Delegates an explicit choice to `thinking.set`, or returns `open_thinking_level` (ADR 0009 §8.5b). |
 | `/scoped-models` (**Amendment (CDA-387)**) | None | Executes immediately, also during an Agent Run; refused with `compacting` during Manual Compaction | Returns `open_scoped_models`, which opens the read-only Scoped Models list (ADR 0009 §8.5c). |
@@ -194,6 +194,9 @@ hooks run before slash-command dispatch).
   - **Amendment (CDA-385).** While a Virtual Model picks a model, `session.submit` refuses everything
     with `failed` except `/quit`, which asks about waiting Follow-ups and then ends the routing, and
     `/export`, which gives the refusal of its Action (ADR 0019 §4.1).
+  - **Amendment (CDA-388).** It also takes `/new`, which asks about waiting Follow-ups and then
+    cancels the routing, `/resume`, which opens the Session picker, and `/reload`, which is refused
+    with `routing_active` (ADR 0009 §7.3).
   - **Amendment (CDA-379).** `/model` applies to the next Agent Run and may open the Model selector
     during an active Agent Run.
   - **Amendment (CDA-383).** `/thinking` may open Thinking Level mode during an active Agent Run.

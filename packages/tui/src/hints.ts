@@ -69,18 +69,17 @@ const DOWN_KEY = "down";
 // `queued` says whether anything is queued, for the Prompt's queue hint. `details` is how the Tool
 // Calls and the compaction rows show their output and notes, absent while the Session view holds no
 // Tool Call and no compaction row with notes. The details hint comes last, so a narrow terminal
-// cuts it first. `thinking.toggle` has no hint (ADR 0017 §3). While `compacting`, a Manual
-// Compaction is shown: the Prompt names only its cancel key, and the other modes that read the key
-// table name it in place of Quit. `commanding` is the same while an Extension Command runs and no
-// run is shown, except that the Prompt keeps its other keys, since a Coding Task can still start.
+// cuts it first. `thinking.toggle` has no hint (ADR 0017 §3). `cancellable` is what the cancel key
+// stops while no run is shown, and the modes that read the key table name it in place of Quit. For a
+// Manual Compaction or a routing the Prompt names only that key. While an Extension Command runs it
+// keeps its other keys, since a Coding Task can still start.
 export function keyHints(
   mode: HintMode,
   bindings: KeyBindings,
   style: HintStyle,
   queued = false,
   details?: DetailsView,
-  compacting = false,
-  commanding = false,
+  cancellable?: "compaction" | "routing" | "command",
 ): string {
   const bound = <C extends KeyContext>(context: C, id: ContextBindings[C], label: string) => {
     const key = firstKeyLabel(bindings, context, id, style);
@@ -92,13 +91,14 @@ export function keyHints(
     const cancel = firstKeyLabel(bindings, context, "run.cancel", style);
     return cancel === undefined ? undefined : `${cancel} ${cancel} quit`;
   };
-  // What the cancel key stops when no run is shown, or undefined when it quits.
   const cancelShown = (context: KeyContext) =>
-    compacting
-      ? bound(context, "run.cancel", "cancel compaction")
-      : commanding
-        ? bound(context, "run.cancel", "cancel command")
-        : undefined;
+    cancellable === undefined
+      ? undefined
+      : bound(
+          context,
+          "run.cancel",
+          cancellable === "routing" ? "cancel" : `cancel ${cancellable}`,
+        );
   const queue = queued ? binding("queue.select", "queue") : undefined;
   const detailsHint =
     details === undefined
@@ -119,7 +119,7 @@ export function keyHints(
       ];
       break;
     case "idle":
-      if (compacting) {
+      if (cancellable === "compaction" || cancellable === "routing") {
         hints = [cancelShown("prompt")];
         break;
       }
@@ -131,7 +131,7 @@ export function keyHints(
         binding("picker.open", "resume"),
         binding("model.open", "model"),
         binding("session.new", "new"),
-        commanding ? undefined : quit("prompt"),
+        cancellable === "command" ? undefined : quit("prompt"),
         detailsHint,
       ];
       break;

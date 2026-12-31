@@ -714,10 +714,11 @@ export function mountTui(
     };
   }
 
-  // The spinner turns only while a run, a Manual Compaction or an Extension Command is shown, and
-  // its ticks count the temporary row's timer. unmount stops it, and draw never starts it again.
+  // The spinner turns only while a run, a Manual Compaction, a routing or an Extension Command is
+  // shown, and its ticks count the temporary row's timer. unmount stops it, and draw never starts it
+  // again.
   function turnSpinner() {
-    if (model.run !== undefined || model.compaction !== undefined || commandRunning()) {
+    if (model.run !== undefined || cancellable() !== undefined) {
       if (spinner === undefined) {
         spinner = setInterval(() => draw(), SPINNER_MS);
         spinner.unref?.();
@@ -974,8 +975,7 @@ export function mountTui(
             hints,
             model.queue.items.length > 0,
             model.sessionView.some(hasDetails) ? displayView().details : undefined,
-            model.compaction !== undefined,
-            model.run === undefined && commandRunning(),
+            cancellable(),
           )}
           // A notice takes the whole bottom border, so a confirmation is never cut for the counts
           // at narrow widths.
@@ -1828,19 +1828,19 @@ export function mountTui(
       input = { ...input, notice: NEW_SESSION_DURING_RUN };
       return;
     }
+    // The controller also counts a Follow-up that a Virtual Model picks a model for, which has left
+    // the queue, so the count it asked about goes back whatever the queue shows.
+    const agreed = pending?.kind === "new" ? pending.count : undefined;
     const followUps = waitingFollowUps();
-    let discard = 0;
-    if (followUps > 0) {
-      if (pending?.kind !== "new") {
-        input = {
-          ...input,
-          switchPending: { kind: "new", count: followUps },
-          notice: newSessionConfirmation(followUps),
-        };
-        return;
-      }
-      discard = pending.count;
+    if (agreed === undefined && followUps > 0) {
+      input = {
+        ...input,
+        switchPending: { kind: "new", count: followUps },
+        notice: newSessionConfirmation(followUps),
+      };
+      return;
     }
+    const discard = agreed ?? 0;
     handlers.onAction("session.new", { discard }).then(
       (reply) => {
         if (reply.ok) {
@@ -2191,19 +2191,19 @@ export function mountTui(
       input = { ...input, notice: refusal };
       return;
     }
+    // As in startNewSession, the count that was asked about goes back.
+    const agreed =
+      pending?.kind === "resume" && pending.sessionId === entry.id ? pending.count : undefined;
     const followUps = waitingFollowUps();
-    let discard = 0;
-    if (followUps > 0) {
-      if (pending?.kind !== "resume" || pending.sessionId !== entry.id) {
-        input = {
-          ...input,
-          switchPending: { kind: "resume", sessionId: entry.id, count: followUps },
-          notice: resumeConfirmation(followUps),
-        };
-        return;
-      }
-      discard = pending.count;
+    if (agreed === undefined && followUps > 0) {
+      input = {
+        ...input,
+        switchPending: { kind: "resume", sessionId: entry.id, count: followUps },
+        notice: resumeConfirmation(followUps),
+      };
+      return;
     }
+    const discard = agreed ?? 0;
     const opening = pickerOpenings;
     handlers.onAction("session.resume", { sessionId: entry.id, discard }).then(
       (reply) => {
@@ -2256,6 +2256,14 @@ export function mountTui(
       };
       return;
     }
+    // A Quit asked about before this routing started is no answer to it: the next press cancels it.
+    if (
+      input.quitPending !== undefined &&
+      next.routing !== undefined &&
+      next.routing.submissionId !== previous.routing?.submissionId
+    ) {
+      input = { ...input, quitPending: undefined, notice: undefined };
+    }
     const { items } = next.queue;
     const queued = (id: string) => items.some((item) => item.id === id);
     if (input.edit !== undefined && !queued(input.edit.itemId)) {
@@ -2285,13 +2293,13 @@ export function mountTui(
     };
   }
 
-  // The cancel keys cancel the run or the Manual Compaction shown. With neither, they stop the
-  // Extension Commands that run, with `run.cancel` and no run id (ADR 0025 §6). With none of the
-  // three, the first press asks to press again, giving the number of waiting Follow-ups Quit
-  // discards, and the second, if it is the very next key, quits with that number (ADR 0009 §8.6).
-  // When the number changed in between, the refusal gives the new one and asks again. A command
-  // that ignores its signal still runs at the very next cancel press, which then asks to quit, so
-  // the keys can always quit.
+  // The cancel keys cancel the run, the Manual Compaction or the routing shown. With none of them,
+  // they stop the Extension Commands that run, with `run.cancel` and no run id (ADR 0025 §6). With
+  // nothing to stop, the first press asks to press again, giving the number of waiting Follow-ups
+  // Quit discards, and the second, if it is the very next key, quits with that number (ADR 0009
+  // §8.6). When the number changed in between, the refusal gives the new one and asks again. A
+  // command that ignores its signal still runs at the very next cancel press, which then asks to
+  // quit, so the keys can always quit.
   function cancelOrQuit(quitPending: number | undefined, commandCancelSent: boolean) {
     const run = model.run;
     if (run !== undefined) {
@@ -2302,6 +2310,13 @@ export function mountTui(
     if (compaction !== undefined) {
       const reply = handlers.onAction("compaction.cancel", { compactionId: compaction.id });
       settle(reply, describeCompactionCancelRefusal);
+      return;
+    }
+    // `/quit` can ask while a routing is shown, and the next press then answers it.
+    if (model.routing !== undefined && quitPending === undefined) {
+      // The same cancel stops the Extension Commands that run.
+      if (commandRunning()) input = { ...input, commandCancelSent: true };
+      settle(handlers.onAction("run.cancel", {}), describeCancelRefusal);
       return;
     }
     if (commandRunning() && !commandCancelSent && quitPending === undefined) {
@@ -2325,6 +2340,14 @@ export function mountTui(
         ...(reply.reason.code === "follow_ups_waiting" ? { quitPending: reply.reason.count } : {}),
       };
     }
+  }
+
+  // What the cancel keys stop while no run is shown, in the order of cancelOrQuit.
+  function cancellable(): "compaction" | "routing" | "command" | undefined {
+    if (model.run !== undefined) return undefined;
+    if (model.compaction !== undefined) return "compaction";
+    if (model.routing !== undefined) return "routing";
+    return commandRunning() ? "command" : undefined;
   }
 
   function commandRunning(): boolean {

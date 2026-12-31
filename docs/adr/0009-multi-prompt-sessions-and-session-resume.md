@@ -944,6 +944,8 @@ interface ControllerState {
   }; // Amendment (CDA-383): effective selection fixed at open
   // From the start of a Manual Compaction until its `compaction` entry is published (§12).
   compaction?: { id: string; startedAt: number }; // startedAt in epoch ms
+  // Amendment (CDA-388): while a Virtual Model picks the model of an accepted Coding Task.
+  routing?: { submissionId: string };
   queue: {
     items: { id: string; kind: "steer" | "followUp"; text: string }[]; // Steers, then Follow-ups
     editing?: string; // the item locked for an edit
@@ -974,7 +976,8 @@ type ControllerUpdate =
   `projectSessionLogEntry` (ADR 0004 §10), and maps each `state` onto `TuiModel`'s `session`, `run`,
   `queue`, `pendingDialogs`, `statuses`, `widgets`, and `workingMessage`.
   [ADR 0011](./0011-extensions-api.md) §5 defines the Extension UI state.
-  `compaction` maps onto `TuiModel.compaction`, and
+  `compaction` maps onto `TuiModel.compaction`, `routing` onto `TuiModel.routing`
+  (**Amendment (CDA-388)**), and
   `context` onto `TuiModel.session.context`.
 - Session notices belong to the Session's history and show as rows of the Session view, as text the
   controller writes:
@@ -1040,7 +1043,7 @@ reword it ([ADR 0025](./0025-rpc-mode.md) §6). The text stays as the TUI shows 
 | `queue.editEnd` | `itemId`, `text?` | sync | nothing | `not_editing`, `empty_text` |
 | `queue.delete` | `itemId` | sync | nothing | `already_taken`, `already_started`, `not_queued` |
 | `queue.dequeue` | none | sync | `texts`, Steers then Follow-ups | `editing` |
-| `extensions.reload` | none | Promise | `loaded`, `failed`, `skipped` ([ADR 0011](./0011-extensions-api.md) §2.7) | `run_active`, `compacting`, `stopping`, `failed {message}` |
+| `extensions.reload` | none | Promise | `loaded`, `failed`, `skipped` ([ADR 0011](./0011-extensions-api.md) §2.7) | `run_active`, `routing_active` (**Amendment (CDA-388)**), `compacting`, `stopping`, `failed {message}` |
 | `dialog.resolve` | `dialogId`, `value` (`confirm`: `boolean \| null`; `select`/`input`/`editor`: `string \| null`) | Promise | nothing ([ADR 0011](./0011-extensions-api.md) §5.5) | `settled`, `stopping`, `failed {message}` (includes type mismatch for `kind`) |
 | `login.resolve` (**Amendment (CDA-377)**) | `loginId`, `value` (a selection, an API key, a pasted code or redirect URL, or `null` to cancel) | Promise | nothing | `settled`, `stopping` |
 | `app.quit` | `discard` | sync | nothing | `run_active`, `compacting`, `follow_ups_waiting {count}` |
@@ -1071,6 +1074,23 @@ reword it ([ADR 0025](./0025-rpc-mode.md) §6). The text stays as the TUI shows 
   `session.resume`, `extensions.reload`, `session.compact`, `model.select`, `thinking.set` and the
   Extension Actions that start or change something with `failed`. A waiting Follow-up starts
   afterwards. `app.quit` and a signal cancel the sign-in.
+- **Amendment (CDA-388).** While a Virtual Model picks a model ([ADR 0011](./0011-extensions-api.md)
+  §7.2), the accepted Coding Task has started and no other one can. This lasts until its Agent Run
+  is open, or until it is recorded as not started and its Follow-ups are back in the queue.
+  - `run.cancel` without a run id ends the routing. The reply does not wait for that end. The cancel
+    is final, whatever `route` returns afterwards. The Coding Task is refused with `failed`, and
+    the TUI puts its text back in the Prompt. A Follow-up goes back to wait as after a cancelled
+    run.
+  - `session.new` and `session.resume` cancel the routing, wait for its records, and only then take
+    the lock of the other Session. When that Session cannot be opened, the current one stays open
+    and the routing stays cancelled. Resuming the current Session is refused with `current` and
+    cancels nothing. A Coding Task that starts routing while the other lock is taken goes on, and
+    the switch is refused with `failed`, as with an Agent Run that starts then.
+  - `extensions.reload`, and so `/reload`, is refused with `routing_active`. The person cancels
+    first.
+  - The other Actions that would change the Session are refused with `failed`.
+  - The top border shows `⠋ picking a model`, and the cancel keys of §8.6 send `run.cancel` without
+    a run id. When `/quit` has just asked about waiting Follow-ups, the next press quits instead.
 
 #### 7.4 Discarding waiting Follow-ups
 
@@ -1078,6 +1098,8 @@ reword it ([ADR 0025](./0025-rpc-mode.md) §6). The text stays as the TUI shows 
   When Follow-ups wait and `discard` differs from their count, the controller refuses with
   `follow_ups_waiting {count}`. Every client must therefore confirm, and a stale count never
   discards more than the person agreed to.
+- **Amendment (CDA-388).** For `session.new` and `session.resume` the count includes the Follow-ups
+  that a Virtual Model is picking a model for, because the cancel puts them back in the queue.
 - `app.quit` is refused with `run_active` while a run is active, as a guard against a client out of
   step: to quit during a run, cancel first. A signal still ends the process at once with 130.
 
@@ -1165,6 +1187,7 @@ export interface TuiModel {
     }; // Amendment (CDA-379), Amendment (CDA-383)
   };
   compaction?: { id: string; startedAt: number }; // §7.2
+  routing?: { submissionId: string }; // §7.2, Amendment (CDA-388)
   queue: {
     items: readonly QueuedItem[];
     editing?: string;
@@ -1426,8 +1449,8 @@ during an Agent Run.
   Ctrl+C still cancels the active run. At the Prompt both keys cancel the run shown, with
   `run.cancel {runId}`. The cancel keys no longer work the same in every mode.
 - With no run shown, the cancel key is a Quit press in every mode. (**Amendment (CDA-624)**: not
-  while a Manual Compaction or an Extension Command runs, which the key cancels.) The first press asks for
-  confirmation, giving the number of waiting Follow-ups: "Quit discards 2 waiting Follow-ups. Press
+  while a Manual Compaction or an Extension Command runs, which the key cancels. **Amendment
+  (CDA-388)**: nor while a Virtual Model picks a model, §7.3.) The first press asks for confirmation, giving the number of waiting Follow-ups: "Quit discards 2 waiting Follow-ups. Press
   again to quit." The second calls `app.quit {discard}`. The request to press again shows in the
   bottom border, no longer in the Session view.
 - With nothing waiting, Ctrl+N calls `session.new {discard: 0}` at once, and a notice says the
