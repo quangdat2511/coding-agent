@@ -693,6 +693,31 @@ describe("the two phases", () => {
     });
   });
 
+  it("ends prepare when the call is cancelled while it reads the file it replaces", async () => {
+    await writeFile(join(repo, "a.ts"), "old\n");
+    const controller = new AbortController();
+    const cancelled = new DOMException("The operation was aborted", "AbortError");
+    const tool = writeToolWith(fs, {
+      ...fs,
+      open: async (path, flags) => {
+        const handle = await fs.open(path, flags);
+        return Object.assign(handle, {
+          readFile: async () => {
+            controller.abort();
+            throw cancelled;
+          },
+        });
+      },
+    });
+
+    const prepared = tool.prepare(
+      { path: "a.ts", content: "new\n" },
+      { ...context(), signal: controller.signal },
+    );
+
+    await expect(prepared).rejects.toBe(cancelled);
+  });
+
   it("writes the content it was given when the file changed after Approval", async () => {
     await writeFile(join(repo, "a.ts"), "old\n");
     const tool = writeTool();

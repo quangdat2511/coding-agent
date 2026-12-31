@@ -124,7 +124,7 @@ export const MAX_REPLACED_TEXT_BYTES = 1024 * 1024;
 
 // The text before and after an overwrite. A file that is not UTF-8 text, that is larger than
 // MAX_REPLACED_TEXT_BYTES, or that cannot be read gives no change: the write can still replace it,
-// and no text before is better than a wrong one.
+// and no text before is better than a wrong one. A cancel still ends prepare, as it does for edit.
 async function replacedText(
   fs: ReadFileSystem,
   path: RepoPath,
@@ -137,7 +137,8 @@ async function replacedText(
       maxBytes: MAX_REPLACED_TEXT_BYTES,
     });
     return typeof before === "string" ? { before, after } : undefined;
-  } catch {
+  } catch (cause) {
+    if (signal.aborted) throw cause;
     return undefined;
   }
 }

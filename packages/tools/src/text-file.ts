@@ -22,7 +22,9 @@ export interface ReadTextOptions {
   // loses nothing on screen. `edit` writes the text back, so a replacement character would
   // silently rewrite every invalid byte in the file, including ones outside the matched text.
   readonly invalidUtf8: "replace" | "reject";
-  // The largest file to read, in bytes. A larger file fails before any byte of it is read.
+  // The largest file to read, in bytes. A larger file fails before any byte of it is read, with
+  // PERMISSION_DENIED like text that is not valid UTF-8: the Tool Error codes (ADR 0001) have none
+  // for a file that is too large. A caller that passes the failure on to the model must say so.
   readonly maxBytes?: number;
 }
 
