@@ -6,6 +6,11 @@ export interface ChildLaunchOptions {
   readonly cwd?: string;
   /** Credential-safe defaults applied before fixed execution settings and credential stripping. */
   readonly defaultEnv?: Readonly<Record<string, string>>;
+  /**
+   * Credential-safe overrides applied over inherited host env and defaultEnv, before fixed
+   * execution settings (`CI=1`, `TERM=dumb`) and credential stripping (ADR 0004 §10).
+   */
+  readonly overrideEnv?: Readonly<Record<string, string>>;
   /** Request a separate process group/session on POSIX; does not unref or terminate the child. */
   readonly detached?: boolean;
   /** Exclude a process intended to outlive Coding Agent from terminateAll(). */
@@ -27,6 +32,24 @@ export function withDefaultEnvironment(
     if (!isSet) {
       result[name] = value;
     }
+  }
+  return result;
+}
+
+export function withOverrideEnvironment(
+  parent: Readonly<Record<string, string | undefined>>,
+  overrides: Readonly<Record<string, string>> | undefined,
+  platform: NodeJS.Platform,
+): Record<string, string | undefined> {
+  const result = { ...parent };
+  for (const [name, value] of Object.entries(overrides ?? {})) {
+    const key = environmentKeyOf(name, platform);
+    for (const existing of Object.keys(result)) {
+      if (environmentKeyOf(existing, platform) === key) {
+        delete result[existing];
+      }
+    }
+    result[name] = value;
   }
   return result;
 }
@@ -89,9 +112,18 @@ export function createChildProcessLauncher(
         }
       },
       launch: (command, options) => {
-        const parent = withDefaultEnvironment(process.env, options?.defaultEnv, process.platform);
+        const withDefaults = withDefaultEnvironment(
+          process.env,
+          options?.defaultEnv,
+          process.platform,
+        );
+        const parent = withOverrideEnvironment(
+          withDefaults,
+          options?.overrideEnv,
+          process.platform,
+        );
         // A Windows object can contain differently cased keys for the same variable. Remove
-        // execution-mode aliases after applying defaults, so defaults cannot override them.
+        // execution-mode aliases after applying defaults and overrides, so neither can override them.
         for (const key of Object.keys(parent)) {
           const name = environmentKeyOf(key, process.platform);
           if (name === "CI" || name === "TERM") delete parent[key];

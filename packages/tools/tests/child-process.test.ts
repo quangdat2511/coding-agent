@@ -2,10 +2,17 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { withDefaultEnvironment } from "../src/child-process.ts";
+import { withDefaultEnvironment, withOverrideEnvironment } from "../src/child-process.ts";
 import { type ChildProcess, createChildProcessLauncher } from "../src/index.ts";
 
-const keys = ["CDA68_PROVIDER_KEY", "GH_TOKEN", "CI", "TERM"] as const;
+const keys = [
+  "CDA68_PROVIDER_KEY",
+  "GH_TOKEN",
+  "CI",
+  "TERM",
+  "BUN_BE_BUN",
+  "GIT_TERMINAL_PROMPT",
+] as const;
 let saved: Record<string, string | undefined>;
 
 beforeEach(() => {
@@ -233,6 +240,75 @@ describe("launching a child process", () => {
       code: "INVALID_CONFIGURATION",
       field: "credentialEnvVars",
     });
+  });
+
+  it("applies overrides over existing values and replaces Windows aliases case-insensitively", () => {
+    expect(
+      withOverrideEnvironment(
+        { bun_be_bun: "0", GIT_TERMINAL_PROMPT: "1", KEPT: "yes" },
+        { BUN_BE_BUN: "1", GIT_TERMINAL_PROMPT: "0" },
+        "win32",
+      ),
+    ).toEqual({
+      KEPT: "yes",
+      BUN_BE_BUN: "1",
+      GIT_TERMINAL_PROMPT: "0",
+    });
+    expect(
+      withOverrideEnvironment(
+        { BUN_BE_BUN: "0", KEPT: "yes" },
+        { BUN_BE_BUN: "1", ADDED: "ok" },
+        "linux",
+      ),
+    ).toEqual({
+      BUN_BE_BUN: "1",
+      KEPT: "yes",
+      ADDED: "ok",
+    });
+  });
+
+  it("forces overrideEnv values over host env while keeping CI, TERM, and credential isolation intact", async () => {
+    process.env.BUN_BE_BUN = "0";
+    process.env.GIT_TERMINAL_PROMPT = "1";
+    const configured = createChildProcessLauncher(["CDA68_PROVIDER_KEY"]);
+    if (!configured.ok) throw new Error(configured.message);
+
+    const result = await readChild(
+      configured.launcher.launch(
+        [
+          process.execPath,
+          "--no-env-file",
+          "-e",
+          `console.log(JSON.stringify({
+            bunBeBun: process.env.BUN_BE_BUN,
+            gitPrompt: process.env.GIT_TERMINAL_PROMPT,
+            ci: process.env.CI,
+            term: process.env.TERM,
+            credential: process.env.CDA68_PROVIDER_KEY ?? null,
+          }));`,
+        ],
+        {
+          defaultEnv: { BUN_BE_BUN: "default", GIT_TERMINAL_PROMPT: "default" },
+          overrideEnv: {
+            BUN_BE_BUN: "1",
+            GIT_TERMINAL_PROMPT: "0",
+            CI: "0",
+            TERM: "xterm",
+            CDA68_PROVIDER_KEY: "reintroduced-secret",
+          },
+        },
+      ),
+    );
+
+    expect(JSON.parse(result.stdout)).toEqual({
+      bunBeBun: "1",
+      gitPrompt: "0",
+      ci: "1",
+      term: "dumb",
+      credential: null,
+    });
+    expect(process.env.BUN_BE_BUN).toBe("0");
+    expect(process.env.GIT_TERMINAL_PROMPT).toBe("1");
   });
 
   it("closes standard input so the child observes EOF", async () => {
