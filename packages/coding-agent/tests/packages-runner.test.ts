@@ -268,13 +268,19 @@ describe("runBun and runGit", () => {
     if (!configured.ok) throw new Error(configured.message);
 
     const controller = new AbortController();
+    let intercepted = false;
     const hangingLauncher: ChildProcessLauncher = {
       terminateAll: () => configured.launcher.terminateAll(),
-      launch: (_command, options) =>
-        configured.launcher.launch(
-          [process.execPath, "--no-env-file", "-e", "setInterval(() => {}, 1000);"],
-          options,
-        ),
+      launch: (command, options) => {
+        if (!intercepted) {
+          intercepted = true;
+          return configured.launcher.launch(
+            [process.execPath, "--no-env-file", "-e", "setInterval(() => {}, 1000);"],
+            options,
+          );
+        }
+        return configured.launcher.launch(command, options);
+      },
     };
 
     setTimeout(() => controller.abort(), 50);

@@ -1,3 +1,4 @@
+import { win32 } from "node:path";
 import { type ChildProcess, type ChildProcessLauncher, errnoOf } from "@coding-agent/tools";
 import {
   messageOf,
@@ -210,6 +211,18 @@ function missingGitMessage(platform: NodeJS.Platform): string {
   return "Required tool `git` was not found on PATH. Install git and ensure it is available on PATH.";
 }
 
+function windowsTaskkillPath(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): string {
+  const getEnvValue = (name: string) =>
+    Object.entries(env).find(([key]) => key.toUpperCase() === name)?.[1];
+  const systemRoot =
+    [getEnvValue("SYSTEMROOT"), getEnvValue("WINDIR")].find(
+      (value) => value !== undefined && value !== "" && win32.isAbsolute(value),
+    ) ?? "C:\\Windows";
+  return win32.join(systemRoot, "System32", "taskkill.exe");
+}
+
 function signalChild(
   launcher: ChildProcessLauncher,
   child: ChildProcess,
@@ -220,15 +233,20 @@ function signalChild(
   if (child.exitCode !== null || child.signalCode !== null) return;
   try {
     if (platform === "win32") {
-      try {
-        launcher.launch(["taskkill", "/T", "/F", "/PID", String(child.pid)], {
-          untracked: true,
-        });
-        return;
-      } catch {
-        // Fall through to direct kill if taskkill is unavailable.
+      if (signal === "SIGTERM") {
+        try {
+          launcher.launch([windowsTaskkillPath(), "/T", "/F", "/PID", String(child.pid)], {
+            untracked: true,
+          });
+          return;
+        } catch {
+          // Fall through to direct kill if taskkill is unavailable.
+        }
       }
-    } else if (detached) {
+      child.kill();
+      return;
+    }
+    if (detached) {
       try {
         process.kill(-child.pid, signal);
         return;
@@ -357,11 +375,9 @@ async function runPackageCommand(params: {
     if (aborted) return;
     aborted = true;
     signalChild(launcher, child, "SIGTERM", detached, platform);
-    if (platform !== "win32") {
-      killTimer = setTimeout(() => {
-        signalChild(launcher, child, "SIGKILL", detached, platform);
-      }, KILL_GRACE_MS);
-    }
+    killTimer = setTimeout(() => {
+      signalChild(launcher, child, "SIGKILL", detached, platform);
+    }, KILL_GRACE_MS);
   };
   signal?.addEventListener("abort", onAbort, { once: true });
 
