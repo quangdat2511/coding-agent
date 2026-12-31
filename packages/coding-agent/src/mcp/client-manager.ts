@@ -485,7 +485,8 @@ function isUnauthorizedError(sdk: McpClientSdk | undefined, error: unknown): boo
   return false;
 }
 
-function connectTimeoutMsOf(config: McpServerConfig): number {
+// How long a server may take to connect: `connectTimeout`, between 1 s and the hard cap.
+export function connectTimeoutMsOf(config: McpServerConfig): number {
   const seconds = Math.min(
     MAX_MCP_CONNECT_TIMEOUT_SECONDS,
     Math.max(1, config.connectTimeout ?? DEFAULT_MCP_CONNECT_TIMEOUT_SECONDS),

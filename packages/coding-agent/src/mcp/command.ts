@@ -33,7 +33,8 @@ export type McpActionResult =
 export interface McpLoginPrompts {
   readonly signal: AbortSignal;
   onAuthorizationUrl(url: string): void;
-  promptForRedirectUrl(url: string, signal: AbortSignal): Promise<string | undefined>;
+  // Left out where the Client cannot show a text field.
+  promptForRedirectUrl?(url: string, signal: AbortSignal): Promise<string | undefined>;
 }
 
 export interface McpCommandPort {
@@ -52,6 +53,9 @@ export interface McpCommandPort {
     prompts: McpLoginPrompts,
   ): Promise<McpOAuthLoginResult | { readonly status: "busy"; readonly server: string }>;
   logout(server: string): Promise<McpActionResult>;
+  // False where a Client with a UI still cannot show a text field, as ACP in an editor without
+  // forms, whose `input` dialog gets its no-answer value at once (ADR 0028 §6). Defaults to true.
+  readonly textFields?: boolean;
 }
 
 interface ServerSubcommandInfo {
@@ -268,12 +272,18 @@ export function createMcpCommand(port: McpCommandPort): ExtensionCommandOptions 
       signal: ctx.signal,
       onAuthorizationUrl: (url) =>
         ctx.ui.notify(`Open this URL to sign in to MCP server "${name}":\n${url}`, "info"),
-      promptForRedirectUrl: (url, signal) =>
-        ctx.ui.input(
-          `Sign in to MCP server "${name}" in your browser at ${url}\nIf the browser cannot return here, paste the URL it was sent to`,
-          "http://127.0.0.1/callback?code=...&state=...",
-          { signal },
-        ),
+      // Where the Client cannot show a text field, its dialog would answer at once and cancel the
+      // sign-in, so the sign-in waits for the browser alone (ADR 0025 §8).
+      ...(ctx.hasUI && port.textFields !== false
+        ? {
+            promptForRedirectUrl: (url: string, signal: AbortSignal) =>
+              ctx.ui.input(
+                `Sign in to MCP server "${name}" in your browser at ${url}\nIf the browser cannot return here, paste the URL it was sent to`,
+                "http://127.0.0.1/callback?code=...&state=...",
+                { signal },
+              ),
+          }
+        : {}),
     });
     // The Session that asked is gone.
     if (ctx.signal.aborted) return undefined;

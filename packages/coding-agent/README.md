@@ -1194,7 +1194,11 @@ values expand `${VAR}` from the shell. An entry can also set `enabled`, `timeout
 `connectTimeout` in seconds. A repository entry can override fields of a global one. A change to
 either file applies at the next `/reload`.
 
-Servers connect in the background, so a slow one does not hold up the Prompt. A tool is named
+Servers connect in the background, so a slow one does not hold up the Prompt. The TUI is the only
+Client that does not wait for them: in every other Client of `openSession`
+([ADR 0025](../../docs/adr/0025-rpc-mode.md) §8), an Agent Run starts only once each server has
+connected or failed, at most after the server's `connectTimeout`, also after `/reload`. After 3 s a
+notice names the servers it waits for. A tool is named
 `mcp__<server>__<tool>`, waits for an Approval like `write`, and is offered from the next Agent Run.
 `list_mcp_resources`, `list_mcp_resource_templates` and `read_mcp_resource` exist while a connected
 server has resources. `/new` and `/resume` keep the connections, and `/reload` opens them again.

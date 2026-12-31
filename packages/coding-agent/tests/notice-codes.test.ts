@@ -3,6 +3,7 @@ import { formatCredentialLabel } from "../src/credential-status.ts";
 import { invalidLoginMessage } from "../src/credentials-file.ts";
 import { untrustedRepoNotice } from "../src/extensions/runtime.ts";
 import { UNTRUSTED_REPO_EXTENSION_REASON } from "../src/extensions/trust.ts";
+import { signInFailsNotice } from "../src/mcp/extension.ts";
 import { authRequiredNotice } from "../src/mcp/oauth.ts";
 import { MCP_UNTRUSTED_REPO_NOTICE } from "../src/mcp/trust.ts";
 import { NOTICE_CODES, type NoticeCode, noticeCodeOf } from "../src/notice-codes.ts";
@@ -74,6 +75,8 @@ const NOTICES: readonly (readonly [NoticeCode, string])[] = [
   ],
   ["mcp_auth_required", authRequiredNotice("docs")],
   ["mcp_auth_required", authRequiredNotice("docs", "invalid_token")],
+  // One-shot mode, where nobody can sign in (mcp/extension.ts).
+  ["mcp_auth_required", signInFailsNotice("docs")],
   // mcp/client-manager.ts and mcp/command.ts
   ["mcp_auth_required", 'MCP server "docs" requires additional OAuth scope. Run /mcp login docs.'],
   ["mcp_auth_required", 'MCP server "docs" requires authentication. Run /mcp login docs.'],

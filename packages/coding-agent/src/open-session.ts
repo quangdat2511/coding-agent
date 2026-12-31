@@ -236,6 +236,15 @@ export interface OpenSessionOptions {
   readonly diagnosticStore?: DiagnosticStore;
   // Optional callback receiving the redacted MCP diagnostics snapshot reader (ADR 0022 §7.3).
   readonly onMcpDiagnosticsSnapshot?: (getSnapshot: () => McpDiagnosticsSnapshot) => void;
+  // Whether each Agent Run waits until every MCP Server has connected or failed, also after a
+  // `/reload` (ADR 0025 §8). Every Client except the TUI sets it, and the TUI's runs start at once.
+  // With `signIn: false`, for one-shot mode where nobody can run `/mcp login`, a server that needs
+  // sign-in counts as failed (ADR 0026 §5).
+  readonly waitForMcp?: { readonly signIn: boolean };
+  // False where the Client has a UI but cannot show a text field, as ACP in an editor without forms
+  // (ADR 0028 §6), so that `/mcp login` waits for the browser instead of cancelling itself
+  // (ADR 0025 §8). Defaults to true.
+  readonly textFields?: boolean;
 }
 
 export type SessionRefusalCode =
@@ -728,6 +737,8 @@ export async function openSession(
             clientVersion: BUILD_INFO.version,
             launcher: options.launcher,
             ...(options.openBrowser === undefined ? {} : { launchBrowser: options.openBrowser }),
+            ...(options.waitForMcp?.signIn === false ? { signInPossible: false } : {}),
+            ...(options.textFields === undefined ? {} : { textFields: options.textFields }),
             currentWorkingMessage: () => extensionUi.state().workingMessage,
             onDiagnostic: (event) => {
               const diag = fromMcpDiagnosticEvent(
@@ -1293,6 +1304,9 @@ export async function openSession(
           return found.ok ? found.model : undefined;
         },
       },
+      ...(options.waitForMcp === undefined || mcp === undefined
+        ? {}
+        : { waitBeforeRun: (signal: AbortSignal) => mcp.waitForServers(signal) }),
       logins: createProviderLogins({
         home,
         startup: effectiveStartup,

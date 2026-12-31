@@ -2,6 +2,14 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { existsSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import type { ExtensionCommandContext } from "../../src/extensions/public.ts";
+import {
+  createMcpCommand,
+  type McpCommandPort,
+  type McpLoginPrompts,
+  type McpServerView,
+} from "../../src/mcp/command.ts";
+import type { McpOAuthLoginResult } from "../../src/mcp/oauth-callback.ts";
 import { noticeCodeOf } from "../../src/notice-codes.ts";
 import {
   fakeServer,
@@ -544,5 +552,78 @@ describe("completing the arguments of /mcp", () => {
 
     mcp.trust.trusted = false;
     expect(await mcp.complete("disable docs ")).toEqual(["disable docs --global"]);
+  });
+});
+
+describe("/mcp login where the Client cannot show a text field", () => {
+  const remote: McpServerView = {
+    name: "remote",
+    transport: "streamable-http",
+    target: URL_OF_REMOTE,
+    state: "auth_required",
+    enabled: true,
+    toolNames: [],
+    usesOAuth: true,
+    source: { global: true, repo: false, winning: "global" },
+  };
+
+  // Runs `/mcp login remote` against a port that records what the sign-in was given.
+  async function loginWith(hasUI: boolean, textFields?: boolean) {
+    const given: McpLoginPrompts[] = [];
+    const notices: string[] = [];
+    let inputs = 0;
+    const port = {
+      globalConfigPath: "mcp.json",
+      logPath: "mcp.log",
+      servers: () => [remote],
+      isRepoTrusted: () => false,
+      signedInServers: async () => new Set<string>(),
+      reconnect: async () => undefined,
+      setEnabled: async () => ({ ok: true }) as const,
+      login: async (_server: string, prompts: McpLoginPrompts) => {
+        given.push(prompts);
+        prompts.onAuthorizationUrl("https://auth.example.com/authorize?state=s");
+        // The browser comes back on its own.
+        return { status: "authenticated", tokens: {} } as unknown as McpOAuthLoginResult;
+      },
+      logout: async () => ({ ok: true }) as const,
+      ...(textFields === undefined ? {} : { textFields }),
+    } satisfies McpCommandPort;
+    const ctx = {
+      hasUI,
+      signal: new AbortController().signal,
+      ui: {
+        notify: (text: string) => notices.push(text),
+        input: async () => {
+          inputs += 1;
+          return undefined;
+        },
+      },
+    } as unknown as ExtensionCommandContext;
+    await createMcpCommand(port).handler("login remote", ctx);
+    return { given, notices, inputs: () => inputs };
+  }
+
+  it("waits for the browser instead of asking for a pasted URL", async () => {
+    const { given, notices, inputs } = await loginWith(false);
+
+    expect(given[0]?.promptForRedirectUrl).toBeUndefined();
+    expect(inputs()).toBe(0);
+    expect(notices).toEqual([
+      'Open this URL to sign in to MCP server "remote":\nhttps://auth.example.com/authorize?state=s',
+      'Signed in to MCP server "remote". MCP server "remote" needs auth. Run /mcp login remote.',
+    ]);
+  });
+
+  it("still offers the text field where the Client has one", async () => {
+    const { given } = await loginWith(true);
+    expect(given[0]?.promptForRedirectUrl).toBeDefined();
+  });
+
+  it("waits for the browser where a Client with a UI has no forms, as ACP in some editors", async () => {
+    const { given, inputs } = await loginWith(true, false);
+
+    expect(given[0]?.promptForRedirectUrl).toBeUndefined();
+    expect(inputs()).toBe(0);
   });
 });

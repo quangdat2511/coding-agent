@@ -370,6 +370,14 @@ export async function runMcpOAuthLogin(
 
   const skipLoopbackServer =
     configuredCallbackUrl !== undefined && options.oauth?.callbackPort === undefined;
+  // Without the loopback server only a pasted redirect URL can end the sign-in.
+  if (skipLoopbackServer && options.promptForRedirectUrl === undefined) {
+    return {
+      status: "error",
+      message:
+        "oauth.callbackUrl without oauth.callbackPort needs the redirect URL pasted, and no text field can be shown here",
+    };
+  }
 
   let loopbackServer: LoopbackCallbackServer | undefined;
   let redirectUri: string;

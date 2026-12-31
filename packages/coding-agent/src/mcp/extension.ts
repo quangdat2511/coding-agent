@@ -31,9 +31,10 @@ import { createMcpSignIns, usesOAuth } from "./sign-ins.ts";
 import { redactedLine, shorten } from "./text.ts";
 import { createMcpToolSync } from "./tool-sync.ts";
 import { globalMcpConfigPath, MCP_GATED_RESOURCE_ID, MCP_UNTRUSTED_REPO_NOTICE } from "./trust.ts";
+import { createMcpServersWait, type McpServersWait } from "./wait.ts";
 
 // `builtin:mcp`, the Built-in Extension that connects a Session to its MCP Servers (ADR 0021). Only
-// the interactive path composes it, so `coding-agent run` never reads an MCP Configuration File.
+// `openSession` composes it, so `coding-agent run` never reads an MCP Configuration File.
 
 export const MCP_EXTENSION_ID = "builtin:mcp";
 
@@ -55,6 +56,14 @@ export interface McpExtensionOptions {
   readonly currentWorkingMessage: () => string | undefined;
   // Non-blocking internal diagnostic sink (ADR 0022 §7.3; never on public ExtensionAPI).
   readonly onDiagnostic?: (event: McpDiagnosticEvent) => void;
+  // False where nobody can run `/mcp login`, in one-shot mode: a server that needs sign-in then
+  // counts as failed (ADR 0026 §5). Defaults to true.
+  readonly signInPossible?: boolean;
+  // False where a Client with a UI cannot show a text field (ADR 0028 §6): `/mcp login` then waits
+  // for the browser alone. Defaults to true.
+  readonly textFields?: boolean;
+  // How long an Agent Run waits before a notice names the servers it waits for, for tests.
+  readonly waitNoticeMs?: number;
   // Replaces parts of the client manager, for tests.
   readonly clientManager?: Pick<
     McpClientManagerOptions,
@@ -113,19 +122,28 @@ export interface McpExtension {
     readonly replaced?: boolean;
     readonly disabledByFlag?: boolean;
   }): McpDiagnosticsSnapshot;
+  // Waits until each server of the current load has connected or failed, for an Agent Run of a
+  // Client that waits (ADR 0025 §8). Undefined when nothing is to wait for, also when no load runs.
+  waitForServers(signal: AbortSignal): Promise<void> | undefined;
 }
 
 export function createMcpExtension(options: McpExtensionOptions): McpExtension {
   let snapshot: (() => McpExtensionSnapshot) | undefined;
+  // The wait of the load that runs now. A `/reload` sets up the next one.
+  let wait: McpServersWait | undefined;
   const fallbackLogPath = mcpLogFilePath(options.home);
   return {
     descriptor: {
       id: MCP_EXTENSION_ID,
       replaceable: true,
       setup(api, host) {
-        snapshot = setupMcp(api, host, options);
+        wait?.stop();
+        const load = setupMcp(api, host, options);
+        snapshot = load.snapshot;
+        wait = load.wait;
       },
     },
+    waitForServers: (signal) => wait?.wait(signal),
     snapshot: () => snapshot?.(),
     getDiagnosticsSnapshot: (state) => {
       const current = snapshot?.();
@@ -202,7 +220,7 @@ function setupMcp(
   api: ExtensionAPI,
   host: BuiltinExtensionHost,
   options: McpExtensionOptions,
-): () => McpExtensionSnapshot {
+): { readonly snapshot: () => McpExtensionSnapshot; readonly wait: McpServersWait } {
   const { home, repoRoot, projectTrust, env, redactor } = options;
   const { redact } = redactor;
   const logger = createMcpLogger({ home, redactor });
@@ -259,9 +277,13 @@ function setupMcp(
       signIns.observe(server);
       syncTools();
       showStatus();
+      wait.changed();
     },
     onToolsChanged: () => syncTools(),
-    onNotice: (level, message, { server, event }) => {
+    onNotice: (noticeLevel, noticeText, { server, event }) => {
+      const signInFails = options.signInPossible === false && event === "auth_required";
+      const level = signInFails ? "error" : noticeLevel;
+      const message = signInFails ? redactedLine(signInFailsNotice(server), redact) : noticeText;
       emitDiagnostic({
         severity: level === "error" ? "error" : level === "warning" ? "warning" : "info",
         phase: "runtime",
@@ -275,6 +297,15 @@ function setupMcp(
     },
   });
   const signIns = createMcpSignIns({ home, redactor, manager });
+  const wait = createMcpServersWait({
+    servers: () => manager.getAllSnapshots(),
+    onWaiting: (names) =>
+      notify(
+        redactedLine(`Waiting for MCP servers to connect: ${names.join(", ")}.`, redact),
+        "info",
+      ),
+    ...(options.waitNoticeMs === undefined ? {} : { noticeAfterMs: options.waitNoticeMs }),
+  });
 
   function showStatus(): void {
     withUi((current) => current.setStatus(STATUS_KEY, mcpStatusLine(manager.getAllSnapshots())));
@@ -369,6 +400,7 @@ function setupMcp(
   const servers = (): readonly McpServerView[] => manager.getAllSnapshots().map(viewOf);
 
   const port: McpCommandPort = {
+    ...(options.textFields === undefined ? {} : { textFields: options.textFields }),
     globalConfigPath: globalMcpConfigPath(home),
     logPath: mcpLogFilePath(home),
     servers,
@@ -471,7 +503,14 @@ function setupMcp(
     }
     started = true;
     const phase = reason === "reload" ? "reload" : "startup";
-    config = await loadConfig(reason === "reload");
+    wait.loading();
+    try {
+      config = await loadConfig(reason === "reload");
+    } catch (error) {
+      // No server starts, so no Agent Run waits for one.
+      wait.connected();
+      throw error;
+    }
     if (stopped) return;
     for (const diag of config.diagnostics) {
       const path = diag.scope === "repo" ? config.repoPath : config.globalPath;
@@ -498,8 +537,12 @@ function setupMcp(
     skipReported = config.notices.includes(MCP_UNTRUSTED_REPO_NOTICE);
     // The dialog can be answered while the files are read.
     reportSkipAfterLater();
-    // Not awaited: a server that is slow to connect must not hold up the Session.
-    void manager.start(config.servers).catch((error: unknown) => {
+    // Not awaited: a server that is slow to connect must not hold up the Session. A Client that
+    // waits does so before each Agent Run, through `waitForServers`.
+    wait.connecting();
+    const connecting = manager.start(config.servers);
+    void connecting.finally(() => wait.connected()).catch(() => undefined);
+    void connecting.catch((error: unknown) => {
       const detail = `The MCP client could not be loaded: ${messageOf(error)}`;
       logger.logEvent("*", "error", `the MCP client did not load: ${messageOf(error)}`);
       emitDiagnostic({
@@ -523,12 +566,13 @@ function setupMcp(
     activeLogin?.abort.abort();
     if (reason === "quit" || reason === "reload") {
       stopped = true;
+      wait.stop();
       unsubscribeTrust();
     }
     await manager.shutdown(reason);
   });
 
-  return () => ({
+  const snapshot = (): McpExtensionSnapshot => ({
     logFilePath: logger.logPath,
     configDiagnostics: (config?.diagnostics ?? []).map((diag) => ({
       ...diag,
@@ -543,4 +587,10 @@ function setupMcp(
       ...(lastError === undefined ? {} : { lastError }),
     })),
   });
+  return { snapshot, wait };
+}
+
+// Where nobody can sign in, a server that needs it counts as failed (ADR 0026 §5).
+export function signInFailsNotice(server: string): string {
+  return `MCP server "${server}" needs sign-in, which is not possible here, so it counts as failed. Sign in with /mcp login ${server} in the TUI.`;
 }

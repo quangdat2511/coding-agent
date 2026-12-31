@@ -57,7 +57,7 @@ const PATTERNS: Readonly<Record<NoticeCode, RegExp>> = {
   // another sentence, as in "Signed in to MCP server "x". MCP server "x" needs auth. Run /mcp login
   // x.", so those patterns do not start at the start of the text.
   mcp_auth_required:
-    /\bMCP server ".+" (?:requires (?:additional OAuth scope|authentication)|needs auth)\b.*\/mcp login /su,
+    /\bMCP server ".+" (?:requires (?:additional OAuth scope|authentication)|needs auth|needs sign-in)\b.*\/mcp login /su,
   mcp_connect_failed: /\bMCP server ".+" failed to connect\. Run \/mcp status /su,
   mcp_reconnect_failed: /\bMCP server ".+" failed to reconnect after \d+ attempts\. Run \/mcp /su,
   mcp_server_disabled: /\bMCP server ".+" is disabled\. Run \/mcp enable /su,
