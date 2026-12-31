@@ -37,9 +37,9 @@ export async function runRpc(
     opened = await openSession(
       {
         ...options,
+        hasUI: dialogs,
         onProgress: (message) => stderr(`${message}\n`),
         waitForMcp: { signIn: true },
-        textFields: dialogs,
       },
       startup,
     );

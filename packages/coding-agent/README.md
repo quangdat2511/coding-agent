@@ -1199,7 +1199,7 @@ asks `confirm` blocks, `notify` goes to standard error, and working messages, st
 shortcuts, and renderers do nothing.
 
 `ctx.hasUI` says only whether the Client can answer dialogs. It is always `true` in the Full-screen
-TUI. When the Client cannot answer, each dialog gets its no-answer value at once, and `input` hooks
+TUI, and under `coding-agent rpc` the program says it in `initialize`. When the Client cannot answer, each dialog gets its no-answer value at once, and `input` hooks
 and Extension Commands still run. Only `coding-agent run` never runs them.
 
 ### Extension state and reload

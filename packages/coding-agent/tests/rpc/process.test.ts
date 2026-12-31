@@ -387,6 +387,52 @@ describe("--worktree", () => {
   );
 });
 
+describe("an Extension Dialog", () => {
+  const dialogExtension = (fixture: RpcFixture) =>
+    writeExtension(
+      fixture,
+      "asks",
+      `const write = (name, value) =>
+         Bun.write(${JSON.stringify(fixture.directory)} + "/" + name, String(value));
+       api.registerCommand("ask", {
+         description: "Asks",
+         async handler(_args, ctx) {
+           const answer = ctx.ui.confirm("Go on?");
+           await write("asked", ctx.hasUI);
+           await write("answered", await answer);
+         },
+       });`,
+    );
+  const wrote = async ({ directory }: RpcFixture, name: string) => {
+    const file = Bun.file(join(directory, name));
+    return (await file.exists()) ? await file.text() : "";
+  };
+
+  it.each([
+    { dialogs: false, answeredAtOnce: true },
+    { dialogs: true, answeredAtOnce: false },
+  ])(
+    "waits for an answer only from a program that takes dialogs: $dialogs",
+    async ({ dialogs, answeredAtOnce }) => {
+      await withRpcFixture(async (fixture) => {
+        const args = ["--extension", await dialogExtension(fixture)];
+        await withRpc(fixture, { args }, async (agent) => {
+          await agent.request("initialize", { ...INITIALIZE, dialogs });
+          agent.send("session.submit", { text: "/ask", kind: "followUp" });
+          const last = answeredAtOnce ? "answered" : "asked";
+          await eventually(async () => (await wrote(fixture, last)) !== "", "the dialog");
+          await agent.request("model.list");
+          expect(await wrote(fixture, "asked")).toBe(String(dialogs));
+          expect(await wrote(fixture, "answered")).toBe(answeredAtOnce ? "false" : "");
+          await agent.closeInput();
+          await expectEnding(fixture, agent, { exitCode: 0 });
+        });
+      });
+    },
+    TEST_MS,
+  );
+});
+
 describe("standard output", () => {
   it(
     "carries only the protocol when an Extension prints",
