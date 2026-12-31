@@ -99,6 +99,7 @@ export type TuiClientAction =
   | { readonly type: "open_trust" }
   | { readonly type: "open_model_selector"; readonly query: string }
   | { readonly type: "open_thinking_level" }
+  | { readonly type: "open_scoped_models" }
   | { readonly type: "show_hotkeys" }
   | { readonly type: "confirm_new"; readonly count: number }
   | { readonly type: "confirm_quit"; readonly count: number };
@@ -263,6 +264,13 @@ export interface TuiSession {
   // The next Agent Run's requested level. Null sends no value to the Model Provider.
   readonly thinkingLevel?: ThinkingLevel | null;
   readonly thinkingLevels?: readonly ThinkingLevel[];
+  // The selection's place among the usable Scoped Models, null while it is none of them. Left out
+  // while the Settings File lists no Scoped Model.
+  readonly scope?: {
+    readonly position: number | null;
+    readonly usable: number;
+    readonly skipped: number;
+  };
   readonly autoCompactEnabled?: boolean;
   // The latest Model Turn's cache hit percentage, independent of cumulative Session Usage.
   readonly cacheHitRate?: number;
@@ -620,6 +628,8 @@ export interface TuiSelectableModel {
   readonly refusal: string | null;
   readonly current: boolean;
   readonly isDefault: boolean;
+  // The Settings File position of the first Scoped Model entry that names it.
+  readonly scoped: number | null;
   readonly contextWindow: number | null;
   readonly maxOutputTokens: number | null;
   readonly thinkingLevels: readonly ThinkingLevel[] | null;
@@ -631,6 +641,22 @@ export interface TuiSelectableModel {
   } | null;
 }
 
+export interface TuiScopedEntry {
+  // The entry's own text.
+  readonly reference: string;
+  // 1-based in the Settings File.
+  readonly position: number;
+  // Null carries the current level.
+  readonly thinkingLevel: ThinkingLevel | null;
+  // The model that the text names, or null while it names none.
+  readonly model: { readonly provider: string; readonly id: string } | null;
+  // Why the cycle skips the entry, or null when it uses it.
+  readonly skipped: {
+    readonly code: "unknown" | "ambiguous" | "missing" | "blocked" | "duplicate";
+    readonly message: string;
+  } | null;
+}
+
 export interface TuiModelList {
   readonly models: readonly TuiSelectableModel[];
   readonly providers: readonly {
@@ -639,6 +665,10 @@ export interface TuiModelList {
     readonly label: string;
   }[];
   readonly problems: readonly string[];
+  // Every valid `scopedModels` entry in file order.
+  readonly scopedEntries: readonly TuiScopedEntry[];
+  // The Settings File that they come from.
+  readonly scopeFile: string;
 }
 
 type ThinkingLevelRefusal =
@@ -686,6 +716,20 @@ export interface TuiActions {
     readonly args: { readonly provider: string; readonly id: string };
     readonly reply: Promise<
       TuiReply<object, Compacting | ModelSelectionRefusal | Failed | Stopping>
+    >;
+  };
+  // Selects the next or previous usable Scoped Model for the next Agent Run.
+  readonly "model.cycle": {
+    readonly args: { readonly direction: "next" | "previous" };
+    readonly reply: Promise<
+      TuiReply<
+        object,
+        | { readonly code: "no_scoped_models" | "no_other_scoped_model" }
+        | Compacting
+        | ModelSelectionRefusal
+        | Failed
+        | Stopping
+      >
     >;
   };
   // Sets the Thinking Level for the next Agent Run. Null uses the provider default.

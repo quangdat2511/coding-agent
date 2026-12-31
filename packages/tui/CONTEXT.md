@@ -80,13 +80,19 @@ _Avoid_: Resume list, session browser
 **Model selector**:
 The full-height list, opened with Ctrl+L, from which the person selects the model for the next Agent Run.
 It groups models by Model Provider, with each provider's Credential Status, and lists only Available
-Models until Tab shows them all.
+Models there until Tab shows them all. The Scoped Models come first in a group of their own, which
+also keeps those that cannot be used now.
 _Avoid_: Model picker, model menu, model dialog
 
 **Thinking Level mode**:
 The full-height list, opened with `Ctrl+T`, from which the person sets the Thinking Level for the
 next Agent Run: default, then the levels the selected model declares.
 _Avoid_: Effort picker, reasoning menu
+
+**Scoped Models list**:
+The read-only full-height list, opened with `Alt+L`, of the Scoped Models in Settings File order, with
+each entry's Thinking Level and why it is skipped by the cycle.
+_Avoid_: Scope editor, models screen
 
 **Approval overlay**:
 The box drawn over the bottom of the Session view while an Approval is pending. It shows the tool

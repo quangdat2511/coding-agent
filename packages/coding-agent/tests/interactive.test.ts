@@ -3457,6 +3457,111 @@ describe("switching Sessions with Ctrl+N and Ctrl+R", () => {
       }
     });
 
+    it("lists every entry and says where the selection stands in the scope", async () => {
+      await saveScopedModels(
+        { model: flash.id, thinkingLevel: "low" },
+        "future/model",
+        `google/${flash.id}`,
+        "anthropic/claude-sonnet-5",
+        PRO.id,
+      );
+      const run = start();
+      try {
+        await waitFor(() => run.tui.mounted(), "the TUI");
+        const scope = () => run.tui.latest().session.scope;
+        expect(scope()).toEqual({ position: null, usable: 2, skipped: 3 });
+        const listed = await run.tui.act("model.list", {});
+        if (!listed.ok) throw new Error("model.list was refused");
+        expect(listed.scopeFile).toBe("settings.json");
+        expect(listed.scopedEntries).toEqual([
+          {
+            reference: flash.id,
+            position: 1,
+            thinkingLevel: "low",
+            model: shown(flash),
+            skipped: null,
+          },
+          {
+            reference: "future/model",
+            position: 2,
+            thinkingLevel: null,
+            model: null,
+            skipped: { code: "unknown", message: "not a known model" },
+          },
+          {
+            reference: `google/${flash.id}`,
+            position: 3,
+            thinkingLevel: null,
+            model: shown(flash),
+            skipped: { code: "duplicate", message: "repeats entry 1" },
+          },
+          {
+            reference: "anthropic/claude-sonnet-5",
+            position: 4,
+            thinkingLevel: null,
+            model: { provider: "anthropic", id: "claude-sonnet-5" },
+            skipped: {
+              code: "missing",
+              message: "no credential for anthropic/claude-sonnet-5: set ANTHROPIC_API_KEY",
+            },
+          },
+          { reference: PRO.id, position: 5, thinkingLevel: null, model: PRO, skipped: null },
+        ]);
+        // A model takes the position of the first entry that names it.
+        expect(
+          listed.models
+            .filter(({ scoped }) => scoped !== null)
+            .map(({ id, scoped }) => [id, scoped])
+            .toSorted(([, a], [, b]) => Number(a) - Number(b)),
+        ).toEqual([
+          [flash.id, 1],
+          ["claude-sonnet-5", 4],
+          [PRO.id, 5],
+        ]);
+
+        await run.tui.cycleModel("next");
+        expect(scope()).toMatchObject({ position: 1 });
+        await run.tui.cycleModel("next");
+        expect(scope()).toMatchObject({ position: 2 });
+
+        // The file is read again only at a Reload.
+        await saveScopedModels(PRO.id);
+        expect(scope()).toMatchObject({ usable: 2 });
+        expect(await run.tui.reloadExtensions()).toMatchObject({ ok: true });
+        expect(scope()).toEqual({ position: 1, usable: 1, skipped: 0 });
+        await saveScopedModels();
+        expect(await run.tui.reloadExtensions()).toMatchObject({ ok: true });
+        expect(run.tui.latest().session).not.toHaveProperty("scope");
+      } finally {
+        await quit(run);
+      }
+    });
+
+    it("opens the Scoped Models list and cycles during an Agent Run", async () => {
+      await saveScopedModels(lite.id, flash.id);
+      const run = start();
+      try {
+        await waitFor(() => run.tui.mounted(), "the TUI");
+        await submit(run.tui, "first task");
+        await awaitApproval(run.tui);
+        expect(await submit(run.tui, "/scoped-models")).toEqual({
+          ok: true,
+          handled: true,
+          clientAction: { type: "open_scoped_models" },
+        });
+        expect(await run.tui.cycleModel("next")).toEqual({ ok: true });
+        const { session, run: active } = run.tui.latest();
+        expect(session.scope).toEqual({ position: 2, usable: 2, skipped: 0 });
+        expect(session.model).toMatchObject(shown(flash));
+        expect(active?.selection?.model).toMatchObject(shown(lite));
+        expect(notices(run.tui.latest()).at(-1)).toStartWith("Next Agent Run uses google/");
+        await decide(run.tui, "allow");
+        await awaitIdle(run.tui);
+      } finally {
+        await finish(run);
+      }
+    });
+
     it("starts with the given model and enters the Scoped Models at the first or last entry", async () => {
       await saveScopedModels(flash.id, PRO.id);
       const run = start();
@@ -8111,6 +8216,7 @@ describe("Virtual Models in interactive Sessions", () => {
         name: "auto",
         current: true,
         isDefault: false,
+        scoped: null,
         blocked: false,
         available: true,
         refusal: null,

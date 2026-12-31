@@ -15,6 +15,7 @@ describe("buildSlashCommandRegistry", () => {
         ["reload", BUILTIN, undefined],
         ["model", BUILTIN, "[reference]"],
         ["thinking", BUILTIN, "[level|default]"],
+        ["scoped-models", BUILTIN, undefined],
         ["settings", BUILTIN, undefined],
         ["login", BUILTIN, "[provider]"],
         ["logout", BUILTIN, "[provider]"],
@@ -70,22 +71,36 @@ describe("SlashCommandRegistry.lookup for Built-in Slash Commands", () => {
     });
   });
 
-  it.each(["new", "resume", "reload", "settings", "trust", "hotkeys", "help", "quit"])(
-    "resolves /%s with no arguments",
-    (name) => {
-      expect(registry.lookup(`/${name}`)).toEqual({ kind: "builtin", name });
-      expect(registry.lookup(`  /${name}  \n`)).toEqual({ kind: "builtin", name });
-    },
-  );
+  it.each([
+    "new",
+    "resume",
+    "reload",
+    "scoped-models",
+    "settings",
+    "trust",
+    "hotkeys",
+    "help",
+    "quit",
+  ])("resolves /%s with no arguments", (name) => {
+    expect(registry.lookup(`/${name}`)).toEqual({ kind: "builtin", name });
+    expect(registry.lookup(`  /${name}  \n`)).toEqual({ kind: "builtin", name });
+  });
 
-  it.each(["new", "resume", "reload", "settings", "trust", "hotkeys", "help", "quit"])(
-    "rejects arguments after /%s with invalid_args",
-    (name) => {
-      const result = registry.lookup(`/${name} now please`);
-      expect(result).toMatchObject({ kind: "invalid_args", command: name });
-      expect(result.kind === "invalid_args" && result.message).toContain(`/${name}`);
-    },
-  );
+  it.each([
+    "new",
+    "resume",
+    "reload",
+    "scoped-models",
+    "settings",
+    "trust",
+    "hotkeys",
+    "help",
+    "quit",
+  ])("rejects arguments after /%s with invalid_args", (name) => {
+    const result = registry.lookup(`/${name} now please`);
+    expect(result).toMatchObject({ kind: "invalid_args", command: name });
+    expect(result.kind === "invalid_args" && result.message).toContain(`/${name}`);
+  });
 
   it("takes the rest of the line after /export as one path, spaces included", () => {
     expect(registry.lookup("/export")).toEqual({ kind: "builtin", name: "export" });
@@ -350,7 +365,7 @@ describe("command name validation", () => {
       extensionCommands: bad.map((name) => ({ extensionId: "ops", name, description: "Bad" })),
       promptTemplates: [{ name: "My", description: "Bad", origin: "repo" }],
     });
-    expect(registry.entries.map((entry) => entry.source.kind)).toEqual(Array(14).fill("builtin"));
+    expect(registry.entries.map((entry) => entry.source.kind)).toEqual(Array(15).fill("builtin"));
     expect(registry.lookup("/Deploy")).toEqual({ kind: "fallthrough" });
     expect(registry.lookup("/deploy:1")).toEqual({ kind: "fallthrough" });
     expect(notices.map((notice) => notice.code)).toEqual(Array(8).fill("invalid_name"));
@@ -400,7 +415,7 @@ describe("Skills (slot 3)", () => {
     });
     expect(notices).toEqual([]);
     expect(registry.entries.map((entry) => entry.source.kind)).toEqual([
-      ...Array(14).fill("builtin"),
+      ...Array(15).fill("builtin"),
       "extension",
       "skill",
       "skill",

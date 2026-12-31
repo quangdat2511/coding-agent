@@ -36,13 +36,43 @@ export function isCurrentModel(model: TuiSelectableModel, current: TuiSession["m
   return current !== undefined && sameModel(model, current) && (model.available || model.current);
 }
 
-export function modelRowsOf(state: ModelSelectorState): readonly TuiSelectableModel[] {
+// A row that the person can select. A Scoped Model has two: one in the Scoped Models group and one
+// under its Model Provider.
+export interface ModelRow {
+  readonly model: TuiSelectableModel;
+  readonly inScope: boolean;
+}
+
+// The Scoped Models group comes first, in Settings File order, and is hidden during a search. It
+// keeps a model that cannot be used now, so its reason shows without the all-models view.
+export function modelRowsOf(state: ModelSelectorState): readonly ModelRow[] {
+  const models = state.listed?.models ?? [];
   const tokens = state.query.text.toLowerCase().trim().split(/\s+/u).filter(Boolean);
-  return (state.listed?.models ?? []).filter((model) => {
+  const scoped =
+    tokens.length > 0
+      ? []
+      : models
+          .filter(({ scoped }) => scoped !== null)
+          .toSorted((a, b) => (a.scoped ?? 0) - (b.scoped ?? 0));
+  const listed = models.filter((model) => {
     if (!state.all && !model.available) return false;
     const searchable = `${modelRef(model)} ${model.name}`.toLowerCase();
     return tokens.every((token) => searchable.includes(token));
   });
+  return [
+    ...scoped.map((model) => ({ model, inScope: true })),
+    ...listed.map((model) => ({ model, inScope: false })),
+  ];
+}
+
+// The row of `model` in the same group, else in the other one, else the first row.
+export function modelRowIndex(
+  rows: readonly ModelRow[],
+  model: TuiSelectableModel | undefined,
+  inScope: boolean,
+): number {
+  const same = rows.findIndex((row) => row.model === model && row.inScope === inScope);
+  return Math.max(0, same >= 0 ? same : rows.findIndex((row) => row.model === model));
 }
 
 export function sortModelList(list: TuiModelList): TuiModelList {
@@ -58,6 +88,7 @@ const SEARCH = "Search ";
 const MARK_COLUMNS = 4;
 const COL_GAP = "  ";
 const TAG_RESERVE = 7;
+const SCOPED_GROUP = "Scoped models";
 
 export function modelSearchLayout(columns: number): EditorLayout {
   return { kind: "row", columns: Math.max(1, columns - SEARCH.length) };
@@ -78,7 +109,7 @@ function compactLevels(levels: TuiSelectableModel["thinkingLevels"]): string {
   return levels.join(",");
 }
 
-function selectorColumns(columns: number) {
+function selectorColumns(columns: number, widestTag: number) {
   const showThinking = columns >= 90;
   const showOutput = columns >= 76;
   const showContext = columns >= 45;
@@ -87,7 +118,8 @@ function selectorColumns(columns: number) {
   const thinkingWidth = 12;
   const outputWidth = 7;
   const contextWidth = 7;
-  const tagSpace = columns >= 20 ? gapWidth + TAG_RESERVE : 0;
+  const tagWidth = Math.max(TAG_RESERVE, Math.min(widestTag, Math.floor(columns / 4)));
+  const tagSpace = columns >= 20 ? gapWidth + tagWidth : 0;
   const modelWidth = showName
     ? Math.min(28, Math.floor(columns * 0.32))
     : Math.max(1, columns - MARK_COLUMNS - tagSpace);
@@ -122,7 +154,11 @@ function selectorColumns(columns: number) {
 }
 
 function detail(model: TuiSelectableModel): string {
-  if (model.kind === "virtual") return `${modelRef(model)} · virtual`;
+  const ref = modelRef(model);
+  const { refusal } = model;
+  // Why the model cannot be used comes first; most reasons name the model themselves.
+  const lead = refusal === null ? ref : refusal.includes(ref) ? refusal : `${ref} · ${refusal}`;
+  if (model.kind === "virtual") return `${lead} · virtual`;
   const cost =
     model.cost === null
       ? "cost unknown"
@@ -130,7 +166,15 @@ function detail(model: TuiSelectableModel): string {
   const levels = model.thinkingLevels?.length
     ? ` · thinking ${model.thinkingLevels.join(", ")}`
     : "";
-  return `${modelRef(model)} · ${cost}${levels}`;
+  return `${lead} · ${cost}${levels}`;
+}
+
+function tagOf({ model, inScope }: ModelRow): string {
+  // A provider's section heading says that its credential is missing; the group has no such heading.
+  const unusable = model.blocked ? "blocked" : inScope && !model.available ? "no credential" : "";
+  const star = !inScope && model.scoped !== null ? `★${model.scoped}` : "";
+  // A narrow terminal cuts the end of the tag, so `default` goes last.
+  return [star, unusable, model.isDefault ? "default" : ""].filter(Boolean).join(" · ");
 }
 
 export function modelSelectorLayout(
@@ -139,7 +183,7 @@ export function modelSelectorLayout(
   columns: number,
   height: number,
   previousTop: number,
-  keys: { readonly toggle?: string; readonly close?: string },
+  keys: { readonly toggle?: string; readonly close?: string; readonly cycle?: string },
 ): {
   readonly rows: readonly ModelSelectorRow[];
   readonly top: number;
@@ -199,6 +243,12 @@ export function modelSelectorLayout(
     );
     problems.push({ text: lead + names + hint, warning: false });
   }
+  const noneAvailable = [
+    "No available models.",
+    ...(keys.toggle === undefined
+      ? []
+      : [`${keys.toggle} lists every model with its credential status.`]),
+  ];
   if (models.length === 0) {
     const searching = query.text.trim() !== "";
     const empty = searching
@@ -210,12 +260,7 @@ export function modelSelectorLayout(
         ]
       : all
         ? ["No models to list."]
-        : [
-            "No available models.",
-            ...(keys.toggle === undefined
-              ? []
-              : [`${keys.toggle} lists every model with its credential status.`]),
-          ];
+        : noneAvailable;
     return result([
       ...header,
       ...problems.slice(0, Math.max(0, height - header.length - empty.length)),
@@ -223,10 +268,22 @@ export function modelSelectorLayout(
     ]);
   }
 
-  // Reserve a provider heading, at least one model row, and the selected model's detail.
-  header.push(...problems.slice(0, Math.max(0, height - header.length - 4)));
-  const row = selectorColumns(columns);
-  if (height - header.length >= 4) {
+  const selected = models[state.selected] ?? models[0];
+  const details = selected === undefined ? [] : wrap(oneLine(detail(selected.model)), columns);
+  // Reserve a provider heading, at least one model row, and the selected model's detail: all of it
+  // when it says why the model cannot be used.
+  const detailRows = selected?.model.refusal == null ? 1 : details.length;
+  // The Scoped Models group can hold only models that cannot be used now, which leaves the rest of
+  // the list empty. The group must not hide that, so it is said under the group.
+  const empty = models.every(({ inScope }) => inScope) ? noneAvailable : [];
+  const reserved = 3 + detailRows + empty.length;
+  header.push(...problems.slice(0, Math.max(0, height - header.length - reserved)));
+  const tags = new Map(models.map((item) => [item, tagOf(item)]));
+  const row = selectorColumns(
+    columns,
+    Math.max(...[...tags.values()].map((tag) => stringWidth(tag))),
+  );
+  if (height - header.length >= reserved) {
     header.push({
       text: row({
         mark: "    ",
@@ -240,66 +297,70 @@ export function modelSelectorLayout(
       dimmed: true,
     });
   }
-  const selected = models[state.selected] ?? models[0];
   const body: ModelSelectorRow[] = [];
-  let providerId: string | undefined;
+  let group: string | undefined;
   let selectedRow = 0;
   const headings = new Map<string, ModelSelectorRow>();
   const groupAt: string[] = [];
-  for (const model of models) {
-    if (providerId !== model.provider) {
-      providerId = model.provider;
-      const provider = providers.get(providerId);
-      const status = model.kind === "virtual" ? "virtual" : (provider?.label ?? "");
+  for (const item of models) {
+    const { model, inScope } = item;
+    // No Model Provider id holds a space, so the group's key never meets one.
+    const key = inScope ? SCOPED_GROUP : model.provider;
+    if (group !== key) {
+      group = key;
+      const provider = inScope ? undefined : providers.get(key);
+      const status = inScope
+        ? `${listed.scopeFile}${keys.cycle === undefined ? "" : ` · ${keys.cycle} cycles`}`
+        : model.kind === "virtual"
+          ? "virtual"
+          : (provider?.label ?? "");
       // Leave room for the status even if a long Custom Provider ID fills the row.
       const shownStatus = truncate(oneLine(status), Math.max(1, columns - 6));
-      const shownProvider = truncate(providerId, columns - stringWidth(shownStatus) - 3);
+      const shownProvider = truncate(key, columns - stringWidth(shownStatus) - 3);
       const gap = Math.max(1, columns - stringWidth(shownProvider + shownStatus) - 2);
       const heading = {
         text: `${shownProvider} ${"─".repeat(gap)} ${shownStatus}`,
         warning: provider?.state === "failing",
       };
-      headings.set(providerId, heading);
+      headings.set(key, heading);
       body.push(heading);
-      groupAt.push(providerId);
+      groupAt.push(key);
     }
-    const highlighted = model === selected;
+    const highlighted = item === selected;
     if (highlighted) selectedRow = body.length;
     const currentMark = isCurrentModel(model, current) ? "✓" : " ";
-    const tag = [model.isDefault ? "default" : "", model.blocked ? "blocked" : ""]
-      .filter(Boolean)
-      .join(" · ");
     body.push({
       text: row({
         mark: `${highlighted ? "›" : " "} ${currentMark} `,
-        model: oneLine(model.id),
+        model: oneLine(inScope ? modelRef(model) : model.id),
         name: oneLine(model.name),
         context: tokenCount(model.contextWindow),
         output: tokenCount(model.maxOutputTokens),
         thinking: compactLevels(model.thinkingLevels),
-        tag,
+        tag: tags.get(item) ?? "",
       }),
       selected: highlighted,
       dimmed: !model.available,
     });
-    groupAt.push(providerId);
+    groupAt.push(key);
   }
 
-  const detailRoom = Math.max(0, height - header.length - 2);
-  const footer =
-    selected === undefined
-      ? []
-      : wrap(oneLine(detail(selected)), columns)
-          .slice(0, detailRoom)
-          .map((text) => ({ text }));
+  // A model row under its heading stays in view, then that nothing is available, then the detail.
+  const underGroup = Math.max(0, height - header.length - 2);
+  const detailRoom = Math.max(0, underGroup - Math.min(1, empty.length));
+  const shownDetails = details.slice(0, detailRoom);
+  const footer: ModelSelectorRow[] = [
+    ...empty.slice(0, underGroup - shownDetails.length).map((text) => ({ text, dimmed: true })),
+    ...shownDetails.map((text) => ({ text })),
+  ];
   const room = Math.max(0, height - header.length - footer.length);
   let top = Math.min(previousTop, Math.max(0, body.length - room), selectedRow);
   if (selectedRow >= top + room) top = selectedRow - room + 1;
   if (body[top]?.selected !== undefined && room >= 2 && selectedRow >= top + room - 1) top += 1;
-  const group = groupAt[top];
+  const topGroup = groupAt[top];
   const heading =
-    room >= 2 && body[top]?.selected !== undefined && group !== undefined
-      ? headings.get(group)
+    room >= 2 && body[top]?.selected !== undefined && topGroup !== undefined
+      ? headings.get(topGroup)
       : undefined;
   return result(
     [

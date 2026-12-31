@@ -19,6 +19,9 @@ describe("formatHotkeys", () => {
       "  Ctrl+N                start a new Session (session.new)",
       "  Ctrl+R                open the Session picker (picker.open)",
       "  Ctrl+L                open the Model selector (model.open)",
+      "  Alt+L                 open the Scoped Models list (model.openScoped)",
+      "  Ctrl+P                select the next Scoped Model (model.cycleForward)",
+      "  Alt+P                 select the previous Scoped Model (model.cycleBackward)",
       "  Ctrl+T                open the Thinking Level mode (thinking.open)",
       "  Shift+Tab             step to the next Thinking Level (thinking.step)",
       "  Esc / Ctrl+C          cancel the run, or quit when pressed twice (run.cancel)",
@@ -48,6 +51,9 @@ describe("formatHotkeys", () => {
       "  Enter                 select the Thinking Level (thinking.set)",
       "  Esc                   go back (mode.leave)",
       "  Ctrl+C                cancel the run, or quit when pressed twice (run.cancel)",
+      "Scoped Models list:",
+      "  Esc                   go back (mode.leave)",
+      "  Ctrl+C                cancel the run, or quit when pressed twice (run.cancel)",
     ]);
   });
 
@@ -57,6 +63,20 @@ describe("formatHotkeys", () => {
     expect(symbols).not.toContain("Ctrl");
     const windows = formatHotkeys(keyBindings("windows"), "words");
     expect(windows).toMatch(/Ctrl\+Q \/ Alt\+Enter +queue a Follow-up/);
+  });
+
+  it("leaves out the default Ctrl+Shift+P but names the keys the person gave", () => {
+    const shown = (keys: string[]) =>
+      formatHotkeys(
+        resolveKeyBindings("standard", { "model.cycleBackward": keys }).bindings,
+        "words",
+      );
+    const defaults = formatHotkeys(resolveKeyBindings("standard", {}).bindings, "words");
+    expect(defaults).toMatch(/ {2}Alt\+P +select the previous/);
+    expect(defaults).not.toContain("Ctrl+Shift+P");
+    expect(shown(["ctrl+shift+p"])).toMatch(/ {2}Ctrl\+Shift\+P +select the previous/);
+    expect(shown(["alt+b", "ctrl+shift+p"])).toContain("Alt+B / Ctrl+Shift+P");
+    expect(shown(["alt+p", "ctrl+shift+p"])).toContain("Alt+P / Ctrl+Shift+P");
   });
 
   it("describes every action of the Key table", () => {
@@ -87,13 +107,13 @@ describe("formatHotkeys", () => {
         // A built-in binding has this key, so the shortcut is not bound.
         { command: "ext.git.new", key: "ctrl+n" },
       ],
-      { "ext.git.log": ["alt+l"] },
+      { "ext.git.log": ["alt+g"] },
     );
     const lines = formatHotkeys(bindings, "words").split("\n");
     expect(lines.slice(-3)).toEqual([
       "Extensions:",
       "  Ctrl+G                ext.git.status",
-      "  Alt+L                 ext.git.log",
+      "  Alt+G                 ext.git.log",
     ]);
   });
 });
@@ -111,7 +131,7 @@ describe("/hotkeys in the Session view", () => {
         clientAction: { type: "show_hotkeys" },
       }),
     });
-    const terminal = createTestTerminal(100, 84);
+    const terminal = createTestTerminal(100, 96);
     const tui = mountOn(terminal, { sessionView: [FIRST], ...model }, handlers);
     await tui.flush();
     const showHotkeys = async () => {

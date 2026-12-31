@@ -2,6 +2,7 @@ import type { EditAction, Editor } from "./editor.ts";
 import type { DialogState, OverlayDialog } from "./extension-ui.ts";
 import { bindingOf, isExtensionCommand, type KeyBindings, matchesKey } from "./keys.ts";
 import type { ModelSelectorState } from "./model-selector.ts";
+import type { ScopedModelsState } from "./scoped-models-list.ts";
 import {
   type SettingsCommand,
   type SettingsMode,
@@ -33,6 +34,7 @@ export type InputMode =
   | "picker"
   | "modelSelector"
   | "thinkingLevel"
+  | "scopedModels"
   | SettingsMode
   | "approval"
   | "reason"
@@ -81,6 +83,7 @@ export interface InputState {
   readonly picker?: PickerState;
   readonly modelSelector?: ModelSelectorState;
   readonly thinkingLevel?: ThinkingLevelState;
+  readonly scopedModels?: ScopedModelsState;
   readonly settings?: SettingsState;
   // The Extension Dialog on top: its text, selection and whether a key has been accepted for it.
   // It starts again for each dialog.
@@ -116,6 +119,7 @@ export function inputMode(
     }
     if (state.modelSelector !== undefined) return "modelSelector";
     if (state.thinkingLevel !== undefined) return "thinkingLevel";
+    if (state.scopedModels !== undefined) return "scopedModels";
     if (state.settings !== undefined) {
       return settingsMode(state.settings);
     }
@@ -214,6 +218,10 @@ export type KeyAction =
   // Ctrl+N: switches to a new Session.
   | { readonly kind: "newSession" }
   | { readonly kind: "openModelSelector" }
+  | { readonly kind: "openScopedModels" }
+  // Enter in the Scoped Models list, which selects and edits nothing.
+  | { readonly kind: "explainReadOnly" }
+  | { readonly kind: "cycleModel"; readonly direction: "next" | "previous" }
   | { readonly kind: "selectModel" }
   | { readonly kind: "openThinkingLevel" }
   | { readonly kind: "confirmThinkingLevel" }
@@ -323,6 +331,7 @@ const MODES: Record<InputMode, ModePolicy> = {
   picker: { key: routePickerKey, paste: () => [] },
   modelSelector: { key: routeModelSelectorKey, paste: (text) => insert(text, ONE_ROW) },
   thinkingLevel: { key: routeThinkingLevelKey, paste: () => [] },
+  scopedModels: { key: routeScopedModelsKey, paste: () => [] },
   settings: { key: routeSettingsKey, paste: () => [] },
   settingsFilter: { key: routeSettingsFilterKey, paste: (text) => insert(text, ONE_ROW) },
   settingsEdit: { key: routeSettingsText, paste: (text) => insert(text, ONE_ROW) },
@@ -385,6 +394,12 @@ function routePromptKey(input: string, key: KeyPress, bindings: KeyBindings): re
       return [{ kind: "newSession" }];
     case "model.open":
       return [{ kind: "openModelSelector" }];
+    case "model.openScoped":
+      return [{ kind: "openScopedModels" }];
+    case "model.cycleForward":
+      return [{ kind: "cycleModel", direction: "next" }];
+    case "model.cycleBackward":
+      return [{ kind: "cycleModel", direction: "previous" }];
     case "thinking.open":
       return [{ kind: "openThinkingLevel" }];
     case "thinking.step":
@@ -521,6 +536,37 @@ function routeThinkingLevelKey(
   return [];
 }
 
+function routeScopedModelsKey(
+  input: string,
+  key: KeyPress,
+  bindings: KeyBindings,
+): readonly KeyAction[] {
+  const binding = bindingOf(bindings, "scopedModels", input, key);
+  switch (binding) {
+    case "mode.leave":
+      return [LEAVE];
+    case "run.cancel":
+      return [CANCEL];
+    case undefined:
+      break;
+    default: {
+      const unhandled: never = binding;
+      throw new Error(`Unhandled Scoped Models list binding: ${String(unhandled)}`);
+    }
+  }
+  if (key.ctrl || key.meta || key.shift) return [];
+  if (key.return) return [{ kind: "explainReadOnly" }];
+  return routeListMove(key);
+}
+
+// Up, Down, Page Up and Page Down in a list of models.
+function routeListMove(key: KeyPress): readonly KeyAction[] {
+  if (key.upArrow || key.pageUp) return [{ kind: "moveModel", direction: -1, page: !!key.pageUp }];
+  if (key.downArrow || key.pageDown)
+    return [{ kind: "moveModel", direction: 1, page: !!key.pageDown }];
+  return [];
+}
+
 function routeModelSelectorKey(
   input: string,
   key: KeyPress,
@@ -544,10 +590,8 @@ function routeModelSelectorKey(
     }
   }
   if (!key.ctrl && !key.meta && !key.shift) {
-    if (key.upArrow || key.pageUp)
-      return [{ kind: "moveModel", direction: -1, page: !!key.pageUp }];
-    if (key.downArrow || key.pageDown)
-      return [{ kind: "moveModel", direction: 1, page: !!key.pageDown }];
+    const move = routeListMove(key);
+    if (move.length > 0) return move;
   }
   if (key.return || key.tab || key.pageUp || key.pageDown) return [];
   return routeTextKey(input, key, ONE_ROW, []);

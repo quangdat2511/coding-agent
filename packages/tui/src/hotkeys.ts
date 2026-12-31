@@ -7,13 +7,14 @@ import {
   type KeyBindings,
   type KeyContext,
   keyLabel,
+  listedKeys,
 } from "./keys.ts";
 import { oneRow } from "./text.ts";
 
 // The text of the `/hotkeys` block (ADR 0017 §3): every binding in effect, by context, then the
-// Extension Shortcuts. Each row gives all the keys of an action, unlike the hints, which show the
-// first, and ends with the id that the Keybindings File names the action by. An action with no key
-// has no row.
+// Extension Shortcuts. Each row gives the keys of an action, unlike the hints, which show the
+// first, and ends with the id that the Keybindings File names the action by. An action with no listed
+// key has no row.
 
 type BuiltinBinding = Exclude<ContextBindings[KeyContext], ExtensionCommand>;
 
@@ -27,6 +28,9 @@ const DESCRIPTIONS: Readonly<Record<BuiltinBinding, string>> = {
   "session.new": "start a new Session",
   "picker.open": "open the Session picker",
   "model.open": "open the Model selector",
+  "model.openScoped": "open the Scoped Models list",
+  "model.cycleForward": "select the next Scoped Model",
+  "model.cycleBackward": "select the previous Scoped Model",
   "thinking.open": "open the Thinking Level mode",
   "thinking.step": "step to the next Thinking Level",
   "thinking.set": "select the Thinking Level",
@@ -51,6 +55,7 @@ const CONTEXT_TITLES: Readonly<Record<KeyContext, string>> = {
   picker: "Session picker",
   modelSelector: "Model selector",
   thinkingLevel: "Thinking Level mode",
+  scopedModels: "Scoped Models list",
 };
 
 interface HotkeyRow {
@@ -63,7 +68,8 @@ export function formatHotkeys(bindings: KeyBindings, style: HintStyle): string {
   const extensions: HotkeyRow[] = [];
   for (const context of Object.keys(CONTEXT_TITLES) as KeyContext[]) {
     const rows: HotkeyRow[] = [];
-    for (const [id, bound] of Object.entries(bindings[context]) as [string, readonly string[]][]) {
+    for (const id of Object.keys(bindings[context]) as ContextBindings[typeof context][]) {
+      const bound = listedKeys(bindings, context, id);
       if (bound.length === 0) {
         continue;
       }

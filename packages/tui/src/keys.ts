@@ -16,7 +16,14 @@ export type HintStyle = "symbols" | "words";
 // edit of a queued item and the Session picker. The Approval overlay and its deny reason keep
 // fixed keys, outside the table, and so do the arrows that move in the queue selection mode and in
 // the Session picker.
-export type KeyContext = "prompt" | "queue" | "edit" | "picker" | "modelSelector" | "thinkingLevel";
+export type KeyContext =
+  | "prompt"
+  | "queue"
+  | "edit"
+  | "picker"
+  | "modelSelector"
+  | "thinkingLevel"
+  | "scopedModels";
 
 // A TUI command id or an Action id, by the context that binds it. `prompt.submit` runs a Coding
 // Task with no run active and sends a Steer during one; `prompt.followUp` queues a Follow-up, or
@@ -40,6 +47,9 @@ export interface ContextBindings {
     | "session.new"
     | "picker.open"
     | "model.open"
+    | "model.openScoped"
+    | "model.cycleForward"
+    | "model.cycleBackward"
     | "thinking.open"
     | "thinking.step"
     | "run.cancel"
@@ -51,11 +61,16 @@ export interface ContextBindings {
   readonly picker: "session.resume" | "mode.leave" | "run.cancel";
   readonly modelSelector: "model.select" | "model.toggleAll" | "mode.leave" | "run.cancel";
   readonly thinkingLevel: "thinking.set" | "mode.leave" | "run.cancel";
+  readonly scopedModels: "mode.leave" | "run.cancel";
 }
 
 // The keys of each binding in a context, first key first. The hints show only the first.
 export type KeyBindings = {
   readonly [C in KeyContext]: { readonly [B in ContextBindings[C]]?: readonly string[] };
+} & {
+  // Default keys of a Prompt binding that work but are never shown, not even once the binding has
+  // lost its other keys. A binding that the Keybindings File sets has none.
+  readonly unlisted?: { readonly [B in ContextBindings["prompt"]]?: readonly string[] };
 };
 
 // The queue selection mode and an edit read the same keys in both sets. In them, Esc only leaves
@@ -97,8 +112,16 @@ const THINKING_LEVEL_KEYS = {
   "run.cancel": ["ctrl+c"],
 } as const;
 
+const SCOPED_MODELS_KEYS = {
+  "mode.leave": ["escape"],
+  "run.cancel": ["ctrl+c"],
+} as const;
+
 const KEY_TABLE: { readonly [S in KeySet]: KeyBindings } = {
   standard: {
+    // Without the kitty keyboard protocol Ctrl+Shift+P arrives as Ctrl+P, which goes forward, so a
+    // person told to press it would go the wrong way (ADR 0017 §3).
+    unlisted: { "model.cycleBackward": ["ctrl+shift+p"] },
     prompt: {
       "prompt.submit": ["enter"],
       "prompt.followUp": ["alt+enter"],
@@ -108,6 +131,10 @@ const KEY_TABLE: { readonly [S in KeySet]: KeyBindings } = {
       "session.new": ["ctrl+n"],
       "picker.open": ["ctrl+r"],
       "model.open": ["ctrl+l"],
+      "model.openScoped": ["alt+l"],
+      "model.cycleForward": ["ctrl+p"],
+      // Ctrl+Shift+P stays as a second key, in `unlisted` above.
+      "model.cycleBackward": ["alt+p", "ctrl+shift+p"],
       "thinking.open": ["ctrl+t"],
       "thinking.step": ["shift+tab"],
       "run.cancel": ["escape", "ctrl+c"],
@@ -122,6 +149,7 @@ const KEY_TABLE: { readonly [S in KeySet]: KeyBindings } = {
     picker: PICKER_KEYS,
     modelSelector: MODEL_SELECTOR_KEYS,
     thinkingLevel: THINKING_LEVEL_KEYS,
+    scopedModels: SCOPED_MODELS_KEYS,
   },
   windows: {
     prompt: {
@@ -136,6 +164,9 @@ const KEY_TABLE: { readonly [S in KeySet]: KeyBindings } = {
       "session.new": ["ctrl+n"],
       "picker.open": ["ctrl+r"],
       "model.open": ["ctrl+l"],
+      "model.openScoped": ["alt+l"],
+      "model.cycleForward": ["ctrl+p"],
+      "model.cycleBackward": ["alt+p"],
       "thinking.open": ["ctrl+t"],
       "thinking.step": ["shift+tab"],
       "run.cancel": ["escape", "ctrl+c"],
@@ -150,6 +181,7 @@ const KEY_TABLE: { readonly [S in KeySet]: KeyBindings } = {
     picker: PICKER_KEYS,
     modelSelector: MODEL_SELECTOR_KEYS,
     thinkingLevel: THINKING_LEVEL_KEYS,
+    scopedModels: SCOPED_MODELS_KEYS,
   },
 };
 
@@ -354,14 +386,19 @@ const NAVIGATION_KEYS: ReadonlySet<string> = new Set([
 // Whether a key is one the Keybindings File may not bind in a context, because the context types
 // or moves with it or scrolls by it. The Prompt and an edit type text, so they keep every printable
 // character without Ctrl or Alt (Space too) and every plain editing or navigation key. The queue
-// selection mode, Session picker and Thinking Level mode move by the plain Up and Down arrows. Page Up and Page
-// Down scroll the Session view in every context, with any modifier.
+// selection mode, Session picker, Thinking Level mode and Scoped Models list move by the plain Up and
+// Down arrows. Page Up and Page Down scroll or page in every context, with any modifier.
 function isFixedKey(context: KeyContext, key: ParsedKey): boolean {
   if (key.name === "pageup" || key.name === "pagedown") {
     return true;
   }
   const plain = !key.ctrl && !key.shift && !key.alt;
-  if (context === "queue" || context === "picker" || context === "thinkingLevel") {
+  if (
+    context === "queue" ||
+    context === "picker" ||
+    context === "thinkingLevel" ||
+    context === "scopedModels"
+  ) {
     return plain && (key.name === "up" || key.name === "down");
   }
   const printable = key.name === "space" || key.name === "plus" || PRINTABLE.test(key.name);
@@ -505,6 +542,7 @@ const CONTEXTS: readonly KeyContext[] = [
   "picker",
   "modelSelector",
   "thinkingLevel",
+  "scopedModels",
 ];
 // The contexts in which `mode.leave` has precedence: its keys never cancel the run as well.
 const MODAL_CONTEXTS: ReadonlySet<KeyContext> = new Set([
@@ -513,6 +551,7 @@ const MODAL_CONTEXTS: ReadonlySet<KeyContext> = new Set([
   "picker",
   "modelSelector",
   "thinkingLevel",
+  "scopedModels",
 ]);
 // The ids of the table (`prompt.submit`, `mode.leave`) are words joined by dots, and an Extension
 // Shortcut's command is `ext.` and its id and name. Only text of that shape is named in a problem:
@@ -587,6 +626,7 @@ export function resolveKeyBindings(
   const refused = new Map<string, Map<string, KeyContext[]>>();
   const conflicts: KeyBindingProblem[] = [];
   const tables: Record<string, Record<string, readonly string[]>> = {};
+  let unlisted = base.unlisted;
   for (const context of CONTEXTS) {
     const rows: Row[] = Object.entries(base[context]).map(([id, defaults]) => {
       const own = given.get(id);
@@ -643,6 +683,10 @@ export function resolveKeyBindings(
       }
     }
     tables[context] = Object.fromEntries(rows.map((row) => [row.id, row.keys]));
+    if (context === "prompt" && unlisted !== undefined) {
+      const own = new Set(rows.filter(({ overridden }) => overridden).map(({ id }) => id));
+      unlisted = Object.fromEntries(Object.entries(unlisted).filter(([id]) => !own.has(id)));
+    }
   }
   for (const [action, contexts] of refused) {
     for (const [key, where] of contexts) {
@@ -650,7 +694,11 @@ export function resolveKeyBindings(
     }
   }
   problems.push(...conflicts);
-  return { bindings: tables as unknown as KeyBindings, problems, shortcutKeys };
+  const bindings = {
+    ...tables,
+    ...(unlisted === undefined ? {} : { unlisted }),
+  } as unknown as KeyBindings;
+  return { bindings, problems, shortcutKeys };
 }
 
 // The keys the file gave to an Extension Shortcut's command that no loaded shortcut has, for an
@@ -809,14 +857,26 @@ function keyName(parsed: ParsedKey): string {
   return parsed.ctrl || parsed.alt || parsed.shift ? parsed.name.toUpperCase() : parsed.name;
 }
 
-// The first key of a binding, as the hints show it.
+// The keys of a binding that a person may be told to press.
+export function listedKeys<C extends KeyContext>(
+  bindings: KeyBindings,
+  context: C,
+  id: ContextBindings[C],
+): readonly string[] {
+  const table: { readonly [B in ContextBindings[C]]?: readonly string[] } = bindings[context];
+  const keys = table[id] ?? [];
+  if (context !== "prompt") return keys;
+  const unlisted = bindings.unlisted?.[id as ContextBindings["prompt"]] ?? [];
+  return keys.filter((key) => !unlisted.includes(key));
+}
+
+// The first listed key of a binding, as the hints show it.
 export function firstKeyLabel<C extends KeyContext>(
   bindings: KeyBindings,
   context: C,
   id: ContextBindings[C],
   style: HintStyle,
 ): string | undefined {
-  const table: { readonly [B in ContextBindings[C]]?: readonly string[] } = bindings[context];
-  const first = table[id]?.[0];
+  const [first] = listedKeys(bindings, context, id);
   return first === undefined ? undefined : keyLabel(first, style);
 }

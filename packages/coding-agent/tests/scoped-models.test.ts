@@ -1,11 +1,15 @@
 import { describe, expect, it } from "bun:test";
 import type { ProviderDirectorySnapshot } from "../src/provider-directory.ts";
+import { RUN_LIMITS_BY_PROFILE } from "../src/run-config.ts";
 import {
   createScopedModels,
   nextScopedModel,
   resolveScopedModels,
   scopedModelsNotice,
+  scopeSummaryOf,
 } from "../src/scoped-models.ts";
+import { createSessionController } from "../src/session-controller.ts";
+import { projectSessionModelList } from "../src/session-model-list.ts";
 
 const secret = "sk-test-credential-value";
 const redact = (text: string) => text.replaceAll(secret, "[redacted]");
@@ -246,6 +250,74 @@ describe("the next Scoped Model", () => {
       code: "no_other_scoped_model",
     });
     expect(nextScopedModel(resolve("one"), two, "previous")).toEqual({ ok: true, model: one });
+  });
+});
+
+describe("the scope summary", () => {
+  it("counts the usable and skipped entries and places the selection among the usable ones", () => {
+    const entries = resolve("nope", "one", "beta/lost", "alpha/one", "two");
+    const at = (id: string) => scopeSummaryOf(entries, { provider: "alpha", id });
+    expect(at("one")).toEqual({ position: 1, usable: 2, skipped: 3 });
+    expect(at("two")).toEqual({ position: 2, usable: 2, skipped: 3 });
+    expect(at("shared")).toEqual({ position: null, usable: 2, skipped: 3 });
+    // An entry names it, but the cycle skips that entry.
+    expect(scopeSummaryOf(entries, { provider: "beta", id: "lost" })?.position).toBeNull();
+    expect(scopeSummaryOf(entries, undefined)?.position).toBeNull();
+    expect(scopeSummaryOf([], { provider: "alpha", id: "one" })).toBeUndefined();
+  });
+});
+
+describe("Scoped Models in model.list and the Session state", () => {
+  const listOf = (...models: readonly string[]) =>
+    projectSessionModelList(snapshot, undefined, undefined, redact, {
+      entries: resolve(...models),
+      file: "settings.json",
+    });
+
+  it("lists every entry in file order and marks a model with its first entry's position", () => {
+    const list = listOf("nope", "alpha/one", "beta/lost", "one", "router/auto");
+    expect(list.scopeFile).toBe("settings.json");
+    expect(list.scopedEntries.map(({ position, skipped }) => [position, skipped?.code])).toEqual([
+      [1, "unknown"],
+      [2, undefined],
+      [3, "missing"],
+      [4, "duplicate"],
+      [5, undefined],
+    ]);
+    expect(list.scopedEntries[0]?.model).toBeNull();
+    expect(list.scopedEntries[3]?.model).toEqual({ provider: "alpha", id: "one" });
+    const scoped = list.models.flatMap(({ provider, id, scoped }) =>
+      scoped === null ? [] : [[`${provider}/${id}`, scoped]],
+    );
+    expect(scoped).toEqual([
+      ["alpha/one", 2],
+      ["beta/lost", 3],
+      ["router/auto", 5],
+    ]);
+  });
+
+  it("prints no credential that was pasted into the list", () => {
+    expect(JSON.stringify(listOf(secret, `alpha/${secret}`))).not.toContain(secret);
+  });
+
+  it("puts the scope summary in the Session state only while there are entries", () => {
+    const stateWith = (...models: readonly string[]) =>
+      createSessionController({
+        session: { id: "session-1", systemPrompt: "prompt" },
+        root: "/repo",
+        limits: RUN_LIMITS_BY_PROFILE.default,
+        models: {
+          check: () => ({ ok: false, message: "unused" }),
+          prepare: () => {
+            throw new Error("no model is prepared");
+          },
+          scopedEntries: () => resolve(...models),
+        },
+      }).state().session;
+    expect(stateWith("one", "nope")).toMatchObject({
+      scope: { position: null, usable: 1, skipped: 1 },
+    });
+    expect(stateWith()).not.toHaveProperty("scope");
   });
 });
 

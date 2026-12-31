@@ -572,6 +572,9 @@ selecting already copies the text. Other terminals may use a different selection
 | `Ctrl+N` | refused with a notice | starts a new Session; with Follow-ups waiting, the first press asks first |
 | `Ctrl+R` | refused with a notice | opens the Session picker |
 | `Ctrl+L` | opens the physical Model selector | opens the physical Model selector |
+| `Ctrl+P` | selects the next Scoped Model for the next Agent Run | selects the next Scoped Model |
+| `Alt+P` | selects the previous Scoped Model for the next Agent Run | selects the previous Scoped Model |
+| `Alt+L` | opens the Scoped Models list | opens the Scoped Models list |
 | `Ctrl+T` | opens Thinking Level mode for the next Agent Run | opens Thinking Level mode |
 | `Shift+Tab` | steps the Thinking Level for the next Agent Run | steps the selected Thinking Level |
 | `Ctrl+O` | shows or hides the output of every Tool Call and the notes of every compaction row | shows or hides the output of every Tool Call and the notes of every compaction row |
@@ -587,6 +590,15 @@ the Session view, also during an Agent Run. See [Keybindings File](#keybindings-
 keys. The Session view places the selected model below the Prompt, labeled `Selected:` while idle
 or `Now:` and `Next:` during a run. `/model [reference]` selects an exact Available Model or opens
 the selector with the reference as its search query.
+
+With [`scopedModels`](#settings-files) in a Settings File, a row under the selected model shows your place
+among the models that can be used now, such as `scope 2/3 (1 skipped)`, or `scope outside`. `Ctrl+P`
+and `Alt+P` go to the next and previous one, wrap around, and keep the Prompt's text. In a terminal
+with the kitty keyboard protocol `Ctrl+Shift+P` also goes back, except on Windows and WSL. `Alt+L`
+or `/scoped-models` opens a read-only list of every entry in file order, with its Thinking Level and
+the reason a skipped one is skipped. In a terminal too short for the whole reason, `PageUp` and
+`PageDown` scroll it. The Model selector shows the same models in a group at the top.
+To change the list, edit the Settings File and run `/reload`.
 
 `/thinking [level|default]` opens Thinking Level mode without an argument, or sets the named
 level for the next Agent Run. The mode shows the provider default and the levels declared for
@@ -918,7 +930,8 @@ valid JSON puts every action back on its default keys. A `/reload` that fails, a
 Project Instructions cannot be read, leaves the keys as they were.
 
 `/hotkeys` shows the keys in effect by context, then the Extension Shortcuts, each with the action id
-to use in this file. An unbound action is not listed. The list is the Full-screen TUI's own: it is
+to use in this file. An unbound action is not listed, and neither is the default `Ctrl+Shift+P`, which
+many terminals send as `Ctrl+P`. The list is the Full-screen TUI's own: it is
 never saved in the Session file or sent to the model, it goes away when you switch Sessions, and it
 keeps the keys it showed, so run `/hotkeys` again after a `/reload`.
 
@@ -939,12 +952,13 @@ The file holds one flat JSON object from an action id to a key or a list of keys
   Windows and under WSL.
 - The action ids are the ones of the key table: `prompt.submit`, `prompt.followUp`,
   `prompt.newLine`, `queue.select`, `queue.dequeue`, `session.new`, `picker.open`, `model.open`,
-  `model.select`, `model.toggleAll`, `thinking.open`, `thinking.step`, `thinking.set`, `run.cancel`,
+  `model.openScoped`, `model.cycleForward`, `model.cycleBackward`, `model.select`,
+  `model.toggleAll`, `thinking.open`, `thinking.step`, `thinking.set`, `run.cancel`,
   `details.toggle`, `thinking.toggle`, `queue.sendNow`, `queue.edit`, `queue.delete`,
   `queue.editEnd`, `session.resume` and `mode.leave`. `prompt.newLine` applies to the Prompt and to
   an edit of a queued item.
-  In the queue selection mode, an edit, the Session picker, the Model selector and Thinking
-  Level mode, keys shared by `mode.leave` and `run.cancel` leave the mode.
+  In the queue selection mode, an edit, the Session picker, the Model selector, Thinking Level mode
+  and the Scoped Models list, keys shared by `mode.leave` and `run.cancel` leave the mode.
 - `ext.<extension>.<name>` rebinds the Extension Shortcut of that command, or unbinds it with `[]`.
   A built-in binding always wins over an Extension Shortcut, and an earlier Extension wins over a
   later one. To give a built-in's key to an Extension, rebind or unbind the built-in first.

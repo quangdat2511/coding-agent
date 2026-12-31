@@ -35,6 +35,7 @@ export type BuiltinSlashCommandName =
   | "reload"
   | "model"
   | "thinking"
+  | "scoped-models"
   | "settings"
   | "login"
   | "logout"
@@ -66,6 +67,7 @@ const BUILTINS: readonly SlashCommandEntry[] = Object.freeze(
     },
     { name: "model", description: "Select a model", argumentHint: "[reference]" },
     { name: "thinking", description: "Set the Thinking Level", argumentHint: "[level|default]" },
+    { name: "scoped-models", description: "Show the Scoped Models" },
     { name: "settings", description: "View and edit Coding Agent settings" },
     { name: "login", description: "Sign in to a Model Provider", argumentHint: "[provider]" },
     {

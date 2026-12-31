@@ -221,7 +221,14 @@ describe("resolveKeyBindings", () => {
     const { bindings, problems } = resolve({ "run.cancel": ["escape", "ctrl+x"] });
     expect(problems).toEqual([]);
     expect(bindings.prompt["run.cancel"]).toEqual(["escape", "ctrl+x"]);
-    for (const context of ["queue", "edit", "picker", "modelSelector", "thinkingLevel"] as const) {
+    for (const context of [
+      "queue",
+      "edit",
+      "picker",
+      "modelSelector",
+      "thinkingLevel",
+      "scopedModels",
+    ] as const) {
       expect(bindings[context]["mode.leave"]).toEqual(["escape"]);
       expect(bindings[context]["run.cancel"]).toEqual(["ctrl+x"]);
     }
@@ -233,14 +240,16 @@ describe("resolveKeyBindings", () => {
     // A key the person gave to mode.leave takes the default of run.cancel with a warning, as it
     // would from any other action.
     expect(moved.problems).toEqual(
-      (["queue", "edit", "picker", "modelSelector", "thinkingLevel"] as const).map((context) => ({
-        kind: "conflict",
-        context,
-        key: "ctrl+c",
-        winner: "mode.leave",
-        loser: "run.cancel",
-        loserFrom: "default",
-      })),
+      (["queue", "edit", "picker", "modelSelector", "thinkingLevel", "scopedModels"] as const).map(
+        (context) => ({
+          kind: "conflict",
+          context,
+          key: "ctrl+c",
+          winner: "mode.leave",
+          loser: "run.cancel",
+          loserFrom: "default",
+        }),
+      ),
     );
   });
 
@@ -359,7 +368,7 @@ describe("resolveKeyBindings", () => {
           kind: "fixedKey",
           action: "mode.leave",
           key: parseKeyId(key).ok ? (parseKeyId(key) as { id: string }).id : "",
-          contexts: ["queue", "edit", "picker", "modelSelector", "thinkingLevel"],
+          contexts: ["queue", "edit", "picker", "modelSelector", "thinkingLevel", "scopedModels"],
         });
         expect(problems).toContainEqual(
           expect.objectContaining({ action: "session.new", contexts: ["prompt"] }),
