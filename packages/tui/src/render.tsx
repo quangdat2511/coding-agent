@@ -1654,6 +1654,9 @@ export function mountTui(
         };
         draw();
         break;
+      // The TUI's controller switches the Session itself, so this never reaches it.
+      case "new_session":
+        break;
       case "confirm_quit":
         input = {
           ...input,

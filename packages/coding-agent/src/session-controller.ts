@@ -387,6 +387,8 @@ export type ExportRefusal =
 // (ADR 0014 §2.3).
 export type ClientAction =
   | { readonly type: "open_picker" }
+  // Where the Client keeps one Session for each process: it starts another process for a new one.
+  | { readonly type: "new_session" }
   | { readonly type: "open_settings" }
   | { readonly type: "open_trust" }
   | { readonly type: "open_model_selector"; readonly query: string }
@@ -893,6 +895,10 @@ export type SessionControllerOptions = SessionSelection & {
   readonly newSubmissionId?: () => string;
   // Left out, the Session Actions are refused with `failed`.
   readonly sessions?: SessionSwitcher;
+  // False where the Client keeps one Session for each process, as RPC mode does (ADR 0025 §1,
+  // §5.6): a typed `/new` returns the Client Action `new_session` instead of switching, and an
+  // Extension's `newSession` is refused with `one_session_per_process`. Defaults to true.
+  readonly switchesSessions?: boolean;
   // Left out, `session.export` has nothing to export.
   readonly exportSession?: ExportSavedSession;
   readonly extensions?: SessionExtensions;
@@ -2789,8 +2795,18 @@ export function createSessionController(options: SessionControllerOptions): Sess
     }
     if (!isAllowedDuringRun(name) && active !== undefined) return refused("run_active");
     switch (name) {
-      case "new":
-        return confirmOrRun("confirm_new", () => newSession({ discard: 0 }));
+      case "new": {
+        if (options.switchesSessions !== false) {
+          return confirmOrRun("confirm_new", () => newSession({ discard: 0 }));
+        }
+        // Refused as the TUI's `/new` is. Nothing in this process is discarded, so waiting
+        // Follow-ups do not count.
+        const blocked = switchRefusal(waitingFollowUps());
+        if (blocked !== undefined && blocked.code !== "follow_ups_waiting") {
+          return { ok: false, reason: blocked };
+        }
+        return { ok: true, handled: true, clientAction: { type: "new_session" } };
+      }
       case "resume":
         return { ok: true, handled: true, clientAction: { type: "open_picker" } };
       case "compact": {
@@ -4200,6 +4216,13 @@ export function createSessionController(options: SessionControllerOptions): Sess
   }): Promise<ExtensionCommandActionResult> {
     const blocked = commandIdleGuard();
     if (blocked !== undefined) return blocked;
+    if (options.switchesSessions === false) {
+      return {
+        ok: false,
+        code: "one_session_per_process",
+        message: "This Client keeps one Session for each process, so it cannot start a new one.",
+      };
+    }
     const followUps = waitingFollowUps();
     if (followUps > 0 && opts?.discardFollowUps !== true) {
       return pendingFollowUpsResult(followUps);

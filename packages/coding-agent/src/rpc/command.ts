@@ -38,6 +38,8 @@ export async function runRpc(
       {
         ...options,
         hasUI: dialogs,
+        // One process keeps one Session: a typed /new becomes new_session (ADR 0025 §5.6).
+        switchesSessions: false,
         onProgress: (message) => stderr(`${message}\n`),
         waitForMcp: { signIn: true },
       },
@@ -54,6 +56,7 @@ export async function runRpc(
       open,
       signal: options.signal,
       onEnding,
+      warn: (line) => stderr(`${line}\n`),
     });
     refused = end.outcome === "refused";
   } catch (error) {

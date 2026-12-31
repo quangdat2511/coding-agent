@@ -54,6 +54,8 @@ export function startProgram(options: Omit<ServeRpcOptions, "input" | "output">)
   };
   return {
     received,
+    // What the agent answered, without the updates.
+    replies: () => received.filter((message) => "id" in message),
     lines,
     ended,
     bytes,

@@ -3766,6 +3766,16 @@
           "properties": {
             "type": {
               "type": "string",
+              "const": "new_session"
+            }
+          },
+          "required": ["type"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
               "const": "open_settings"
             }
           },
