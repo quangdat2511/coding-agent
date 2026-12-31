@@ -124,6 +124,8 @@ when the action is unbound.
 - `/hotkeys` is a Built-in Slash Command in the ADR 0014 registry. It renders the live bindings
   grouped by context, plus loaded Extension Shortcuts when present, in the active hint style as a
   local Session view block. The block is ephemeral and never enters the Session file or Transcript.
+  **Amendment (CDA-387).** While `model.cycleBackward` has its default keys, the block names only
+  `alt+p`: many terminals deliver the unlisted `ctrl+shift+p` as `ctrl+p`, which goes forward.
 - `/reload` keeps the existing Extension Reload and its run/compaction guard. It also reloads
   the Keybindings File, rebuilds the effective Key table against the reloaded Extension Shortcuts,
   reports conflicts, and refreshes hints immediately. The Credentials File recheck is

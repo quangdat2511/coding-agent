@@ -6,12 +6,13 @@ import {
   isExtensionCommand,
   type KeyBindings,
   type KeyContext,
+  keyBindings,
   keyLabel,
 } from "./keys.ts";
 import { oneRow } from "./text.ts";
 
 // The text of the `/hotkeys` block (ADR 0017 §3): every binding in effect, by context, then the
-// Extension Shortcuts. Each row gives all the keys of an action, unlike the hints, which show the
+// Extension Shortcuts. Each row gives the keys of an action, unlike the hints, which show the
 // first, and ends with the id that the Keybindings File names the action by. An action with no key
 // has no row.
 
@@ -57,6 +58,16 @@ const CONTEXT_TITLES: Readonly<Record<KeyContext, string>> = {
   scopedModels: "Scoped Models list",
 };
 
+// Many terminals send Ctrl+Shift+P as Ctrl+P, so naming that default second key would send a person
+// to the next Scoped Model instead of the previous one (ADR 0017 §3). Keys the Keybindings File
+// changed are all named.
+const DEFAULT_BACKWARD = keyBindings("standard").prompt["model.cycleBackward"] ?? [];
+
+function listedKeys(id: string, bound: readonly string[]): readonly string[] {
+  const isDefault = bound.join() === DEFAULT_BACKWARD.join();
+  return id === "model.cycleBackward" && isDefault ? bound.slice(0, 1) : bound;
+}
+
 interface HotkeyRow {
   readonly keys: string;
   readonly text: string;
@@ -71,7 +82,9 @@ export function formatHotkeys(bindings: KeyBindings, style: HintStyle): string {
       if (bound.length === 0) {
         continue;
       }
-      const keys = bound.map((key) => keyLabel(key, style)).join(" / ");
+      const keys = listedKeys(id, bound)
+        .map((key) => keyLabel(key, style))
+        .join(" / ");
       if (isExtensionCommand(id)) {
         extensions.push({ keys, text: oneRow(id) });
       } else {

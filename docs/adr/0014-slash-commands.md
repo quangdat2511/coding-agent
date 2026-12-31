@@ -197,9 +197,10 @@ hooks run before slash-command dispatch).
   - **Amendment (CDA-379).** `/model` applies to the next Agent Run and may open the Model selector
     during an active Agent Run.
   - **Amendment (CDA-383).** `/thinking` may open Thinking Level mode during an active Agent Run.
-  - **Amendment (CDA-387).** `/scoped-models` may open the Scoped Models list during one too.
     An explicit choice applies to the next Agent Run. The active run keeps the level fixed when
     it opened.
+  - **Amendment (CDA-387).** `/scoped-models` may open the Scoped Models list during an active Agent
+    Run.
   - **Read-only built-in** (`/help`): executes immediately.
   - **Prompt Templates**: expand at submit time and enqueue into `Prompt Queue` as a `Steer` or
     `Follow-up` matching `kind`.

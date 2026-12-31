@@ -154,7 +154,11 @@ function selectorColumns(columns: number, widestTag: number) {
 }
 
 function detail(model: TuiSelectableModel): string {
-  if (model.kind === "virtual") return `${modelRef(model)} · virtual`;
+  const ref = modelRef(model);
+  const { refusal } = model;
+  // Why the model cannot be used comes first; most reasons name the model themselves.
+  const lead = refusal === null ? ref : refusal.includes(ref) ? refusal : `${ref} · ${refusal}`;
+  if (model.kind === "virtual") return `${lead} · virtual`;
   const cost =
     model.cost === null
       ? "cost unknown"
@@ -162,14 +166,15 @@ function detail(model: TuiSelectableModel): string {
   const levels = model.thinkingLevels?.length
     ? ` · thinking ${model.thinkingLevels.join(", ")}`
     : "";
-  return `${modelRef(model)} · ${cost}${levels}`;
+  return `${lead} · ${cost}${levels}`;
 }
 
 function tagOf({ model, inScope }: ModelRow): string {
   // A provider's section heading says that its credential is missing; the group has no such heading.
   const unusable = model.blocked ? "blocked" : inScope && !model.available ? "no credential" : "";
   const star = !inScope && model.scoped !== null ? `★${model.scoped}` : "";
-  return [star, model.isDefault ? "default" : "", unusable].filter(Boolean).join(" · ");
+  // A narrow terminal cuts the end of the tag, so `default` goes last.
+  return [star, unusable, model.isDefault ? "default" : ""].filter(Boolean).join(" · ");
 }
 
 export function modelSelectorLayout(
@@ -262,14 +267,18 @@ export function modelSelectorLayout(
     ]);
   }
 
-  // Reserve a provider heading, at least one model row, and the selected model's detail.
-  header.push(...problems.slice(0, Math.max(0, height - header.length - 4)));
+  const selected = models[state.selected] ?? models[0];
+  const details = selected === undefined ? [] : wrap(oneLine(detail(selected.model)), columns);
+  // Reserve a provider heading, at least one model row, and the selected model's detail: all of it
+  // when it says why the model cannot be used.
+  const reserved = 3 + (selected?.model.refusal == null ? 1 : details.length);
+  header.push(...problems.slice(0, Math.max(0, height - header.length - reserved)));
   const tags = new Map(models.map((item) => [item, tagOf(item)]));
   const row = selectorColumns(
     columns,
     Math.max(...[...tags.values()].map((tag) => stringWidth(tag))),
   );
-  if (height - header.length >= 4) {
+  if (height - header.length >= reserved) {
     header.push({
       text: row({
         mark: "    ",
@@ -283,7 +292,6 @@ export function modelSelectorLayout(
       dimmed: true,
     });
   }
-  const selected = models[state.selected] ?? models[0];
   const body: ModelSelectorRow[] = [];
   let group: string | undefined;
   let selectedRow = 0;
@@ -333,12 +341,7 @@ export function modelSelectorLayout(
   }
 
   const detailRoom = Math.max(0, height - header.length - 2);
-  const footer =
-    selected === undefined
-      ? []
-      : wrap(oneLine(detail(selected.model)), columns)
-          .slice(0, detailRoom)
-          .map((text) => ({ text }));
+  const footer = details.slice(0, detailRoom).map((text) => ({ text }));
   const room = Math.max(0, height - header.length - footer.length);
   let top = Math.min(previousTop, Math.max(0, body.length - room), selectedRow);
   if (selectedRow >= top + room) top = selectedRow - room + 1;

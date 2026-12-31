@@ -21,7 +21,7 @@ describe("formatHotkeys", () => {
       "  Ctrl+L                open the Model selector (model.open)",
       "  Alt+L                 open the Scoped Models list (model.openScoped)",
       "  Ctrl+P                select the next Scoped Model (model.cycleForward)",
-      "  Alt+P / Ctrl+Shift+P  select the previous Scoped Model (model.cycleBackward)",
+      "  Alt+P                 select the previous Scoped Model (model.cycleBackward)",
       "  Ctrl+T                open the Thinking Level mode (thinking.open)",
       "  Shift+Tab             step to the next Thinking Level (thinking.step)",
       "  Esc / Ctrl+C          cancel the run, or quit when pressed twice (run.cancel)",
@@ -63,6 +63,19 @@ describe("formatHotkeys", () => {
     expect(symbols).not.toContain("Ctrl");
     const windows = formatHotkeys(keyBindings("windows"), "words");
     expect(windows).toMatch(/Ctrl\+Q \/ Alt\+Enter +queue a Follow-up/);
+  });
+
+  it("leaves out the default Ctrl+Shift+P but names the keys the person gave", () => {
+    const shown = (keys: string[]) =>
+      formatHotkeys(
+        resolveKeyBindings("standard", { "model.cycleBackward": keys }).bindings,
+        "words",
+      );
+    const defaults = formatHotkeys(resolveKeyBindings("standard", {}).bindings, "words");
+    expect(defaults).toMatch(/ {2}Alt\+P +select the previous/);
+    expect(defaults).not.toContain("Ctrl+Shift+P");
+    expect(shown(["ctrl+shift+p"])).toMatch(/ {2}Ctrl\+Shift\+P +select the previous/);
+    expect(shown(["alt+b", "ctrl+shift+p"])).toContain("Alt+B / Ctrl+Shift+P");
   });
 
   it("describes every action of the Key table", () => {

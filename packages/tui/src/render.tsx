@@ -121,7 +121,12 @@ import {
   sessionViewRows,
   TASK_MARKER,
 } from "./rows.ts";
-import { readOnlyScope, type ScopedModelsState, scopedModelsLayout } from "./scoped-models-list.ts";
+import {
+  readOnlyScope,
+  type ScopedModelsInspect,
+  type ScopedModelsState,
+  scopedModelsLayout,
+} from "./scoped-models-list.ts";
 import { type SettingsLayout, settingsField, settingsLayout } from "./settings-layout.ts";
 import {
   labelledFeedback,
@@ -347,6 +352,7 @@ export function mountTui(
   let scopedModelsOpenings = 0;
   let scopedModelsTop = 0;
   let scopedModelsPageSize = 1;
+  let scopedModelsInspect: ScopedModelsInspect | undefined;
   let settingsOpenings = 0;
   let settingsListTop = 0;
   // The order in which the Approval and the Extension Dialogs first showed in the model. They share
@@ -655,19 +661,20 @@ export function mountTui(
       }
     }
     let overlay = overlayGeometry(inner, frame.sessionViewHeight);
-    // Model rows and Extension Status give way to Approval if needed to show its summary and Allow.
+    // The scope row, then the model rows, then Extension Status give way to Approval, each only if
+    // needed to show its summary and Allow.
     if (approvalOpen && !canAllow(overlay)) {
-      const withoutModels = layoutFor(strip, statuses.length > 0, 0, false);
-      const modelFreeOverlay = overlayGeometry(inner, withoutModels.sessionViewHeight);
-      if (canAllow(modelFreeOverlay)) {
-        frame = withoutModels;
-        overlay = modelFreeOverlay;
-      } else if (withoutModels.extensionStatus) {
-        const withoutStatus = layoutFor(strip, false, 0, false);
-        const withSummary = overlayGeometry(inner, withoutStatus.sessionViewHeight);
+      const hasStatus = statuses.length > 0;
+      for (const smaller of [
+        layoutFor(strip, hasStatus, undefined, false),
+        layoutFor(strip, hasStatus, 0, false),
+        layoutFor(strip, false, 0, false),
+      ]) {
+        const withSummary = overlayGeometry(inner, smaller.sessionViewHeight);
         if (canAllow(withSummary)) {
-          frame = withoutStatus;
+          frame = smaller;
           overlay = withSummary;
+          break;
         }
       }
     }
@@ -717,6 +724,7 @@ export function mountTui(
     dialogRows: number,
     trustAnswerable: boolean,
     autocompleteOpen: boolean,
+    inspectCut: boolean,
   ): HintMode {
     switch (mode) {
       case "prompt":
@@ -736,8 +744,9 @@ export function mountTui(
       case "settingsFilter":
       case "settingsEdit":
       case "thinkingLevel":
-      case "scopedModels":
         return mode;
+      case "scopedModels":
+        return inspectCut ? "scopedModelsInspect" : mode;
       case "approval":
         return summaryRows === 0 ? "denyOnly" : "approval";
       case "reason":
@@ -865,6 +874,7 @@ export function mountTui(
     if (scoped !== undefined) {
       scopedModelsTop = scoped.top;
       scopedModelsPageSize = scoped.pageSize;
+      scopedModelsInspect = scoped.inspect;
     }
     if (selector !== undefined) {
       modelSelectorTop = selector.top;
@@ -945,6 +955,7 @@ export function mountTui(
               dialogBox.rows,
               trustLayout?.answerable === true,
               frame.autocomplete > 0,
+              scoped?.inspect !== undefined,
             ),
             bindings,
             hints,
@@ -1252,10 +1263,17 @@ export function mountTui(
             input = { ...input, modelSelector: { ...selector, selected } };
           } else if (mode === "scopedModels" && input.scopedModels !== undefined) {
             const state = input.scopedModels;
+            if (action.page && scopedModelsInspect !== undefined) {
+              const { step, last } = scopedModelsInspect;
+              const from = Math.min(state.inspectTop, last);
+              const inspectTop = Math.max(0, Math.min(last, from + action.direction * step));
+              input = { ...input, scopedModels: { ...state, inspectTop } };
+              break;
+            }
             const step = action.direction * (action.page ? scopedModelsPageSize : 1);
             const last = (state.listed?.scopedEntries.length ?? 0) - 1;
             const selected = Math.max(0, Math.min(last, state.selected + step));
-            input = { ...input, scopedModels: { ...state, selected } };
+            input = { ...input, scopedModels: { ...state, selected, inspectTop: 0 } };
           }
           break;
         case "toggleAllModels":
@@ -1960,7 +1978,7 @@ export function mountTui(
     const opening = ++scopedModelsOpenings;
     scopedModelsTop = 0;
     autocomplete.reset();
-    input = { ...input, scopedModels: { opening, selected: 0 } };
+    input = { ...input, scopedModels: { opening, selected: 0, inspectTop: 0 } };
     const settle = (result: Pick<ScopedModelsState, "listed" | "error">) => {
       const state = input.scopedModels;
       if (unmounted !== undefined || state?.opening !== opening) return;

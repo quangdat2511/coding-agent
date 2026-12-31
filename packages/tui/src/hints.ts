@@ -41,6 +41,7 @@ export type HintMode =
   | "modelSelectorAll"
   | "thinkingLevel"
   | "scopedModels"
+  | "scopedModelsInspect"
   | SettingsMode
   | "approval"
   | "denyOnly"
@@ -178,6 +179,14 @@ export function keyHints(
       break;
     case "scopedModels":
       hints = [move, bound("scopedModels", "mode.leave", "close")];
+      break;
+    // The terminal is too short for the whole reason, so the keys that show the rest come first.
+    case "scopedModelsInspect":
+      hints = [
+        `${keyLabel("pageup", style)}/${keyLabel("pagedown", style)} reason`,
+        bound("scopedModels", "mode.leave", "close"),
+        move,
+      ];
       break;
     case "settings":
       hints = [

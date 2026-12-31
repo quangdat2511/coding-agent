@@ -283,7 +283,80 @@ describe("the Scoped Models list", () => {
   });
 });
 
+describe("a skipped entry's reason on a short terminal", () => {
+  const session: TuiSession = {
+    ...SESSION,
+    model: { provider: "google", id: "gemini-test" },
+    scope: SCOPE,
+  };
+
+  it.each([8, 9, 10, 11])("can be read to its end at 40x%i", async (rows) => {
+    const terminal = createTestTerminal(40, rows);
+    const tui = mountOn(terminal, { sessionView: [], session }, listing().handlers);
+    await terminal.press(ALT_L, KEYS.down);
+    await tui.flush();
+    expect(text(terminal)).toContain("› 2 anthropic/claude");
+    expect(hint(terminal)).toStartWith("PageUp/PageDown reason · Esc clo");
+    let read = text(terminal);
+    for (let page = 0; page < 6; page++) {
+      await terminal.press(KEYS.pageDown);
+      await tui.flush();
+      read += `\n${text(terminal)}`;
+    }
+    expect(read).toContain("no credential for anthropic/claude:");
+    expect(read).toContain("set ANTHROPIC_API_KEY");
+    expect(read).toContain("Inspect: anthropic/claude");
+    // Up and Down still move between entries, and the next one starts at its first row.
+    await terminal.press(KEYS.down);
+    await tui.flush();
+    expect(text(terminal)).toContain("› 3 lost/retired");
+  });
+
+  it("comes before the heading, and Page Up returns to its start", async () => {
+    const terminal = createTestTerminal(40, 9);
+    const tui = mountOn(terminal, { sessionView: [], session }, listing().handlers);
+    await terminal.press(ALT_L, KEYS.down);
+    await tui.flush();
+    const first = ["› 2 anthropic/claude", "no credential for anthropic/claude:"];
+    expect(viewport(terminal).slice(0, 2)).toEqual(first);
+    await terminal.press(KEYS.pageDown);
+    await tui.flush();
+    expect(viewport(terminal)[1]).toStartWith("set ANTHROPIC_API_KEY");
+    await terminal.press(KEYS.pageUp, KEYS.pageUp);
+    await tui.flush();
+    expect(viewport(terminal).slice(0, 2)).toEqual(first);
+  });
+
+  it("pages through the entries when it fits", async () => {
+    const terminal = createTestTerminal(72, 24);
+    const tui = mountOn(terminal, { sessionView: [], session }, listing().handlers);
+    await terminal.press(ALT_L, KEYS.pageDown);
+    await tui.flush();
+    expect(text(terminal)).not.toContain("› 1 beta");
+    expect(hint(terminal)).toBe("Up/Down move · Esc close");
+  });
+});
+
 describe("the Scoped Models group of the Model selector", () => {
+  it.each([
+    [40, 18],
+    [40, 14],
+    [80, 18],
+  ])("says why the default model cannot be used at %ix%i", async (columns, rows) => {
+    const terminal = createTestTerminal(columns, rows);
+    const listed: TuiModelList = {
+      ...LISTED,
+      models: LISTED.models.map((each) => ({ ...each, isDefault: each.id === "claude" })),
+    };
+    const tui = mountOn(terminal, { sessionView: [] }, listing(listed).handlers);
+    // From the current model under its provider up to the group's second row.
+    await terminal.press(CTRL_L, KEYS.up, KEYS.up, KEYS.up);
+    await tui.flush();
+    const shown = viewport(terminal);
+    expect(shown.find((row) => row.startsWith("› "))).toMatch(/anthropic\/.* {2}no cred/u);
+    expect(shown.join(" ").replace(/\s+/gu, " ")).toContain(`${NO_CREDENTIAL} · cost unknown`);
+  });
+
   it("comes first in file order, keeps unusable models, and hides during a search", async () => {
     const terminal = createTestTerminal(100, 26);
     const { handlers, calls } = recordingHandlers({
@@ -323,6 +396,35 @@ describe("the Scoped Models group of the Model selector", () => {
 });
 
 describe("the scope row", () => {
+  it.each([
+    [7, false, false],
+    [8, true, false],
+    [9, true, true],
+  ])("gives way to an Approval before the model rows at 85x%i", async (rows, now, scope) => {
+    const terminal = createTestTerminal(85, rows);
+    const tui = mountOn(
+      terminal,
+      {
+        sessionView: [],
+        session: { ...SESSION, scope: SCOPE },
+        run: {
+          id: "run-1",
+          modelTurn: 1,
+          maxModelTurns: 5,
+          selection: { model: { provider: "google", id: "gemini-test" } },
+        },
+        pendingApproval: { approvalId: "a-1", toolName: "write", summary: "src/app.ts (12 lines)" },
+      },
+      recordingHandlers({}).handlers,
+    );
+    await tui.flush();
+    const screen = terminal.screen().join("\n");
+    expect(screen).toContain("write src/app.ts (12 lines)");
+    expect(screen).toContain("y allow · n deny");
+    expect(screen.includes("Now: google/gemini-test")).toBe(now);
+    expect(scopeRow(terminal) !== undefined).toBe(scope);
+  });
+
   const mountScope = async (scope: TuiSession["scope"], columns: number, rows = 18) => {
     const terminal = createTestTerminal(columns, rows);
     const tui = mountOn(

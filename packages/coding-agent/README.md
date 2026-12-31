@@ -596,7 +596,8 @@ among the models that can be used now, such as `scope 2/3 (1 skipped)`, or `scop
 and `Alt+P` go to the next and previous one, wrap around, and keep the Prompt's text. In a terminal
 with the kitty keyboard protocol `Ctrl+Shift+P` also goes back, except on Windows and WSL. `Alt+L`
 or `/scoped-models` opens a read-only list of every entry in file order, with its Thinking Level and
-the reason a skipped one is skipped. The Model selector shows the same models in a group at the top.
+the reason a skipped one is skipped. In a terminal too short for the whole reason, `PageUp` and
+`PageDown` scroll it. The Model selector shows the same models in a group at the top.
 To change the list, edit the Settings File and run `/reload`.
 
 `/thinking [level|default]` opens Thinking Level mode without an argument, or sets the named
@@ -929,7 +930,8 @@ valid JSON puts every action back on its default keys. A `/reload` that fails, a
 Project Instructions cannot be read, leaves the keys as they were.
 
 `/hotkeys` shows the keys in effect by context, then the Extension Shortcuts, each with the action id
-to use in this file. An unbound action is not listed. The list is the Full-screen TUI's own: it is
+to use in this file. An unbound action is not listed, and neither is the default `Ctrl+Shift+P`, which
+many terminals send as `Ctrl+P`. The list is the Full-screen TUI's own: it is
 never saved in the Session file or sent to the model, it goes away when you switch Sessions, and it
 keeps the keys it showed, so run `/hotkeys` again after a `/reload`.
 

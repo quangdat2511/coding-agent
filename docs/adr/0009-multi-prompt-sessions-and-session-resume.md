@@ -1241,7 +1241,8 @@ export interface TuiModel {
   only, and the skipped count shows when it is not 0. The row is left out while no Scoped Model is
   listed. In the Prompt context its right side names the keys of the cycle and of the Scoped Models
   list. A narrow terminal drops these labels, last one first, before the row's own text. On a short
-  terminal, and for an Approval, the row goes before the model rows.
+  terminal, and for an Approval, the row goes before the model rows, which stay when its row alone
+  makes room for the summary and Allow.
 - **Amendment (CDA-379).** Layout B places the physical model below the Prompt. `Selected:`
   shows the Session's selection while idle. `Now:` shows the active Agent Run's physical model
   and effective Thinking Level from its own immutable selection, captured at open. `Next:` shows
@@ -1362,7 +1363,8 @@ search query. It never writes the Settings File.
 **Amendment (CDA-387).** While the search is empty, a `Scoped models` group comes before the provider
 sections, in Settings File order. Its heading names the Settings File and the cycle key, and its rows
 show the full reference. It keeps a model that cannot be used now, tagged `no credential` or
-`blocked`, also while only Available Models show. An entry that names no listed model or repeats an
+`blocked` before `default`, also while only Available Models show. The detail line of a model that
+cannot be used starts with the full reason. An entry that names no listed model or repeats an
 earlier one appears only in the Scoped Models list (§8.5c). In its provider section a Scoped Model
 carries `★<position>`, its position in the file. The selector opens on the current model in its
 provider section, and Tab keeps the selected row in its group.
@@ -1401,13 +1403,15 @@ order: its position in the file, its own text, its Thinking Level or `carry curr
 cycle uses it. A skipped entry stays, dimmed, with its reason in words: not a known model, names more
 than one model, no credential, blocked (configuration), or duplicate. An `Inspect:` line repeats the
 selected entry's text, the model it names and the full reason, because a narrow terminal cuts or
-drops the columns. A last line counts the usable and skipped entries.
+drops the columns. A last line counts the usable and skipped entries. On a short terminal the reason
+comes before the heading, the counts and the other entries.
 
-Up, Down, Page Up and Page Down move without wrapping. Enter selects and edits nothing. It says that
-the list is read only and names the Settings File to edit. Esc closes, and Ctrl+C follows the Session
-picker. An empty scope, loading and a failed `model.list` have distinct text. The TUI writes no
-Settings File here. An edit of the file applies at `/reload` or the next start (ADR 0016), not only
-at the next start as CDA-270 planned.
+Up, Down, Page Up and Page Down move without wrapping. While the terminal is too short for the whole
+`Inspect:` text, Page Up and Page Down scroll that text instead, and Up and Down still move. Enter
+selects and edits nothing. It says that the list is read only and names the Settings File to edit.
+Esc closes, and Ctrl+C follows the Session picker. An empty scope, loading and a failed `model.list`
+have distinct text. The TUI writes no Settings File here. An edit of the file applies at `/reload`
+or the next start (ADR 0016), not only at the next start as CDA-270 planned.
 
 The Built-in Slash Command `/scoped-models` opens the list through a Client Action (ADR 0014), also
 during an Agent Run.
@@ -1523,8 +1527,9 @@ set. Each binding is named by an Action id or by a TUI command id: `prompt.submi
   when it fits. On narrow terminals, drop the hint before shortening the model reference, and
   retain the level value when the label no longer fits. The Prompt's bottom-border hints stay as
   above.
-- **Amendment (CDA-387).** The Scoped Models list shows move and close. The keys of the cycle and of
-  the list are on the scope row (§8.2), not in the Prompt's bottom-border hints.
+- **Amendment (CDA-387).** The Scoped Models list shows move and close, and Page Up/Page Down first
+  while they scroll the reason. The keys of the cycle and of the list are on the scope row (§8.2),
+  not in the Prompt's bottom-border hints.
 
 ### 9. Command line
 
