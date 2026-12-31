@@ -1,0 +1,102 @@
+event: message_start
+data: {"type":"message_start","message":{"model":"claude-haiku-5-5","id":"msg_011CiY7GNiUfnqRc4pxFVxEQ","type":"message","role":"assistant","content":[],"container":null,"stop_reason":null,"stop_sequence":null,"stop_details":null,"usage":{"input_tokens":415,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":0},"output_tokens":2,"service_tier":"standard","inference_geo":"global","speed":"standard"},"diagnostics":null}              }
+
+event: content_block_start
+data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}     }
+
+event: ping
+data: {"type": "ping"}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"I've"}   }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" got"}   }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" 21 as"}        }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" "}   }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"3 "}               }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"times 7, so not prime"}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":","}              }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" and 25"}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" and 27 are out"}             }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" too. That"}            }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" leaves 23 as the"} }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" prime,"}               }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" so I'll look it up by"}        }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" the"}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" key \"23\"."}    }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"\n\n"}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"CAQS8gUKEAgkGAI4AUIIdGhpbmtpbmcSDPvR+p10PriE189a8BoM7d6eL/A0VuaRHYFfIjAjzi6qO/7EN9QKHlJo5Nsw6Rs1GUh1ny2LHAEzqKXtbG1o5wnL/rY9Ifa+1F/VHFoqjwUPak8P0kuo/1oc/CiCgzx4aurSXcCNVo9j0u765+SWsf/AhUNvm30MrPmIzCsBhGwXqW0dv4Y91nYgET6KsDqnd4/z1Ua73U7QtLBSCch2VbysqjzbJbHxGdQlwVfS1GobGhClBLNwlsNN3xWtfhtkhAyoGCVL/+lkSvyayrLtGB7Ig4hx6B9OYf0z6bvnqhp6+i3ALHh8zqYMJpzss88qp7gIgdHYJe7gXxdloBF9UwYlm59OoOgvhREdTWP9EIFW+vU364Ast/HK9ryOKHVq/jHc+eUWp8LnadJbDOvFc4OtB/b+4ykFjBPGtY8syg+fENAVcv1mWiCcoXhpR7J2+BfM/EuG4JLYHKLHtr4HtTRWw8kgQthijgTy9whe7TVzs1Gj6aVfFnK1bBnGSj2637sIIgipeA/uahS/wu2h0zawOTB9/z+eHRXEyUDRzUpa8AdvWdrm/zo0LG4wsekpSlbfIJYSXShwrGkMeNRbMVH+RkQRuW36VKrrR+1z/GhkbY6f8xRDWvP64qoOnCisDH2bgX01K3/1VAIK7+p/eJ4W4hYgQcuaX8nhqJQRrqxhl2icOYBA/V+pXEitqG8E5cKoZZeO6lNT0c3TcCg9WCxrVu6RxNDwo8MLbejLLvgfT3RjYwLbxDMO0IfuY/BYllPZ41IwaUBByl/EIW7L+pRhqxJE+236arzfnFKchFBDMzOjzw8DLEPaz20Vpc5Rc0YJdPTAbtyO2qDJRkaXQRNFgKGyOUgSeGyKWCekyNineStgB+WPJpq1jJwKvPB9tG70dnkoaJ/tsgU53JUR2EO1wb+QJvlZ86ncB+YS+K8dzXuWBGiW3v9nNK3Uo5qwLwVCzvltcABroIXwqgvDGAE="}     }
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":0 }
+
+event: content_block_start
+data: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}           }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"23"}   }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":" is the only prime among those"}         }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":" four"}    }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":" numbers."}      }
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":1    }
+
+event: content_block_start
+data: {"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_014ruT6iJMo3E1XWfnb9b1ZG","name":"lookup","input":{},"caller":{"type":"direct"}}          }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":""} }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"key\":"}           }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":" \"23\"}"}            }
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":2        }
+
+event: message_delta
+data: {"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null,"stop_details":null,"container":null},"usage":{"input_tokens":415,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":117,"output_tokens_details":{"thinking_tokens":55}}               }
+
+event: message_stop
+data: {"type":"message_stop"             }
+

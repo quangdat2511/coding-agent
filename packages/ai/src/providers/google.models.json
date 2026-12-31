@@ -31,7 +31,8 @@
     "id": "gemini-2.5-flash",
     "name": "Gemini 2.5 Flash",
     "provider": "google",
-    "maxOutputTokens": 65536
+    "maxOutputTokens": 65536,
+    "readableReasoning": true
   },
   {
     "id": "gemini-2.5-flash-lite",
@@ -43,25 +44,29 @@
     "id": "gemini-2.5-pro",
     "name": "Gemini 2.5 Pro",
     "provider": "google",
-    "maxOutputTokens": 65536
+    "maxOutputTokens": 65536,
+    "readableReasoning": true
   },
   {
     "id": "gemini-3-flash-preview",
     "name": "Gemini 3 Flash Preview",
     "provider": "google",
-    "maxOutputTokens": 65536
+    "maxOutputTokens": 65536,
+    "readableReasoning": true
   },
   {
     "id": "gemini-3-pro-preview",
     "name": "Gemini 3 Pro Preview",
     "provider": "google",
-    "maxOutputTokens": 65536
+    "maxOutputTokens": 65536,
+    "readableReasoning": true
   },
   {
     "id": "gemini-3.1-flash-lite",
     "name": "Gemini 3.1 Flash Lite",
     "provider": "google",
-    "maxOutputTokens": 65536
+    "maxOutputTokens": 65536,
+    "readableReasoning": true
   },
   {
     "id": "gemini-3.1-flash-lite-preview",
@@ -84,7 +89,8 @@
       "output": 12,
       "cacheRead": 0.2,
       "cacheWrite": 0
-    }
+    },
+    "readableReasoning": true
   },
   {
     "id": "gemini-3.1-pro-preview-customtools",
@@ -95,7 +101,8 @@
     "id": "gemini-3.5-flash",
     "name": "Gemini 3.5 Flash",
     "provider": "google",
-    "maxOutputTokens": 65536
+    "maxOutputTokens": 65536,
+    "readableReasoning": true
   },
   {
     "id": "gemini-3.5-flash-lite",
@@ -113,7 +120,8 @@
       "output": 2.5,
       "cacheRead": 0.03,
       "cacheWrite": 0
-    }
+    },
+    "readableReasoning": true
   },
   {
     "id": "gemini-3.6-flash",
@@ -125,7 +133,8 @@
       "output": 3.75,
       "cacheRead": 0.075,
       "cacheWrite": 0
-    }
+    },
+    "readableReasoning": true
   },
   {
     "id": "gemini-flash-latest",
@@ -141,7 +150,8 @@
     "id": "gemini-robotics-er-1.6-preview",
     "name": "Gemini Robotics-ER 1.6 Preview",
     "provider": "google",
-    "maxOutputTokens": 65536
+    "maxOutputTokens": 65536,
+    "readableReasoning": true
   },
   {
     "id": "gemma-4-26b-a4b-it",

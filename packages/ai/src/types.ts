@@ -129,6 +129,8 @@ export interface Model {
   contextWindow?: number;
   maxOutputTokens?: number;
   thinkingLevels?: Partial<Record<ThinkingLevel, string>>;
+  // Declared by the Model Catalog alone: asking a model that does not reason can change its answer.
+  readableReasoning?: boolean;
 }
 
 // Messages
@@ -179,13 +181,17 @@ export interface StreamOptions {
   cacheRetention?: CacheRetention;
   sessionId?: string;
   thinkingLevel?: ThinkingLevel;
+  // Asks only where the model declares readableReasoning, but streams what any model sends.
+  streamReasoning?: boolean;
 }
 
-export type ContentBlockDelta = { type: "text_delta"; text: string };
+export type ContentBlockDelta =
+  | { type: "text_delta"; text: string }
+  | { type: "reasoning_delta"; text: string };
 
 export type ModelStreamEvent =
   | { type: "stream_start" }
-  | { type: "content_block_start"; index: number; block: TextBlock | ToolCallBlock }
+  | { type: "content_block_start"; index: number; block: AssistantContentBlock }
   | { type: "content_block_delta"; index: number; delta: ContentBlockDelta }
   | { type: "content_block_stop"; index: number }
   | { type: "turn_delta"; usage?: Usage; finishReason?: FinishReason }

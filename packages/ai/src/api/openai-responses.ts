@@ -23,6 +23,7 @@ import { createModelEventStream } from "../utils/event-stream.ts";
 import { isCompleteResponse } from "../utils/messages.ts";
 import { numberOrUndefined } from "../utils/number.ts";
 import { isContextOverflowError } from "../utils/overflow.ts";
+import { createReasoningStream } from "../utils/reasoning-stream.ts";
 import { fetchWithoutAuthRetry, sanitizeMaxRetries } from "../utils/retry.ts";
 import { sdkFailure, startAiSpan } from "./ai-span.ts";
 
@@ -190,6 +191,7 @@ function reasoningFields(content: readonly AssistantContentBlock[]): ReasoningDe
 }
 
 interface PendingReasoning {
+  index: number;
   details: unknown[];
   text?: string;
 }
@@ -348,8 +350,15 @@ export function stream(
       const pendingToolCalls = new Map<number, PendingToolCall>();
       // Completed content blocks recorded by blockIndex to preserve chronological order
       const completedBlocksByIndex = new Map<number, AssistantContentBlock>();
-      const reasoningByIndex = new Map<number, PendingReasoning>();
+      const reasoningBlocks: PendingReasoning[] = [];
       let activeReasoning: PendingReasoning | undefined;
+      const reasoningStream = createReasoningStream(eventStream, "chat_completions", options);
+
+      function endActiveReasoning(): void {
+        if (activeReasoning === undefined) return;
+        reasoningStream.stop(activeReasoning.index);
+        activeReasoning = undefined;
+      }
 
       function flushActiveTextBlock(): void {
         if (activeTextBlockIndex === null) return;
@@ -397,19 +406,23 @@ export function stream(
           if (details.length > 0 || typeof text === "string") {
             if (activeReasoning === undefined) {
               flushActiveTextBlock();
-              activeReasoning = { details: [] };
-              reasoningByIndex.set(nextBlockIndex++, activeReasoning);
+              activeReasoning = { index: nextBlockIndex++, details: [] };
+              reasoningBlocks.push(activeReasoning);
             }
             for (const detail of details) activeReasoning.details.push(detail);
             if (typeof text === "string")
               activeReasoning.text = (activeReasoning.text ?? "") + text;
+            reasoningStream.delta(
+              activeReasoning.index,
+              activeReasoning.details.length > 0 ? details.map(detailText).join("") : (text ?? ""),
+            );
           }
         }
 
         // Handle text deltas
         const textDelta = choice?.delta?.content;
         if (textDelta) {
-          activeReasoning = undefined;
+          endActiveReasoning();
           // If tool calls were active before text deltas arrived, close them first to preserve wire order.
           flushPendingToolCalls();
 
@@ -432,7 +445,7 @@ export function stream(
         // Handle tool call deltas
         const toolCallDeltas = choice?.delta?.tool_calls;
         if (toolCallDeltas) {
-          if (toolCallDeltas.length > 0) activeReasoning = undefined;
+          if (toolCallDeltas.length > 0) endActiveReasoning();
           // If a text block was active before tool calls arrived, close it first to preserve wire order.
           flushActiveTextBlock();
 
@@ -538,7 +551,8 @@ export function stream(
         throw new Error("Stream ended without a finish reason");
       }
 
-      // Close any remaining in-flight text block or pending tool calls.
+      // Close any remaining in-flight reasoning or text block, or pending tool calls.
+      endActiveReasoning();
       flushActiveTextBlock();
       flushPendingToolCalls();
 
@@ -567,9 +581,9 @@ export function stream(
       });
 
       if (isCompleteResponse(finishReason)) {
-        for (const [index, pending] of reasoningByIndex) {
+        for (const pending of reasoningBlocks) {
           const block = completedReasoning(pending);
-          if (block !== undefined) completedBlocksByIndex.set(index, block);
+          if (block !== undefined) completedBlocksByIndex.set(pending.index, block);
         }
       }
 

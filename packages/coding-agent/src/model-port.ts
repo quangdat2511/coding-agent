@@ -158,7 +158,7 @@ export function createModelPort({
       redact ?? ((text) => text),
       onDiagnostic,
     );
-  const { capabilities, ...identity } = model;
+  const { capabilities, readableReasoning: _, ...identity } = model;
   if (capabilities === undefined) {
     throw new Error(`${model.provider} model "${model.id}" declares no Model Capabilities`);
   }

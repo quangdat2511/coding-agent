@@ -574,6 +574,7 @@ function snapshotModel({
   contextWindow,
   maxOutputTokens,
   thinkingLevels,
+  readableReasoning,
   capabilities,
   cost,
   promptCache,
@@ -588,6 +589,7 @@ function snapshotModel({
     ...(thinkingLevels === undefined
       ? {}
       : { thinkingLevels: Object.freeze({ ...thinkingLevels }) }),
+    ...(readableReasoning === undefined ? {} : { readableReasoning }),
     ...(capabilities === undefined
       ? {}
       : {

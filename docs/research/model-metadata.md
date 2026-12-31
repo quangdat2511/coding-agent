@@ -144,6 +144,34 @@ The existing `google/gemini-3.5-flash-lite` declaration remains `low: LOW`, `med
 Provider Signature replay. See [ADR 0004 §2](../adr/0004-package-apis-and-dependency-direction.md#2-coding-agentai).
 No other curated model gains a Thinking Level declaration in CDA-357.
 
+## Readable reasoning evidence
+
+`readableReasoning` marks the models that CDA-596 may ask for readable reasoning. A model is marked
+only when its documentation says that it thinks by default, so that asking changes what is shown
+and not whether the model thinks. The sources were read on **2026-12-30**.
+
+**Anthropic.** [Thinking configuration](https://platform.claude.com/docs/en/build-with-claude/thinking/reference/configuration)
+lists the models that run adaptive thinking when `thinking` is omitted. For those, `adaptive` equals
+leaving the field out, and `display` defaults to `omitted`. In this catalog they are
+`claude-fable-5`, `claude-haiku-5-5`, `claude-opus-5` and `claude-sonnet-5`. The 4.6, 4.7 and 4.8
+models do not think unless asked to, and earlier models reject adaptive thinking. A 4.7 or 4.8 model
+that thinks because the Models File declares a Thinking Level for it is still not asked.
+
+**Google.** [Gemini thinking](https://aistudio.google.com/docs/thinking?generate-content=true) and
+[Thinking on Agent Platform](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/thinking)
+name the models that think by default. Marked: `gemini-2.5-flash`, `gemini-2.5-pro`,
+`gemini-3-flash-preview`, `gemini-3-pro-preview`, `gemini-3.1-flash-lite`, `gemini-3.1-pro-preview`,
+`gemini-3.5-flash`, `gemini-3.5-flash-lite`, `gemini-3.6-flash` and `gemini-robotics-er-1.6-preview`.
+`gemini-2.5-flash-lite` does not think by default. The rolling aliases,
+`gemini-3.1-flash-lite-preview`, `gemini-3.1-pro-preview-customtools`, Gemma 4, and the 2.0,
+computer-use, Live API and Deep Research entries are not named there as thinking by default.
+
+A live request with `includeThoughts` returned HTTP 200 for `gemini-3-flash-preview`,
+`gemini-3.5-flash`, `gemini-3.1-flash-lite` and `gemini-3.5-flash-lite`. The other marked Google models
+could not be checked with the key at hand: `gemini-3.6-flash` timed out, `gemini-3.1-pro-preview`
+returned HTTP 429, and `gemini-2.5-flash`, `gemini-2.5-pro`, `gemini-3-pro-preview` and
+`gemini-robotics-er-1.6-preview` returned HTTP 404. Their marks rest on the documentation alone.
+
 ## Google image-output removal
 
 [Google's model page](https://aistudio.google.com/docs/models/gemini-3.1-flash-lite-image)

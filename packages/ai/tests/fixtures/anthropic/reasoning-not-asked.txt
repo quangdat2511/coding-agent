@@ -1,0 +1,57 @@
+event: message_start
+data: {"type":"message_start","message":{"model":"claude-haiku-5-5","id":"msg_011CiY7GcnZiGKwU3fdAfL3o","type":"message","role":"assistant","content":[],"container":null,"stop_reason":null,"stop_sequence":null,"stop_details":null,"usage":{"input_tokens":415,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":0},"output_tokens":2,"service_tier":"standard","inference_geo":"global","speed":"standard"},"diagnostics":null}        }
+
+event: content_block_start
+data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""} }
+
+event: ping
+data: {"type": "ping"}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":""}            }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"CAQS8gUKEAgkGAI4AUIIdGhpbmtpbmcSDMSehzoprOiAq8/n2xoMGcXw3srHFVZU7AV/IjCMwVjbkXVe8RT7WVzzO9PtlHKoi74a7x+ItlP2ndbnoK7C1ZqhUVOKAbmxRc4+KH0qjwWuzFuG5ckCanZWJDYZhYcak0/lbWK+KxTWQMcOszRe3+E6CC5u7hIluo2x1k0l8D1zhXWpSkziFugP+h1/+EklLga0okBQtaAPZ0LBLUyYGwc0AlaZn6inbLWUmzQczI7VN7+qQ64o2d4vLKcUhosUH9gaw/0dRYLPRCr7xBI+9x60hJVoDwnmYs6eWbnk/No5GIkP6Jzh3LgPG0965XdH2GUTQ4+tND1HvNGypEs/WhzM7fcPHwJuQesMuULLlApU1T60+L6zA1A/QlA2/Hb6WtOKu07Zw+/W87qu+I/xiGdgfIOkkj1WDQ92qReDn9VkGsDbIUcJtUJmligr9IeTO5XMLjdOsm+jIrV9XpsMHhs1An46Wr8t5T5Z/1GBWm+biOfHEnclG6u/2auAo1xNTqAXxSr7iV0f4t9Xa8M3UNAYmjLUkfHBps8nLIpEaEqlU9uL3/WdiW7ql2szPlbHE/PRLlwnT6Y9l+QIEpLFWceyReWCYH7zGOetF8K9fw1U8twOVotwWXvEOqi7QMizvSf21dm+cVZl2avHf98yRpf/pm8+LCHodygYiYjYKb4x0JvcRebA3Je7bfq8zGZjtOlrLMpH2nfgDLetnhuCV9Z8EY0PeQC7OvSLBAcpzNy1aNCeolj5laK+blNioieC3oS7RKcqMEvP0TyHMuOPhPhexco2Z09DxZNBmv0TiSAwToRk7feLuEplOWty2QX091rtxZqV7Sxq4yNSnwDVnAXlzf/u3Hu3frB6fgfbJ8P/qX9F8r9a5K5nOqc5wWOI6LtOFlOqCaH2QPWwPpQ7q8ud0mjs2ERwU9BL4EZ1FrQgCJKSjem9YSB+scd38iGzWb8+yfmyVm8FKs0X5zRvGAE="}             }
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":0   }
+
+event: content_block_start
+data: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}      }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"23"}      }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":" is the only prime in"}             }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":" that list, so I'll look"}          }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":" up \"23\"."}               }
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":1               }
+
+event: content_block_start
+data: {"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_0115FXtVjbMwHjCnrJtjn93t","name":"lookup","input":{},"caller":{"type":"direct"}}           }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":""}         }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"key\":"}              }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":" \"23\"}"}        }
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":2       }
+
+event: message_delta
+data: {"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null,"stop_details":null,"container":null},"usage":{"input_tokens":415,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":123,"output_tokens_details":{"thinking_tokens":55}}      }
+
+event: message_stop
+data: {"type":"message_stop"    }
+

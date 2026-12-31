@@ -94,6 +94,20 @@ describe("catalogProblems", () => {
     ]);
   });
 
+  it.each(["anthropic", "google"])("accepts a readable reasoning mark for %s", (provider) => {
+    const marked = { ...entry, provider, readableReasoning: true };
+    expect(catalogProblems(provider, [marked])).toEqual([]);
+    expect(catalogProblems(provider, [{ ...marked, readableReasoning: false }])).toEqual([
+      "vendor/model: readableReasoning must be true or left out",
+    ]);
+  });
+
+  it("rejects a readable reasoning mark for a Model Provider that is never asked", () => {
+    expect(problemsOf({ readableReasoning: true })).toEqual([
+      "vendor/model: readableReasoning is not allowed",
+    ]);
+  });
+
   it("rejects the same id twice within one Model Provider", () => {
     expect(catalogProblems("openrouter", [entry, entry])).toEqual(["vendor/model: duplicate id"]);
   });
