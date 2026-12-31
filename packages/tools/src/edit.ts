@@ -21,6 +21,7 @@ import { boundToolOutput } from "./output-budget.ts";
 import { revalidatePreparedPath } from "./prepared-path.ts";
 import { type ReadFileSystem, readTextFile } from "./text-file.ts";
 import { prepareFailure, success, toolError } from "./tool-outcome.ts";
+import { MAX_REPLACED_TEXT_BYTES } from "./write.ts";
 
 export { EditParams } from "./edit-input.ts";
 
@@ -46,7 +47,9 @@ export function editToolWith(
 
     // Counts the matches and checks the target without changing anything, so an edit that cannot
     // apply fails before the Approval rather than after it. The text before and after goes to the
-    // Approval: it is what execute writes if the file does not change in between.
+    // Approval: it is what execute writes if the file does not change in between. When either text
+    // is larger than MAX_REPLACED_TEXT_BYTES, the Approval gets no change, as for write: the edit
+    // still applies, and a Client is not sent two copies of a large file at every state.
     async prepare(input, { workspace, signal }): Promise<PrepareOutcome<typeof EditParams>> {
       const invalid = checkEditInput(input);
       if (invalid !== undefined) {
@@ -69,7 +72,9 @@ export function editToolWith(
           input,
           paths: [resolved.path],
           summary: `Apply ${count} requested ${count === 1 ? "edit" : "edits"} to ${quote(shown)}`,
-          change: { before: replaced.before, after: replaced.content },
+          ...(fitsApproval(replaced.before) && fitsApproval(replaced.content)
+            ? { change: { before: replaced.before, after: replaced.content } }
+            : {}),
         },
       };
     },
@@ -110,6 +115,10 @@ function asEditFileError(error: ToolError): ToolError {
   const correction = fileCorrections[code];
   const message = correction === undefined ? error.message : `${error.message}. ${correction}`;
   return { code, message: boundToolOutput(message).content };
+}
+
+function fitsApproval(text: string): boolean {
+  return Buffer.byteLength(text, "utf8") <= MAX_REPLACED_TEXT_BYTES;
 }
 
 // On success, `before` is the text that was read and `content` the text to write.

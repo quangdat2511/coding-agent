@@ -27,6 +27,7 @@ import type { Static } from "typebox";
 import { Value } from "typebox/value";
 import { editToolWith } from "../src/edit.ts";
 import { createWorkspaceResolver, EditParams, editTool } from "../src/index.ts";
+import { MAX_REPLACED_TEXT_BYTES } from "../src/write.ts";
 import { noFifos, noModeBits } from "./platform.ts";
 
 let sandbox: string;
@@ -851,6 +852,41 @@ describe("the two phases", () => {
     });
     expect(await tool.execute(prepared.prepared, context())).toMatchObject({ isError: false });
     expect(await readFile(join(repo, "a.ts"), "utf8")).toBe(prepared.prepared.change?.after ?? "");
+  });
+
+  it("gives no change for a file larger than 1 MiB, and still applies the edit", async () => {
+    const before = `old\n${"x".repeat(MAX_REPLACED_TEXT_BYTES)}`;
+    await writeFile(join(repo, "big.log"), before);
+    const tool = editTool();
+    const prepared = await tool.prepare(
+      // The text after is exactly 1 MiB, so only the text before is over the limit.
+      { path: "big.log", edits: [{ oldText: "old\n", newText: "" }] },
+      context(),
+    );
+    if (!prepared.ok) throw new Error(`expected a prepared call, got: ${prepared.message}`);
+
+    expect(prepared.prepared).not.toHaveProperty("change");
+    expect(await tool.execute(prepared.prepared, context())).toMatchObject({ isError: false });
+    expect(await readFile(join(repo, "big.log"), "utf8")).toBe(before.slice(4));
+  });
+
+  it("gives no change when the edit makes the text larger than 1 MiB in UTF-8 bytes", async () => {
+    await writeFile(join(repo, "a.ts"), "old\n");
+    // Fewer characters than the limit, but two bytes each in UTF-8.
+    const newText = "é".repeat(MAX_REPLACED_TEXT_BYTES / 2 + 1);
+    const prepared = await prepare({ path: "a.ts", edits: [{ oldText: "old", newText }] });
+    if (!prepared.ok) throw new Error(`expected a prepared call, got: ${prepared.message}`);
+
+    expect(prepared.prepared).not.toHaveProperty("change");
+  });
+
+  it("gives the change when the text before and after are exactly 1 MiB", async () => {
+    const before = `old${"x".repeat(MAX_REPLACED_TEXT_BYTES - 3)}`;
+    await writeFile(join(repo, "a.ts"), before);
+    const prepared = await prepare({ path: "a.ts", edits: [{ oldText: "old", newText: "new" }] });
+    if (!prepared.ok) throw new Error(`expected a prepared call, got: ${prepared.message}`);
+
+    expect(prepared.prepared.change).toEqual({ before, after: `new${before.slice(3)}` });
   });
 
   it("applies the edits to the file as it is after Approval, not to the text it showed", async () => {
