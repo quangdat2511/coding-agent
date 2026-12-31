@@ -3,9 +3,7 @@ import {
   type AgentRun,
   type ApprovalDecider,
   applyCompaction,
-  applyPruning,
   type CompactionCompletedEvent,
-  type CompactionOutcome,
   type IdSource,
   type JsonValue,
   type ProposedChange,
@@ -32,6 +30,7 @@ import { randomIds } from "./clock-and-ids.ts";
 import { AUTOMATIC_COMPACTION_STOPPED_NOTICE } from "./compaction/compactor.ts";
 import { keepFromOf } from "./compaction/cut-point.ts";
 import type { ManualCompactionStart } from "./compaction/manual-compaction.ts";
+import type { SummaryCompactionOutcome } from "./compaction/run-compaction.ts";
 import { messageOf, redactValue } from "./diagnostics.ts";
 import type {
   ExtensionShortcutEntry,
@@ -3611,11 +3610,11 @@ export function createSessionController(options: SessionControllerOptions): Sess
   // Transcript.
   function checkedCompaction(
     running: RunningCompaction,
-    ended: CompactionOutcome,
+    ended: SummaryCompactionOutcome,
   ): { readonly data: CompactionCompletedEvent["data"]; readonly transcript?: Message[] } {
     const compactionId = running.id;
     const usage =
-      ended.outcome === "pruned" || ended.usage === undefined
+      ended.usage === undefined
         ? {}
         : {
             usage: ended.usage,
@@ -3649,21 +3648,6 @@ export function createSessionController(options: SessionControllerOptions): Sess
           transcript: applied.transcript,
         };
       }
-      // Manual Compaction never prunes (ADR 0013 §18.9). A port that returns a prune anyway gets it
-      // checked like one inside an Agent Run.
-      case "pruned": {
-        const applied = applyPruning(session.transcript, keepFromOf(session.transcript), ended);
-        if (!applied.ok) return failed(applied.reason);
-        return {
-          data: {
-            compactionId,
-            outcome: "pruned",
-            prunedToolResults: ended.prunedToolResults,
-            ...(applied.details === undefined ? {} : { details: applied.details }),
-          },
-          transcript: applied.transcript,
-        };
-      }
     }
   }
 
@@ -3672,9 +3656,9 @@ export function createSessionController(options: SessionControllerOptions): Sess
   // and a Follow-up whose edit ended meanwhile opens its run.
   async function endCompaction(
     running: RunningCompaction,
-    outcome: Promise<CompactionOutcome>,
+    outcome: Promise<SummaryCompactionOutcome>,
   ): Promise<void> {
-    let ended: CompactionOutcome;
+    let ended: SummaryCompactionOutcome;
     try {
       ended = await outcome;
     } catch (error) {

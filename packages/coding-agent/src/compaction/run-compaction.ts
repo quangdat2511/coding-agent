@@ -29,13 +29,13 @@ export interface RunCompactionInput {
   readonly timeoutMs?: number;
 }
 
+// A summary compaction never prunes (ADR 0013 §18.2).
+export type SummaryCompactionOutcome = Exclude<CompactionOutcome, { readonly outcome: "pruned" }>;
+
 /**
  * Runs one compaction (ADR 0013 §1): the Cut Point, the summary request, the Compaction Summary
  * and `details`. The TranscriptCompactor port calls it, and so will Manual Compaction.
  */
-// A summary compaction never prunes (ADR 0013 §18.2).
-export type SummaryCompactionOutcome = Exclude<CompactionOutcome, { readonly outcome: "pruned" }>;
-
 export async function runCompaction(input: RunCompactionInput): Promise<SummaryCompactionOutcome> {
   const { transcript, latestCompaction } = input;
   const planned = planCompaction({

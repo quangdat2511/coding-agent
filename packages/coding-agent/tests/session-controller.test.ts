@@ -28,6 +28,7 @@ import {
 } from "@coding-agent/ai";
 import { createWorkspaceResolver } from "@coding-agent/tools";
 import type { AgentRunRequest, OpenAgentRun } from "../src/agent-run-factory.ts";
+import type { ManualCompactionRequest } from "../src/compaction/manual-compaction.ts";
 import { createStartupExtensionRuntime } from "../src/extensions/runtime.ts";
 import type { ProviderId } from "../src/flags.ts";
 import { createModelPort, type SessionModelPort } from "../src/model-port.ts";
@@ -5085,6 +5086,58 @@ describe("compactions in a Session", () => {
       window: 200_000,
       estimated: false,
     });
+  });
+
+  // Without the binding, the port of the next Agent Run reads the usage of the Model Turn before
+  // the prune and can compact again at once.
+  it("binds where the messages after a prune begin into the next Agent Run and Manual Compaction", async () => {
+    const toolResults = (transcript: readonly Message[]) =>
+      transcript.flatMap((message, index) =>
+        message.role === "user" && Array.isArray(message.content)
+          ? message.content.flatMap((block) =>
+              block.type === "tool_result" ? [{ index, providerToolCallId: block.toolCallId }] : [],
+            )
+          : [],
+      );
+    let pruneLength: number | undefined;
+    // Prunes the Tool Result of the first Coding Task before a Model Turn of the second.
+    const compactor: TranscriptCompactor = {
+      shouldCompact: ({ transcript }) =>
+        pruneLength === undefined &&
+        endsInToolResult(transcript) &&
+        toolResults(transcript).length > 1,
+      compact: async ({ transcript }) => {
+        pruneLength = transcript.length;
+        const [first] = toolResults(transcript);
+        if (first === undefined) throw new Error("no Tool Result to prune");
+        return { outcome: "pruned", prunedToolResults: [{ ...first, content: "[pruned]" }] };
+      },
+    };
+    const agent = scriptedAgent({ compactor });
+    const next: AgentRunRequest[] = [];
+    const manual: ManualCompactionRequest[] = [];
+    let opens = 0;
+    const started = start({
+      openRun: (request) => (opens++ < 2 ? agent.open(request) : probe(next)(request)),
+      compact: (request) => {
+        manual.push(request);
+        return { started: false };
+      },
+    });
+
+    await runTask(started, "Fix login", "allow");
+    await runTask(started, "Add a test", "allow");
+    expect(ofType(started.log(), "compaction_completed").map(({ data }) => data.outcome)).toEqual([
+      "pruned",
+    ]);
+    await started.controller.act("session.compact", {});
+    await started.controller.act("session.submit", { text: "Go on", kind: "steer" });
+
+    expect(pruneLength).toBeGreaterThan(0);
+    expect(manual[0]?.firstAfterCompaction).toBe(pruneLength);
+    expect(manual[0]?.latestCompaction).toBeUndefined();
+    expect(next[0]?.firstAfterCompaction).toBe(pruneLength);
+    expect(next[0]?.latestCompaction).toBeUndefined();
   });
 
   it("resumes to the Transcript and the latest compaction that the live Session held", async () => {

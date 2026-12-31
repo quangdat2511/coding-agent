@@ -369,6 +369,43 @@ describe("compaction lines", () => {
     });
   });
 
+  it("keep the prunedToolResults name when a short credential is part of it, and read back", async () => {
+    await withTemporaryDirectory(async (folder) => {
+      const file = createSessionFile(
+        sessionFileOptions(folder, { redact: (text) => text.replaceAll("Tool", "[redacted]") }),
+      );
+      const prunedToolResults = [{ index: 2, providerToolCallId: "call-1", content: "[pruned]" }];
+      file.save(runStarted);
+      file.save(event(2, "compaction_started", EVENT_DATA.compaction_started));
+      file.save(
+        event(3, "compaction_completed", {
+          compactionId: "compaction-1",
+          outcome: "pruned",
+          prunedToolResults,
+        }),
+      );
+      file.saveCompaction({
+        occurredAt: "2026-12-02T10:45:00.000Z",
+        compactionId: "compaction-2",
+        outcome: "pruned",
+        prunedToolResults,
+      });
+
+      const lines = await savedLines(folder);
+      expect(lines[4]?.data).toEqual({
+        compactionId: "compaction-1",
+        outcome: "pruned",
+        prunedToolResults,
+      });
+      expect(lines[5]?.prunedToolResults).toEqual(prunedToolResults);
+      const [name] = await sessionFileNames(folder);
+      const parsed = parseSavedSession(
+        Buffer.from(await Bun.file(join(folder, name ?? "")).arrayBuffer()),
+      );
+      expect(parsed?.condition).toBe("readable");
+    });
+  });
+
   it("are version 2 for the compaction record and the compaction events, and version 1 otherwise", async () => {
     await withTemporaryDirectory(async (folder) => {
       const file = createSessionFile(sessionFileOptions(folder));

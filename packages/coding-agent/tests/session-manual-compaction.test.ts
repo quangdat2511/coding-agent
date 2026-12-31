@@ -3,6 +3,7 @@ import type { CompactionOutcome, RunLimits } from "@coding-agent/agent-core";
 import type { ModelStream, ModelStreamEvent } from "@coding-agent/ai";
 import type { AgentRunRequest } from "../src/agent-run-factory.ts";
 import { createManualCompaction } from "../src/compaction/manual-compaction.ts";
+import type { SummaryCompactionOutcome } from "../src/compaction/run-compaction.ts";
 import { RUN_LIMITS_BY_PROFILE } from "../src/run-config.ts";
 import {
   type ControllerActions,
@@ -480,7 +481,7 @@ describe("compaction.cancel", () => {
   });
 
   it("writes cancelled once cancelled, even when the compaction then reports a summary", async () => {
-    const late = Promise.withResolvers<CompactionOutcome>();
+    const late = Promise.withResolvers<SummaryCompactionOutcome>();
     const started = start({ compact: () => ({ started: true, outcome: late.promise }) });
     await runTask(started, "first");
     const compactionId = await compactionIdOf(started);

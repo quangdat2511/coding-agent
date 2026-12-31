@@ -1,4 +1,3 @@
-import type { CompactionOutcome } from "@coding-agent/agent-core";
 import { AGENT_CORE_TELEMETRY_SCHEMA } from "@coding-agent/agent-core";
 import type { Message } from "@coding-agent/ai";
 import type { TelemetryContext } from "@coding-agent/ai/telemetry";
@@ -8,7 +7,7 @@ import type { LatestCompaction } from "../session-transcript.ts";
 import { stringUserMessages } from "./compactor.ts";
 import { estimateMessages } from "./context-tokens.ts";
 import { findCutPoint, keepFromOf, keptMessagesBudgetFor } from "./cut-point.ts";
-import { runCompaction } from "./run-compaction.ts";
+import { runCompaction, type SummaryCompactionOutcome } from "./run-compaction.ts";
 
 export interface ManualCompactionBinding {
   // The Session's model, which the summary request goes to.
@@ -37,7 +36,8 @@ export interface ManualCompactionRequest {
 
 export type ManualCompactionStart =
   | { readonly started: false }
-  | { readonly started: true; readonly outcome: Promise<CompactionOutcome> };
+  // Manual Compaction never prunes (ADR 0013 §18.9).
+  | { readonly started: true; readonly outcome: Promise<SummaryCompactionOutcome> };
 
 /**
  * Starts a Manual Compaction, or decides with no model call that there is nothing to compact.
@@ -134,7 +134,7 @@ export function createManualCompaction(binding: ManualCompactionBinding): Compac
           }
           return result.outcome.then((out) => {
             if (out.outcome === "failed") return failed();
-            if (out.outcome === "cancelled" || out.outcome === "pruned") {
+            if (out.outcome === "cancelled") {
               span.setAttributes({ "coding_agent.compaction.outcome": out.outcome });
               return;
             }

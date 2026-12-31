@@ -107,6 +107,7 @@ const STRUCTURAL_KEYS: ReadonlySet<string> = new Set([
   "provider",
   "providerId",
   "providerToolCallId",
+  "prunedToolResults",
   "queueIndex",
   "raw",
   "rawReason",
