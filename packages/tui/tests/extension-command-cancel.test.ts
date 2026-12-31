@@ -75,6 +75,45 @@ describe("the cancel keys while only an Extension Command runs", () => {
     expect(hint(terminal)).toContain("Esc Esc quit");
   });
 
+  it("keeps the command cancel in an 80-column hint, also with a Follow-up waiting", async () => {
+    const terminal = createTestTerminal(80, ROWS);
+    const { handlers } = recordingHandlers();
+    const tui = mountOn(terminal, COMMANDING, handlers);
+    await tui.flush();
+    expect(hint(terminal)).toContain("Esc cancel command");
+
+    tui.update({
+      ...COMMANDING,
+      queue: { items: [{ id: "q-1", kind: "followUp", text: "add tests" }] },
+    });
+    await tui.flush();
+    expect(hint(terminal)).toContain("Esc cancel command");
+  });
+
+  it("puts the quit confirmation before the reason, so 80 columns keep it", async () => {
+    const terminal = createTestTerminal(80, ROWS);
+    const { handlers } = recordingHandlers();
+    const tui = mountOn(
+      terminal,
+      {
+        ...COMMANDING,
+        queue: {
+          items: [
+            { id: "q-1", kind: "followUp", text: "add tests" },
+            { id: "q-2", kind: "followUp", text: "fix lint" },
+          ],
+        },
+      },
+      handlers,
+    );
+    await tui.flush();
+
+    await terminal.press(KEYS.escape, KEYS.escape);
+    await tui.flush();
+    expect(commandStillRunning(2)).toStartWith(quitConfirmation(2));
+    expect(hint(terminal)).toContain(quitConfirmation(2));
+  });
+
   it("asks to press again to quit once the command ended", async () => {
     const { tui, terminal, calls } = mount();
     await tui.flush();

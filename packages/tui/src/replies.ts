@@ -29,9 +29,10 @@ export function quitConfirmation(followUps: number): string {
 }
 
 // The quit confirmation of a cancel press that comes right after a cancel of the Extension Commands,
-// while one still runs because it has not answered its signal yet.
+// while one still runs because it has not answered its signal yet. The confirmation comes first, so
+// a narrow terminal cuts only the reason.
 export function commandStillRunning(followUps: number): string {
-  return `The command has not stopped yet. ${quitConfirmation(followUps)}`;
+  return `${quitConfirmation(followUps)} The command has not stopped yet.`;
 }
 
 const STOPPING = "Coding Agent is stopping.";

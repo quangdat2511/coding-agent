@@ -754,6 +754,55 @@ describe("ExtensionCommandContext — newSession, reload, and compact", () => {
   });
 });
 
+describe("ExtensionCommandContext — cancel of a Manual Compaction that a command started", () => {
+  // CDA-624: the cancel keys send `compaction.cancel` while a compaction is shown. The command that
+  // waits for it would otherwise start an Agent Run once the compaction ends.
+  it("aborts the signal of the running command, so it starts no Agent Run", async () => {
+    const held = heldCompactions();
+    let signal: AbortSignal | undefined;
+    const sent: unknown[] = [];
+    const { controller, fakes } = setupWithRunner({
+      compact: held.compact,
+      commands: [
+        {
+          extensionId: "ext-compact",
+          name: "compact-then-go",
+          options: {
+            description: "Compacts, waits for idle, then sends a message",
+            handler: async (_args, ctx) => {
+              signal = ctx.signal;
+              await ctx.compact();
+              await ctx.waitForIdle().catch(() => undefined);
+              if (ctx.signal.aborted) return;
+              sent.push(await ctx.sendUserMessage("go"));
+            },
+          },
+        },
+      ],
+    });
+
+    expect(
+      await controller.act("session.submit", { text: "/compact-then-go", kind: "steer" }),
+    ).toMatchObject({ ok: true, handled: true });
+    await Bun.sleep(20);
+    const compactionId = controller.state().compaction?.id;
+    expect(compactionId).toBeDefined();
+    expect(controller.state().extensionCommands).toHaveLength(1);
+
+    expect(await controller.act("compaction.cancel", { compactionId: compactionId ?? "" })).toEqual(
+      { ok: true },
+    );
+    expect(signal?.aborted).toBe(true);
+    await controller.idle();
+    await Bun.sleep(20);
+
+    expect(controller.state().compaction).toBeUndefined();
+    expect(controller.state().extensionCommands).toBeUndefined();
+    expect(sent).toEqual([]);
+    expect(fakes.runs).toHaveLength(0);
+  });
+});
+
 describe("ExtensionCommandContext — sendUserMessage", () => {
   it("is strictly non-re-entrant: bypasses input hooks, slash commands, and prompt templates", async () => {
     const inputHookCalls: string[] = [];

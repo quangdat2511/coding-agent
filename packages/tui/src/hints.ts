@@ -123,13 +123,15 @@ export function keyHints(
         hints = [cancelShown("prompt")];
         break;
       }
+      // The command cancel comes right after "run", so a narrow terminal does not cut it.
       hints = [
         binding("prompt.submit", "run"),
+        cancelShown("prompt"),
         queue,
         binding("picker.open", "resume"),
         binding("model.open", "model"),
         binding("session.new", "new"),
-        cancelShown("prompt") ?? quit("prompt"),
+        commanding ? undefined : quit("prompt"),
         detailsHint,
       ];
       break;

@@ -2501,9 +2501,15 @@ On 2026-12-31, [CDA-624](https://datn-fit-hcmus.atlassian.net/browse/CDA-624) am
   prepared or a Follow-up about to start. A press that comes just after the last command ended,
   before the TUI saw it end, can stop such a Follow-up, and the queue then waits as cancelled.
   When a command still runs at the very next cancel press, because it has not answered its
-  signal, that press is the first Quit press, with "The command has not stopped yet. Press again
-  to quit.", so the cancel keys can always quit. The hint names "cancel command" only while no
-  run is shown, since with a run the key cancels the run.
+  signal, that press is the first Quit press, with "Press again to quit. The command has not
+  stopped yet.", so the cancel keys can always quit. The confirmation comes first, so a narrow
+  terminal cuts only the reason. At the Prompt the hint names "cancel command" right after "run",
+  so an 80-column terminal or a waiting Follow-up does not cut it. The hint names "cancel
+  command" only while no run is shown, since with a run the key cancels the run.
+- **Compaction cancel** (§8.6): `compaction.cancel` also aborts the signal of every running
+  Extension Command, as `run.cancel {runId}` does. The cancel key sends it while a Manual
+  Compaction is shown, also when a command started the compaction, and a command that waits for
+  the compaction to end would otherwise start an Agent Run after it.
 
 ## Considered options
 
