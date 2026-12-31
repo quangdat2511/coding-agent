@@ -188,7 +188,7 @@ function reasoningFields(
     if (block.type !== "reasoning" || block.api !== "chat_completions") continue;
     if (block.signature === undefined) {
       if (!block.redacted) {
-        // A block without a name predates the reasoning field and goes back as reasoning_content.
+        // A block without a name holds reasoning_content text.
         const field =
           sendsReasoningField && block.textField === "reasoning"
             ? "reasoning"
@@ -209,12 +209,16 @@ function reasoningFields(
       // A malformed signature cannot be replayed.
     }
   }
-  const contentTexts = texts.reasoning_content;
+  const contentText = texts.reasoning_content?.join("");
   const reasoningTexts = texts.reasoning;
-  if (details.length === 0 && contentTexts === undefined && reasoningTexts === undefined) return;
+  // Empty reasoning_content blocks only opened a block. Next to real reasoning text they would make
+  // a server that reads reasoning_content first skip that text.
+  const sendsContent =
+    contentText !== undefined && (contentText !== "" || reasoningTexts === undefined);
+  if (details.length === 0 && !sendsContent && reasoningTexts === undefined) return;
   return {
     ...(details.length > 0 ? { reasoning_details: details } : {}),
-    ...(contentTexts !== undefined ? { reasoning_content: contentTexts.join("") } : {}),
+    ...(sendsContent ? { reasoning_content: contentText } : {}),
     ...(reasoningTexts !== undefined ? { reasoning: reasoningTexts.join("") } : {}),
   };
 }
@@ -285,7 +289,8 @@ export interface ChatCompletionsAdapterConfig {
   readonly roundTripReasoning?: boolean;
   /**
    * Also reads reasoning that a server such as Ollama or vLLM sends in a field named `reasoning`,
-   * when `StreamOptions.streamReasoning` is on. Needs `roundTripReasoning`.
+   * when `StreamOptions.streamReasoning` is on. It also sends a Reasoning Block named `reasoning`
+   * back under that name, with the switch on or off. Needs `roundTripReasoning`.
    */
   readonly readsReasoningField?: boolean;
   readonly thinkingLevelMapping?: ChatCompletionsThinkingLevelMapping;

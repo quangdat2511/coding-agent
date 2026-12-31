@@ -139,6 +139,7 @@ const STRUCTURAL_KEYS: ReadonlySet<string> = new Set([
   "task",
   "temperature",
   "text",
+  "textField",
   "thinkingLevel",
   "thinkingLevels",
   "thresholdPercent",

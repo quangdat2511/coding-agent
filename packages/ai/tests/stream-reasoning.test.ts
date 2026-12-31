@@ -655,6 +655,43 @@ describe("Chat Completions", () => {
     expect(content[0]).not.toHaveProperty("textField");
   });
 
+  it("drops an empty reasoning_content next to the reasoning field when it sends the turn back", async () => {
+    const first = await replay(
+      {
+        provider: "custom-chat",
+        model: "custom-model",
+        reply: chatReply([
+          { reasoning_content: "", reasoning: "Think" },
+          { reasoning_content: "", content: "Answer" },
+          { reasoning_content: "", content: " more." },
+        ]),
+      },
+      { streamReasoning: true },
+    );
+    const second = await replay(
+      {
+        provider: "custom-chat",
+        model: "custom-model",
+        reply: chatReply([{ content: "Done." }]),
+        messages: [
+          question,
+          {
+            role: "assistant",
+            model: "custom-model",
+            content: first.content,
+            finishReason: { reason: "end_turn", rawReason: "stop" },
+          },
+          { role: "user", content: "Again." },
+        ],
+      },
+      { streamReasoning: true },
+    );
+
+    const assistant = (second.request.messages as Record<string, unknown>[])[1];
+    expect(assistant).toMatchObject({ role: "assistant", reasoning: "Think" });
+    expect(assistant).not.toHaveProperty("reasoning_content");
+  });
+
   it("sends a block without a field name back as reasoning_content", async () => {
     const { request } = await replay(
       {
