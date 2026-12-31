@@ -851,7 +851,8 @@ export type SessionControllerOptions = SessionSelection & {
     readonly changed: boolean;
     readonly notice?: string;
   }>;
-  // Runs `/login` and `/logout`. Left out, both are refused with `failed`.
+  // Runs `/login` and `/logout`. Left out, both are refused with `failed` and a message that names
+  // `coding-agent auth login` or `auth logout`.
   readonly logins?: ProviderLogins;
   // Waits before each Agent Run opens, in every Client except the TUI: until each MCP Server has
   // connected or failed (ADR 0025 §8). Gives undefined when nothing is to wait for. Stopping the
@@ -943,7 +944,12 @@ export const UNREQUESTED_CANCELLATION =
 
 export const NO_SETTINGS = "Settings are not available here";
 
-export const NO_LOGINS = "Sign-ins are not available here";
+// The message of a `/login` or `/logout` refusal where the Client cannot show their dialogs, which is
+// every Client but the TUI (ADR 0025 §9). It names no Slash Command, so the refusal sentence keeps it.
+export const signInElsewhere = (command: LoginCommand): string =>
+  command === "login"
+    ? "sign in from a terminal with coding-agent auth login"
+    : "sign out from a terminal with coding-agent auth logout";
 
 // The message of a `trust.decide` refusal when the controller has no Project Trust.
 export const NO_PROJECT_TRUST = "Project Trust is not available here";
@@ -2740,7 +2746,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   // Replies as soon as the provider is checked. The rest goes on in the background: `loginDialog`
   // asks what it needs and a Session notice says how it ended.
   function startLogin(command: LoginCommand, provider?: string) {
-    if (options.logins === undefined) return failed(NO_LOGINS);
+    if (options.logins === undefined) return failed(signInElsewhere(command));
     if (switching) return failed(SWITCH_UNDER_WAY);
     const started = options.logins.start(command, provider, {
       changed() {
@@ -2764,6 +2770,11 @@ export function createSessionController(options: SessionControllerOptions): Sess
     provider,
     thinkingLevel,
   }: Extract<SlashCommandLookup, { kind: "builtin" }>): HandlerReply<"session.submit"> {
+    // Checked before the run guard, so a Client that cannot sign in never hears "send this again
+    // once it ends" for a command that it will be refused then too.
+    if ((name === "login" || name === "logout") && options.logins === undefined) {
+      return failed(signInElsewhere(name));
+    }
     if (!isAllowedDuringRun(name) && active !== undefined) return refused("run_active");
     switch (name) {
       case "new":

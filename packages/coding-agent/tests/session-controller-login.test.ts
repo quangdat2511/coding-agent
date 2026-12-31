@@ -4,9 +4,9 @@ import { RUN_LIMITS_BY_PROFILE } from "../src/run-config.ts";
 import {
   type ControllerUpdate,
   createSessionController,
-  NO_LOGINS,
   type SessionControllerOptions,
   SIGN_IN_UNDER_WAY,
+  signInElsewhere,
 } from "../src/session-controller.ts";
 
 const DIALOG = {
@@ -184,7 +184,7 @@ describe("SessionController /login and /logout", () => {
     const { submit } = setup({ logins: undefined });
     expect(await submit("/login")).toEqual({
       ok: false,
-      reason: { code: "failed", message: NO_LOGINS },
+      reason: { code: "failed", message: signInElsewhere("login") },
       message: expect.any(String),
     });
   });

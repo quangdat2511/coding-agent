@@ -96,10 +96,10 @@ interface Running {
   answer?: PromiseWithResolvers<string>;
 }
 
-const unreadable = (command: LoginCommand): string =>
-  command === "login"
-    ? "credentials.json cannot be read, so /login will not overwrite it. Fix or delete it."
-    : "credentials.json cannot be read, so /logout will not change it. Fix or delete it.";
+// The sentences name no command, because `/login` in the TUI and `coding-agent auth login` in a
+// terminal both show them.
+export const UNREADABLE =
+  "credentials.json cannot be read, so it was not changed. Fix or delete it.";
 // Where the person deletes a key that a sign-in made.
 const KEYS_PAGES: Readonly<Record<string, string>> = {
   openrouter: "https://openrouter.ai/settings/keys",
@@ -178,13 +178,8 @@ export function createProviderLogins(options: ProviderLoginsOptions): ProviderLo
   }
 
   // Uses the committed file. The Session goes on with the old credentials if that fails.
-  function commit(
-    current: Running,
-    command: LoginCommand,
-    update: CredentialsFileUpdate,
-  ): string | undefined {
-    if (!update.ok)
-      return update.code === "unreadable" ? unreadable(command) : `${update.message}.`;
+  function commit(current: Running, update: CredentialsFileUpdate): string | undefined {
+    if (!update.ok) return update.code === "unreadable" ? UNREADABLE : `${update.message}.`;
     startup.useCredentialsFile(update.file);
     current.host.credentialsChanged();
     return undefined;
@@ -195,7 +190,7 @@ export function createProviderLogins(options: ProviderLoginsOptions): ProviderLo
     // Checked first, so no key is made that could not be saved.
     const file = await readCredentialsFileToChange(home);
     if (file.status === "file_error") {
-      host.notice(unreadable("login"), "warning");
+      host.notice(UNREADABLE, "warning");
       return;
     }
     const providerId = given ?? (await pickProvider(current, "login", keyProviders()));
@@ -313,7 +308,7 @@ export function createProviderLogins(options: ProviderLoginsOptions): ProviderLo
   ) {
     const { host } = current;
     const name = nameOf(providerId);
-    const problem = commit(current, "login", update);
+    const problem = commit(current, update);
     if (problem !== undefined) {
       const remove = page === undefined ? "" : ` Delete the new key at ${page}.`;
       host.notice(`The sign-in to ${name} was not saved: ${problem}${remove}`, "error");
@@ -332,7 +327,7 @@ export function createProviderLogins(options: ProviderLoginsOptions): ProviderLo
     const { host } = current;
     const file = await readCredentialsFileToChange(home);
     if (file.status === "file_error") {
-      host.notice(unreadable("logout"), "warning");
+      host.notice(UNREADABLE, "warning");
       return;
     }
     const stored =
@@ -346,7 +341,7 @@ export function createProviderLogins(options: ProviderLoginsOptions): ProviderLo
     const providerId = given ?? (await pickProvider(current, "logout", stored));
     const name = nameOf(providerId);
     const update = await removeProviderLogin(home, providerId);
-    const problem = commit(current, "logout", update);
+    const problem = commit(current, update);
     if (problem !== undefined) {
       host.notice(`Still signed in to ${name}: ${problem}`, "error");
       return;

@@ -1,7 +1,7 @@
 // Chooses the CLI path from the first token (ADR 0004 §6). An empty line or a leading flag
 // selects the interactive path. The executable handles the standalone --version first.
 
-import { AUTH_COMMAND, AUTH_USAGE, type AuthCheckArgs, parseAuthArgs } from "./auth-args.ts";
+import { AUTH_COMMAND, AUTH_USAGE, type AuthArgs, parseAuthArgs } from "./auth-args.ts";
 import { EXPORT_COMMAND, EXPORT_USAGE, type ExportArgs, parseExportArgs } from "./export-args.ts";
 import type { UsageError } from "./flags.ts";
 import {
@@ -27,7 +27,7 @@ export type ParseCommandLineResult =
   | { readonly ok: true; readonly command: "sessions"; readonly args: SessionsArgs }
   | { readonly ok: true; readonly command: "export"; readonly args: ExportArgs }
   | { readonly ok: true; readonly command: "models"; readonly args: ModelsArgs }
-  | { readonly ok: true; readonly command: "auth"; readonly args: AuthCheckArgs }
+  | { readonly ok: true; readonly command: "auth"; readonly args: AuthArgs }
   | { readonly ok: true; readonly command: "help"; readonly usage: string }
   | CommandLineError;
 

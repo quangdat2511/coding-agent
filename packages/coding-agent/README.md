@@ -1718,7 +1718,8 @@ authentication fails or the Models File blocks the provider. A missing credentia
 error marker. If the selected model becomes unavailable, the selection stays in place until you
 choose another with `/model`.
 
-Only the Full-screen TUI signs in and out, while no Agent Run is active:
+The Full-screen TUI signs in and out while no Agent Run is active. Outside the TUI, use
+[`coding-agent auth login` and `auth logout`](#signing-in-from-a-terminal). In the TUI:
 
 - `/login [provider]` lets you enter a literal API key for any built-in Model Provider. Enter the
   key only in the masked field. The prompt trims surrounding whitespace and requires at least
@@ -1744,6 +1745,42 @@ notice and does not change the exit code.
 
 If a Tool Call requires Approval under headless `ask`, the CLI cancels the run, explains why on
 stderr, and exits 130.
+
+### Signing in from a terminal
+
+Three `coding-agent auth` commands work without the TUI:
+
+```sh
+coding-agent auth login [provider]
+coding-agent auth logout [provider]
+coding-agent auth check [--provider <id>] [--model <ref>] [--json] [--no-refresh]
+```
+
+`auth login` and `auth logout` have the steps and the Model Providers of `/login` and `/logout`,
+as plain prompts in the terminal. Without a provider, they ask for one from a numbered list. `auth
+login` asks for the API key without showing what you type. For OpenRouter it also offers the
+browser sign-in: it prints the URL, and you can paste the code or the whole redirect URL into the
+terminal. Ctrl+C cancels a question.
+
+- They need a terminal on standard input and output. Without one, they exit 2. A program that has
+  no terminal sets the API key of the Model Provider in the environment instead.
+- There is no flag for a key, so a key never appears on a command line or in the shell history.
+- Signing in selects no model. Choose one with `/model` or `--model` afterwards.
+- They exit 0 when the sign-in or sign-out is saved, also when a warning follows it, such as a
+  Models File that blocks the provider. `auth logout` also exits 0 when the provider has no stored
+  sign-in. They exit 1 when it failed, 2 for an unknown Model Provider or without a terminal, and
+  130 when you cancel before anything is saved.
+- Before the first question, they print on stderr the warnings that the TUI shows when it opens,
+  such as a Credentials File that other users can read or a Models File that cannot be parsed.
+- A Session that is open in the TUI uses the new Credentials File from its next Agent Run on.
+
+`/login` and `/logout` work only in the TUI. Any other Client gets a refusal that names `coding-agent
+auth login` or `auth logout`. When a Session has no model, the refusal of a prompt names `coding-agent
+auth login` and the environment variables.
+
+`auth check` reports whether a Model Provider, or the provider of a Model Reference, has a usable
+credential, without printing it. It exits 0 (ready), 1 (not ready) or 2 (invalid). `--json` prints
+one JSON object, and `--no-refresh` neither refreshes a sign-in nor runs a Key Command.
 
 ### Verification command
 

@@ -14,6 +14,7 @@ import { createExtensionUiStore } from "../src/extension-ui.ts";
 import type { InputEvent } from "../src/extensions/public.ts";
 import type { InputDispatchOutcome } from "../src/extensions/runner.ts";
 import type { PromptTemplate } from "../src/prompt-templates.ts";
+import type { ProviderLogins } from "../src/provider-logins.ts";
 import { RUN_LIMITS_BY_PROFILE } from "../src/run-config.ts";
 import {
   type ControllerUpdate,
@@ -572,7 +573,17 @@ describe("SessionController slash commands — built-in commands and ClientActio
   });
 
   it("refuses state-mutating built-ins with run_active during an active run before Prompt Queue", async () => {
-    const { controller, fakes } = setup();
+    // A TUI Session, so that /login and /logout reach the run guard, which refuses them before a
+    // sign-in starts.
+    const idleLogins: ProviderLogins = {
+      start: () => ({ ok: false, message: "no sign-in in this test" }),
+      active: () => false,
+      dialog: () => undefined,
+      resolve: () => false,
+      cancel: () => undefined,
+      idle: async () => undefined,
+    };
+    const { controller, fakes } = setup({ logins: idleLogins });
     expect(await controller.act("session.submit", { text: "running", kind: "steer" })).toEqual({
       ok: true,
       runId: "run-1",

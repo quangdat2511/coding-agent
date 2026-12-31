@@ -466,7 +466,7 @@ export async function runAuthCheck(options: RunAuthCheckOptions): Promise<ExitCo
             source: "login",
             authType: "oauth",
             reason: "login_expired",
-            message: `Sign-in for ${targetProviderId} has expired. Run /login ${targetProviderId}.`,
+            message: `Sign-in for ${targetProviderId} has expired. Run coding-agent auth login ${targetProviderId}.`,
           },
           args,
           stdout,

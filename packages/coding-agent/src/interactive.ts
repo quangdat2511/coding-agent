@@ -80,6 +80,7 @@ export async function runInteractiveWithDirectory(
       onProgress: (message) => stderr(`${message}\n`),
       beforeOpening: () => (options.isTerminal ? undefined : NEEDS_TERMINAL),
       keybindings: { file: await readKeybindings(), reload: readKeybindings },
+      loginDialogs: true,
       onReload: keyTable.reloading,
     },
     startup,
