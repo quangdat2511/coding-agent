@@ -36,6 +36,7 @@ export interface ModelRequest {
   readonly system?: unknown;
   readonly messages: readonly { readonly role: string; readonly content: unknown }[];
   readonly tools?: readonly { readonly name: string; readonly description?: string }[];
+  readonly thinking?: unknown;
 }
 
 export const toolNames = ({ tools = [] }: ModelRequest): string[] => tools.map(({ name }) => name);

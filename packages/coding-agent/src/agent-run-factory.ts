@@ -79,6 +79,8 @@ export type AgentRunsConfig = Pick<RunConfig, "givenRepoRoot" | "verification"> 
     readonly enableInstallTelemetry?: boolean;
   };
   readonly providerSessionId?: () => string | undefined;
+  // Applies to Model Turns only, never to a summary or naming request.
+  readonly streamReasoning?: boolean;
   // Selected Built-in Tools for the initial registry; defaults to the 7 default tools when omitted.
   readonly selectedTools?: readonly BuiltInToolName[];
 };
@@ -546,12 +548,16 @@ export async function prepareAgentRuns(
             ...modelRequest,
             ...(sessionId === undefined ? {} : { sessionId }),
             ...(cacheRetention === undefined ? {} : { cacheRetention }),
+            ...(config.streamReasoning === undefined
+              ? {}
+              : { streamReasoning: config.streamReasoning }),
           });
           const runModel =
             sessionId === undefined &&
             cacheRetention === undefined &&
             onWarmableRequest === undefined &&
-            lastPhysical === undefined
+            lastPhysical === undefined &&
+            config.streamReasoning === undefined
               ? model
               : {
                   ...model,

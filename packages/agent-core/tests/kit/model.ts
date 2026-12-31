@@ -139,21 +139,33 @@ export function withFinalMessage(
   );
 }
 
-export function textTurn(...chunks: readonly string[]): readonly ModelStreamEvent[] {
-  const message = textMessage(chunks.join(""));
-
+export function streamedBlock(
+  index: number,
+  type: "text" | "reasoning",
+  ...chunks: readonly string[]
+): readonly ModelStreamEvent[] {
   return [
-    { type: "stream_start" },
-    { type: "content_block_start", index: 0, block: { type: "text", text: "" } },
+    {
+      type: "content_block_start",
+      index,
+      block: type === "text" ? { type, text: "" } : { type, text: "", api: "messages" },
+    },
     ...chunks.map(
       (text): ModelStreamEvent => ({
         type: "content_block_delta",
-        index: 0,
-        delta: { type: "text_delta", text },
+        index,
+        delta: { type: `${type}_delta`, text },
       }),
     ),
-    { type: "content_block_stop", index: 0 },
-    { type: "turn_end", message },
+    { type: "content_block_stop", index },
+  ];
+}
+
+export function textTurn(...chunks: readonly string[]): readonly ModelStreamEvent[] {
+  return [
+    { type: "stream_start" },
+    ...streamedBlock(0, "text", ...chunks),
+    { type: "turn_end", message: textMessage(chunks.join("")) },
   ];
 }
 

@@ -11,6 +11,7 @@ import {
   failingStream,
   openTestRun,
   type ScriptedTurn,
+  streamedBlock,
   textTurn,
   throwingRequest,
   toolCallTurn,
@@ -366,6 +367,33 @@ describe("settling a failed Model Turn", () => {
     ]);
     expect(model.requests).toHaveLength(1);
   });
+
+  it.each([
+    ["with text", streamedBlock(1, "text", "Looking"), [{ type: "text", text: "Looking" }]],
+    ["with no text yet", [], []],
+  ])(
+    "keeps streamed reasoning out of the partial output of an answer %s",
+    async (_, text, content) => {
+      const { run } = openTestRun({
+        model: {
+          turns: [
+            failingStream(
+              [streamStart, ...streamedBlock(0, "reasoning", "Read the test first."), ...text],
+              new Error("socket hang up"),
+            ),
+          ],
+        },
+      });
+
+      await run.dispatch({ type: "start", task });
+      await run.result();
+      const events = await collect(run.events());
+
+      expect(
+        events.find((event) => event.type === "assistant_message_completed")?.data,
+      ).toMatchObject({ outcome: "failed", message: { content } });
+    },
+  );
 
   it("reports the blocked response and counts its usage when a content filter stops it", async () => {
     const { run } = openTestRun({

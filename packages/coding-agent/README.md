@@ -613,6 +613,11 @@ you unbound the action. The hint of `Ctrl+O` is on the bottom border while the S
 Tool Call or compaction notes. `Alt+T` has no hint there. Unbinding `details.toggle` or
 `thinking.toggle` leaves what it has collapsed with no key to show it, also after a `/reload`.
 
+Reasoning streams while the model thinks, before its answer, and a resumed Session shows it again.
+Coding Agent asks the Claude and Gemini models that can send it, and shows what other models send
+unasked. Models used directly from OpenAI or xAI show none. `coding-agent run` neither asks for
+reasoning nor streams it.
+
 On POSIX, closing the terminal can send `SIGHUP`. A second signal or an interactive shutdown
 that takes 8 seconds forces exit 130. If the terminal disconnects during a write, Coding Agent
 exits silently with 130. Windows can end the process directly without running exit hooks.
@@ -689,7 +694,7 @@ sending the original Tool Results again
 | `system_prompt` | `text`, which every Agent Run of the Session starts from, the `version` and `commit` of the Coding Agent that built it, and the sorted names of its `tools` |
 | `name` | the Session `name` the model gave, and the `usage` of the naming request when the provider reported it. The latest `name` record wins |
 | `event` | one Run Event, in the envelope of [`events.jsonl`](#files-written) and without the same three types. Unlike there, a Tool Result keeps its `details`, from which an edit's diff can be drawn again |
-| `reasoning` | the reasoning that streamed for one Assistant Message, just before its `assistant_message_completed` |
+| `reasoning` | the reasoning that streamed for one Assistant Message, just before its `assistant_message_completed`, also when the message was cancelled or failed. A blank line joins several Reasoning Blocks |
 | `extension_entry` | state that an [Extension](#extensions) saved: the `extension` id, its `customType` and `data` |
 | `interrupted` | what closes an Agent Run that was cut off, added when the Session is reopened: its `runId`, one entry in `toolResults` for each Tool Call that had no result, and the `outcomeNote` for the model |
 | `compaction` | the end of a Manual Compaction, whatever its outcome: the data of `compaction_completed`, that is `compactionId`, `outcome`, the `summary` and `cutPoint` when it completed, the `prunedToolResults` when it pruned, the `failure` when it failed, and its `usage` and `details` |

@@ -8,6 +8,7 @@ import type {
 } from "@coding-agent/ai";
 import { type Fields, isNonEmptyString, isRecord, messageOf } from "./guards.ts";
 import type { AgentFailure, ModelFailurePhase } from "./result.ts";
+import type { DisplayContentKind } from "./state.ts";
 
 export type ModelResponse =
   | { readonly ok: true; readonly message: AssistantMessage }
@@ -202,12 +203,12 @@ function finish(message: AssistantMessage): ModelResponse {
 
 export async function readModelResponse(
   open: () => ModelStream,
-  onText: (blockIndex: number, delta: string) => void,
+  onContent: (blockIndex: number, kind: DisplayContentKind, delta: string) => void,
   onUsage?: (usage: Usage) => void,
 ): Promise<ModelResponse> {
   const startedBlocks = new Set<number>();
   const openBlocks = new Set<number>();
-  const textBlocks = new Set<number>();
+  const displayKinds = new Map<number, DisplayContentKind>();
   const displayIndexes = new Map<number, number>();
   let streamOpened = false;
   const phase = (): ModelFailurePhase => (streamOpened ? "stream" : "request");
@@ -253,7 +254,9 @@ export async function readModelResponse(
           }
           startedBlocks.add(event.index);
           openBlocks.add(event.index);
-          if (event.block.type === "text") textBlocks.add(event.index);
+          if (event.block.type === "text" || event.block.type === "reasoning") {
+            displayKinds.set(event.index, event.block.type);
+          }
           break;
         case "content_block_delta": {
           if (!openBlocks.has(event.index)) {
@@ -261,13 +264,14 @@ export async function readModelResponse(
               `a delta arrived for content block ${event.index}, which is not open`,
             );
           }
-          if (!textBlocks.has(event.index) || event.delta.text === "") break;
+          const kind = displayKinds.get(event.index);
+          if (kind === undefined || event.delta.text === "") break;
           let blockIndex = displayIndexes.get(event.index);
           if (blockIndex === undefined) {
             blockIndex = displayIndexes.size;
             displayIndexes.set(event.index, blockIndex);
           }
-          onText(blockIndex, event.delta.text);
+          onContent(blockIndex, kind, event.delta.text);
           break;
         }
         case "content_block_stop":

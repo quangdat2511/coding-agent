@@ -354,6 +354,19 @@ describe("thinking.toggle", () => {
     expect(shown(terminal)).toEqual([ASSISTANT_HEADER, "All tests pass."]);
   });
 
+  it("draws no rows for the line breaks that end the reasoning, or for reasoning of nothing else", async () => {
+    const { terminal, tui } = mount([
+      assistant({ reasoning: "Check the retry first.\n\n" }),
+      assistant({ id: "assistant-2", reasoning: "\n\n" }),
+    ]);
+    await tui.flush();
+    const rows = viewport(terminal);
+    const first = rows.findIndex((row) => row.includes("Check the retry first."));
+    expect(rows[first + 1]).toEndWith("All tests pass.");
+    const second = rows.findLastIndex((row) => row.includes(ASSISTANT_HEADER));
+    expect(rows[second + 1]).toEndWith("All tests pass.");
+  });
+
   it("is independent of details.toggle", async () => {
     const { terminal, tui } = mount([assistant(), toolCall()]);
     await tui.flush();

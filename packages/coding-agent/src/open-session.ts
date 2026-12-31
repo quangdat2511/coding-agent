@@ -922,6 +922,7 @@ export async function openSession(
         approvalPolicy: options.args.approvalPolicy,
         getSettings,
         providerSessionId,
+        streamReasoning: true,
         selectedTools: initialTools.tools,
         onAiDiagnostic: (diag, diagSessionId) => {
           diagnosticStore.recordRuntimeDiagnostic(

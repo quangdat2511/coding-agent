@@ -47,6 +47,7 @@ export interface SessionModelRequest {
   readonly thinkingLevelPolicy?: "off-if-supported" | "provider-default";
   readonly cacheRetention?: CacheRetention;
   readonly sessionId?: string;
+  readonly streamReasoning?: boolean;
 }
 
 // The exact request a real Model Turn sent, captured so a Cache Warmer can replay it later with a
@@ -186,6 +187,7 @@ export function createModelPort({
     maxOutputTokens,
     cacheRetention,
     sessionId,
+    streamReasoning,
     thinkingLevelPolicy,
   }: SessionModelRequest): StreamOptions => {
     let requestLevel: ThinkingLevel | undefined;
@@ -205,6 +207,7 @@ export function createModelPort({
       ...(capabilities.parallelToolCallControl ? { parallelToolCalls } : {}),
       ...(sessionId === undefined ? {} : { sessionId }),
       ...(cacheRetention === undefined ? {} : { cacheRetention }),
+      ...(streamReasoning === undefined ? {} : { streamReasoning }),
       ...(requestLevel === undefined ? {} : { thinkingLevel: requestLevel }),
     };
   };
