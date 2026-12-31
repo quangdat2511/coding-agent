@@ -120,6 +120,7 @@ function checkInput({ path, content }: WriteInput): string | undefined {
 
 // The largest file whose text an overwrite reads for the Approval. A larger file, such as a log or
 // a build output, is replaced without being read, so prepare does not hold all of it in memory.
+// Edit uses the same limit for the text before and after that it gives the Approval.
 export const MAX_REPLACED_TEXT_BYTES = 1024 * 1024;
 
 // The text before and after an overwrite. A file that is not UTF-8 text, that is larger than
