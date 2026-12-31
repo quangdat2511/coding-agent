@@ -446,6 +446,13 @@ written when `coding-agent run` was the only other mode.
 - **ADR 0024 §2, §5, §6**: when a Session reads the Credentials File again, `auth login` and
   `auth logout`.
 
+### 12. Amendments
+
+On 2026-12-30, [Wayfinder: Stage 6 Group 2, Package manager](https://datn-fit-hcmus.atlassian.net/browse/CDA-566) ([ADR 0030](./0030-package-manager.md)) amended this record:
+
+- **Exposed Actions** (§5.6): adds `packages.list` and `extensions.cancelReload` to the `Exposed`
+  Actions table. See ADR 0030 §§5.1, 5.2.
+
 ## Considered options
 
 - **Several Sessions in one process**, as the servers of Codex and OpenCode do. Two loads of one

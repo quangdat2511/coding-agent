@@ -81,6 +81,9 @@ This record consolidates the nine resolved tickets of
   `Repository Settings File` and stored under `<repoRoot>/.coding-agent/`, gated by `Project
   Trust`), or `temporary` (loaded for one process via CLI flag without writing to a `Settings
   File`).
+- **Canonical Identity**: the normalized identifier derived from a `Package Source` (stripping
+  versions, refs, userinfo, and queries, and canonicalizing local paths) used for cross-scope
+  deduplication, `update`/`remove` matching, and redacted diagnostics.
 
 Theme bundling (`"codingAgent.themes"`) is out of scope because Coding Agent has no theme system.
 
@@ -137,13 +140,15 @@ Pinning and `Canonical Identity` rules:
     is authoritative for all three types: omitted keys do not fall back to convention directories,
     even when a user filter object is configured in a `Settings File`.
   - When no manifest resource key is defined, discovery falls back to convention directories:
-    - `<packageRoot>/extensions/`: ADR 0011 rules (`*.ts`/`*.js` top-level plus 1-level
-      subdirectories with `package.json` `"codingAgent.extensions"` or `index.ts`/`index.js`).
+    - `<packageRoot>/extensions/`: ADR 0011 §2.1 rules (`*.ts`, `*.mts`, `*.js`, `*.mjs`, `*.cjs`
+      top-level plus 1-level subdirectories with `package.json` `"codingAgent.extensions"` or
+      `index.{ts,mts,js,mjs,cjs}`).
     - `<packageRoot>/skills/`: ADR 0015 native mode (root-level flat `*.md` plus recursive
       `SKILL.md`).
     - `<packageRoot>/prompts/`: recursive `**/*.md`.
-    - All directory walkers skip dotfiles (`.name`), skip `node_modules`, and honor
-      `.gitignore`/`.ignore`.
+    - All package directory walkers skip dotfiles (`.name`), skip `node_modules`, and honor
+      `.gitignore`/`.ignore` (intentionally diverging from ADR 0015 §1.1's non-package Skill
+      scanners, which do not read `.gitignore`/`.ignore`; recorded in ADR 0015 §10).
   - A `local` source pointing to a single `.ts` or `.js` file is treated as a single Extension
     entry. A `local` directory with no manifest, no convention directories, and no
     `index.ts`/`index.js` emits a `Resource Diagnostic` warning rather than attempting to import it.
@@ -219,9 +224,11 @@ Short store paths keep managed directories well below Windows `MAX_PATH` (260 ch
   built with `AUTOLOAD_FLAGS` (without `--trim`), even with an empty `PATH`, and avoids Windows
   `npm.cmd` shims. Coding Agent adds no `npm`, `pnpm`, or `npmCommand` setting.
 - **Fixed `bun` flags**:
-  `--ignore-scripts --linker=hoisted --config=<store>/bunfig.toml --no-progress --silent --omit=peer`
-  (adding `--omit=dev` when installing dependencies for a `git:` package). `--linker=hoisted`
-  avoids NTFS junctions, which `workspace.ts` rejects.
+  `--ignore-scripts --linker=hoisted --config=<scopeStore>/npm/bunfig.toml --no-progress --silent --omit=peer`
+  (adding `--omit=dev` when installing dependencies for a `git:` package), where `<scopeStore>` is
+  `<CODING_AGENT_HOME>/packages` (`global`), `<repoRoot>/.coding-agent/packages` (`repository`), or
+  `<CODING_AGENT_HOME>/tmp/packages` (`temporary`, with `<scopeStore>/npm/<hash16>/bunfig.toml`).
+  `--linker=hoisted` avoids NTFS junctions, which `workspace.ts` rejects.
 - **Optional external `git` on `PATH`**: required only for `git:` packages. Missing `git` fails
   closed (`ENOENT` -> exit `1`) with an actionable message naming `git` on `PATH` (and Git for
   Windows on `win32`, without requiring WSL); `npm:` and `local` packages remain unaffected.
@@ -239,9 +246,9 @@ Short store paths keep managed directories well below Windows `MAX_PATH` (260 ch
 - **`install <source>`**:
   1. Acquire the per-store lock.
   2. Install on disk first:
-     - `npm:`: `bun add <spec>` in `<store>/npm/`.
-     - `git:`: clone into a same-volume staging directory (`<store>/.tmp/<8-hex>/`), then
-       atomically rename to `<store>/git/<host>/<path>`. Unpinned sources run
+     - `npm:`: `bun add <spec>` in `<scopeStore>/npm/`.
+     - `git:`: clone into a same-volume staging directory (`<scopeStore>/.tmp/<8-hex>/`), then
+       atomically rename to `<scopeStore>/git/<host>/<path>`. Unpinned sources run
        `git clone --depth 1 --no-tags --single-branch`; pinned `@ref` sources run `git init`,
        `git remote add origin`, `git fetch --depth 1 --no-tags origin <ref>`, and
        `git checkout --detach FETCH_HEAD` (falling back to deeper fetch when shallow fetch-by-SHA
@@ -352,7 +359,11 @@ Short store paths keep managed directories well below Windows `MAX_PATH` (260 ch
     applying any setting and silently ignoring read/parse errors) and installed artifacts under
     `<repoRoot>/.coding-agent/packages/`. It returns normalized, credential-redacted canonical
     identities plus any unlisted installed package directories (capped at 3 plus `"+N more"` per
-    [ADR 0020](./0020-project-trust.md) §7.2).
+    [ADR 0020](./0020-project-trust.md) §7.2). Because Skills and Prompt Templates bundled inside a
+    repository `Package` are gated by `"packages"`, `Trust dialog` copy (ADR 0020 §7.2 /
+    `packages/tui/src/trust-dialog.ts`) narrows to `"Standalone Skills, Prompt Templates and
+    AGENTS.md load either way."` and `Gated Resource` in `packages/coding-agent/CONTEXT.md` is
+    updated to match.
 - **CLI trust enforcement**: all mutating `--repository` CLI commands (`install`, `update`,
   `remove`) require `isTrusted("packages")` and fail closed with exit `2` naming `/trust` or
   `--trust-project`. `packages list` stays read-only (reporting untrusted repository packages as
@@ -401,8 +412,9 @@ Short store paths keep managed directories well below Windows `MAX_PATH` (260 ch
   - **Prompt Templates**: passed as pre-resolved recursive `.md` entries (`packagePrompts`) into
     `discoverPromptTemplates(...)` without re-running flat directory scans.
 - `ExtensionSource`, `SkillSource`, and `PromptTemplateSource` extend additively with `"package"`,
-  carrying optional `packageScope?: "global" | "repository" | "temporary"` and `packageId?: string`
-  (redacted `Canonical Identity`).
+  carrying an optional `packageOrigin?: { readonly scope: "global" | "repository" | "temporary";
+  readonly id: string }` (present whenever `source === "package"`, where `id` is the redacted
+  `Canonical Identity`).
 - **Defense-in-depth in `ExtensionTrustGate`**: in addition to `PackageManager` blocking untrusted
   `repository` packages before disk or network I/O, `ExtensionTrustGate` allows
   `source === "package"` for `global`/`temporary` scopes and requires
@@ -442,8 +454,12 @@ with `temporary` (`--package`) ahead of auto-discovery for Skills and Prompt Tem
 - **Multi-entry `ExtensionId` derivation**: explicit `export const id` always wins (ADR 0011).
   Single-entry packages (counted on the package's offered set before user filtering) derive
   `packageName` (or package directory basename). Multi-entry packages derive
-  `<packageName>--<sanitized-relative-stem>` (`/` normalized to `.`, bounded to 128 chars), avoiding
-  `duplicate_extension_id` while staying within `USER_EXTENSION_ID_PATTERN`.
+  `<packageName>--<sanitized-relative-stem>` (`/` normalized to `.`). To stay strictly within
+  `USER_EXTENSION_ID_PATTERN` (`^(@[a-z0-9._-]+\/)?[a-zA-Z0-9._-]{1,64}$`, total length `<= 128` per
+  ADR 0011 §6.2), any `@scope/` prefix is preserved and the post-scope segment is bounded to **64
+  characters**: if the post-scope segment exceeds 64 characters, truncate it to 55 characters and
+  append `-<hash8>` (first 8 hex characters of SHA-256 over the full relative entry path), avoiding
+  `duplicate_extension_id` collisions.
 - **`codingAgent.replaces` semantics**: a package replaces a Built-in Extension (such as
   `builtin:mcp`) only when `"replaces": ["builtin:..."]` is explicitly declared in its `Package
   Manifest` and at least one extension entry from that package survives filtering, passes
@@ -509,12 +525,14 @@ touching Coding Agent's own host `node_modules` or `/$bunfs/`.
   `{ ok: true, packages: readonly PackageStatusEntry[], repositoryTrust: "trusted" | "untrusted" |
   "none" }` passed through `redact` (`canonicalIdentity`, `scope`, `sourceType`, `status`, and
   active `extensions`/`skills`/`prompts` counts). No new `ClientAction` is needed; `packages.list`
-  also serves `RPC mode` and `SDK` clients directly.
+  is added to the `Exposed` Actions table in [ADR 0025](./0025-rpc-mode.md) §5.6 so `RPC mode` and
+  `SDK` clients can call it directly.
 
 #### 5.2 Reload Progress, `extensions.cancelReload`, and Overlay Preemption
 
 - Adds a JSON-only `Session Controller` Action `extensions.cancelReload` (args `{}`, symmetric with
-  `compaction.cancel`), returning `{ ok: true }` while `reloading` is active or refusing with
+  `compaction.cancel` and exposed in [ADR 0025](./0025-rpc-mode.md) §5.6 alongside
+  `extensions.reload`), returning `{ ok: true }` while `reloading` is active or refusing with
   `no_reload` otherwise. It aborts only the `PackageManager.resolve()` phase via `AbortSignal` and
   never interrupts the transactional `Extension Runner` teardown/reload phase.
 - During `/reload` auto-install, redacted progress from `onPackageProgress` renders on the amber
@@ -546,10 +564,12 @@ touching Coding Agent's own host `node_modules` or `/$bunfs/`.
   (`git:github.com/org/repo@<40-hex-sha>`) directly in `<repoRoot>/.coding-agent/settings.json`.
   Combined with non-overridable `--ignore-scripts`, hardened `git` flags, `Project Trust` gating,
   and "install missing only" auto-install, this covers v1 reproducibility and safety needs.
-- **Pinning hygiene**: `coding-agent packages install <source> --repository` persists `<source>`
-  verbatim with no automatic pin rewrite and no `--pin` flag in v1. Semver ranges, dist-tags, git
-  tags, and branches remain allowed in `Repository Settings File` without blocking or warning; docs
-  explicitly note that only exact semver and full 40-char commit SHAs provide immutable pinning.
+- **Pinning hygiene**: `coding-agent packages install <source> --repository` persists `npm:` and
+  `git:` `<source>` strings verbatim with no automatic pin rewrite and no `--pin` flag in v1 (while
+  `local` sources persist the path normalized relative to the scope base per §§1.2, 2.1). Semver
+  ranges, dist-tags, git tags, and branches remain allowed in `Repository Settings File` without
+  blocking or warning; docs explicitly note that only exact semver and full 40-char commit SHAs
+  provide immutable pinning.
 - **Local-only `bun.lock` and reserved path**: `<repoRoot>/.coding-agent/packages/.gitignore`
   (`*\n!.gitignore\n`) keeps the entire managed store (including local `bun.lock`) untracked, with
   no `--frozen-lockfile` mode in v1. Any future repository-committed lockfile will live at the
@@ -640,14 +660,14 @@ and bottom-border reload progress/cancel wiring in `@coding-agent/tui`):
 
 | Phase | Slice | Depends on | Target modules | Key acceptance criteria |
 | --- | --- | --- | --- | --- |
-| P1 | Source parser, Canonical Identity, manifest walker, containment, and 2-stage filter engine | None | `packages/coding-agent/src/packages/{source,manifest,filter}.ts` | Fail-explicit `npm:`/`git:`/local parser; inline credential rejection; exact-semver & `@ref` pinning; all-or-nothing `"codingAgent"` manifest + convention-dir fallback (`prompts/` recursive); `realpath` containment (`path_escape`); 4-pass filter + `autoload: false` sequential delta; unit tests across POSIX & Windows path fixtures |
-| P2 | Process launcher `overrideEnv` seam, per-store `wx` lock, storage layout, and embedded `bun` / external `git` runners | P1 | `packages/tools/src/child-process.ts`, `packages/coding-agent/src/packages/{store,lock,runner}.ts` | `overrideEnv` forces `BUN_BE_BUN=1` and `GIT_TERMINAL_PROMPT=0`; fixed `--ignore-scripts --linker=hoisted --config=<store>/bunfig.toml --omit=peer` and hardened `git` flags (`hooksPath`, `symlinks=false`, `longpaths=true`, `protocol.file.allow=never`, `submodule.recurse=false`); `.gitignore` creation; `tmp/packages/<hash16>` 7-day lazy sweep; PID/bootTime `wx` lock + 5 s contention timeout + `AbortSignal` cleanup + Windows `EBUSY`/`EPERM` retries |
-| P3 | `Settings File` `packages` schema/accessors and `"packages"` `Project Trust` `GatedResource` | P1 | `packages/coding-agent/src/settings/`, `packages/coding-agent/src/trust/` | `PACKAGES_SECTION` in `SETTINGS_CATALOG`; separate global/repo validated accessors; partial-array value-free notices; `autoload: false` rejected in global; `readonly` in `/settings`; excluded from `ExtensionAPI.getSettings()`; `"packages"` `GatedResource` requiring full `Project Trust` with containment-checked read-only `detect(repoRoot)` |
-| P4 | `PackageManager` lifecycle (`install`, `remove`, `update`, `list`, `resolve`) and `coding-agent packages` CLI | P2, P3 | `packages/coding-agent/src/packages/manager.ts`, `packages/coding-agent/src/cli/packages.ts`, `packages/coding-agent/src/cli.ts` | Disk-first `install` with rollback; zero-arg `packages install`; settings-first `remove` (never deletes `local` or global store on delta remove); `update` (`--repository`/`--all`, concurrency cap 4, `.update-incomplete`, partial-failure exit `1`); `--offline`/`CODING_AGENT_OFFLINE`; CLI trust enforcement (exit `2`); `--package` temporary flag (rejected in `coding-agent run`) |
-| P5 | Runtime discovery integration, precedence, collisions, `/reload` ordering, and store `require.cache` eviction | P3, P4 | `packages/coding-agent/src/extensions/`, `packages/coding-agent/src/skills/`, `packages/coding-agent/src/prompts/`, `packages/coding-agent/src/session/controller.ts` | Single-pass `PackageManager.resolve()` feeding Extensions, Skills, and Prompt Templates; additive `"package"` source union; `ExtensionTrustGate` defense-in-depth for `repository` scope; `--no-<type>` filtering; `<pkg>--<stem>` `ExtensionId`; explicit `replaces`; basename recursive prompt naming; 6-tier Skills/Prompts & Extension ordering; `storeRoots` `require.cache` eviction on `/reload`; headless `coding-agent run` zero package I/O |
-| P6 | Interactive `/packages` Slash Command, `packages.list` & `extensions.cancelReload` Actions, and `Frame` reload progress | P5 | `packages/coding-agent/src/commands/`, `packages/coding-agent/src/session/controller.ts`, `packages/tui/src/` | Zero-arg `/packages` notice (allowed during active `Agent Run`, `invalid_args` on trailing args); redacted JSON-only `packages.list` and `extensions.cancelReload` Actions; `Frame` bottom-border amber progress during `/reload` and post-`Trust dialog` auto-install; `run.cancel` aborts only `PackageManager.resolve()` without triggering `Quit` or reverting trust |
-| P7 | Tiered redaction, Stage 3 sanitizer extensions, `subsystem: "package"`, `/debug`, `Bug Report`, and `Crash Log` | P4, P5, P6 | `packages/coding-agent/src/diagnostics/`, `packages/coding-agent/src/bug-report.ts`, `packages/coding-agent/src/crash-log.ts` | Stage 3 userinfo/`Basic`/`_authToken`/token-prefix scrubbing; tiered local vs. `Bug Report` `Canonical Identity` redaction (`git:<redacted-host>/<hash8>`); 1-line `<= 256` char local `stderr` and omitted `Bug Report` `stderr`; `Debug Log` `packages` section; TUI `/bug-report` (cap 50) & static-guard-compliant standalone `coding-agent bug-report`; `Crash Log` allow-list updates |
-| P8 | Cross-platform verification, compiled-binary smoke tests, and documentation | P4–P7 | `packages/coding-agent/tests/`, `scripts/smoke-compiled-binary.ts` | Linux/macOS/Windows CI matrix tests (isolated env, fake/local npm & git registries, symlink/junction `path_escape`, lock contention, `SIGINT` cleanup); compiled executable smoke test verifying `BUN_BE_BUN=1` with empty `PATH` and `--package` / `packages install` |
+| P1 | Source parser, `Canonical Identity`, manifest walker, containment, 2-stage filter engine, `subsystem: "package"`, and Stage 3 / tiered redaction | None | `packages/coding-agent/src/packages/{source,manifest,filter}.ts`, `packages/coding-agent/src/diagnostics.ts`, `packages/coding-agent/src/resource-diagnostics.ts` | Fail-explicit `npm:`/`git:`/local parser; inline credential rejection; exact-semver & `@ref` pinning; all-or-nothing `"codingAgent"` manifest + convention-dir fallback (`prompts/` recursive); `realpath` containment (`path_escape`); 4-pass filter + `autoload: false` sequential delta; `subsystem: "package"` in `DiagnosticSubsystem`; Stage 3 userinfo/`Basic`/`_authToken`/token-prefix scrubbing and tiered local vs. `Bug Report` `Canonical Identity` redaction (`git:<redacted-host>/<hash8>`); unit tests across POSIX & Windows path fixtures |
+| P2 | Process launcher `overrideEnv` seam, per-store `wx` lock, storage layout, and embedded `bun` / external `git` runners | P1 | `packages/tools/src/child-process.ts`, `packages/coding-agent/src/packages/{store,lock,runner}.ts` | `overrideEnv` forces `BUN_BE_BUN=1` and `GIT_TERMINAL_PROMPT=0`; fixed `--ignore-scripts --linker=hoisted --config=<scopeStore>/npm/bunfig.toml --omit=peer` and hardened `git` flags (`hooksPath`, `symlinks=false`, `longpaths=true`, `protocol.file.allow=never`, `submodule.recurse=false`); `.gitignore` creation; `tmp/packages/<hash16>` 7-day lazy sweep; PID/bootTime `wx` lock + 5 s contention timeout + `AbortSignal` cleanup + Windows `EBUSY`/`EPERM` retries; 1-line `<= 256` char redacted local `stderr` capture |
+| P3 | `Settings File` `packages` schema/accessors and `"packages"` `Project Trust` `GatedResource` | P1 | `packages/coding-agent/src/settings/`, `packages/coding-agent/src/trust/`, `packages/tui/src/trust-dialog.ts` | `PACKAGES_SECTION` in `SETTINGS_CATALOG`; separate global/repo validated accessors; partial-array value-free notices; `autoload: false` rejected in global; `readonly` in `/settings`; excluded from `ExtensionAPI.getSettings()`; `"packages"` `GatedResource` requiring full `Project Trust` with containment-checked read-only `detect(repoRoot)`; narrowed `Trust dialog` copy for standalone Skills/Prompt Templates |
+| P4 | `PackageManager` lifecycle (`install`, `remove`, `update`, `list`, `resolve`) and `coding-agent packages` CLI | P2, P3 | `packages/coding-agent/src/packages/manager.ts`, `packages/coding-agent/src/packages-args.ts`, `packages/coding-agent/src/packages-command.ts`, `packages/coding-agent/src/cli.ts` | Disk-first `install` with rollback; zero-arg `packages install`; settings-first `remove` (never deletes `local` or global store on delta remove); `update` (`--repository`/`--all`, concurrency cap 4, `.update-incomplete`, partial-failure exit `1`); `--offline`/`CODING_AGENT_OFFLINE`; CLI trust enforcement (exit `2`); `--package` temporary flag (rejected in `coding-agent run`) |
+| P5 | Runtime discovery integration, startup auto-install, `--package` lifecycle, `onPackageProgress`, precedence, `/reload`, and store cache eviction | P3, P4 | `packages/coding-agent/src/extensions/`, `packages/coding-agent/src/skills.ts`, `packages/coding-agent/src/prompt-templates.ts`, `packages/coding-agent/src/open-session.ts`, `packages/coding-agent/src/session-controller.ts`, `packages/coding-agent/src/interactive.ts`, `packages/coding-agent/src/rpc/` | Single-pass `PackageManager.resolve()` feeding Extensions, Skills, and Prompt Templates; additive `"package"` source union with `packageOrigin`; `ExtensionTrustGate` defense-in-depth for `repository` scope; `--no-<type>` filtering; `<pkg>--<stem>` `ExtensionId` (64-char post-scope cap + `-<hash8>`); explicit `replaces`; basename recursive prompt naming; 6-tier Skills/Prompts & Extension ordering; fail-open startup auto-install across TUI, One-shot, RPC, and ACP (§3.3); `--package` fail-fast on startup vs. fail-open on `/reload` (§4.3); stream-isolated `onPackageProgress` for TUI/One-shot/RPC/ACP (§4.3); `storeRoots` `require.cache` eviction on `/reload`; headless `coding-agent run` zero package I/O |
+| P6 | Interactive `/packages` Slash Command, `packages.list` & `extensions.cancelReload` Actions (including RPC exposure), and `Frame` reload progress | P5 | `packages/coding-agent/src/slash-commands.ts`, `packages/coding-agent/src/session-controller.ts`, `packages/coding-agent/src/rpc/`, `packages/tui/src/` | Zero-arg `/packages` notice (allowed during active `Agent Run`, `invalid_args` on trailing args); redacted JSON-only `packages.list` and `extensions.cancelReload` Actions exposed in RPC (§5.1, §5.2) with regenerated RPC JSON Schema; `Frame` bottom-border amber progress during `/reload` and post-`Trust dialog` auto-install; `run.cancel` aborts only `PackageManager.resolve()` without triggering `Quit` or reverting trust |
+| P7 | `Debug Log`, `/bug-report`, standalone `coding-agent bug-report`, and `Crash Log` package coverage | P4, P5, P6, and ADR 0022 (`/debug` & `/bug-report`) | `packages/coding-agent/src/bug-report.ts`, `packages/coding-agent/src/crash-log.ts`, `packages/coding-agent/src/session-controller.ts` | `Debug Log` additive `packages` section (`schemaVersion: 1`, zero extra I/O); TUI `/bug-report` aggregate counts, `lastResolve`, capped-50 redacted inventory, and omitted `stderr`; static-guard-compliant standalone `coding-agent bug-report` read-only Settings-only counts; `Crash Log` allow-list updates (`subcommand: "packages"`, `packageAction`, `flags.offline`, `flags.temporaryPackageCount`, `CODING_AGENT_OFFLINE`) |
+| P8 | Cross-platform verification, compiled-binary smoke tests, and documentation | P4–P7 | `packages/coding-agent/tests/`, `scripts/smoke-compiled-binary.ts`, `docs/` / `README.md` | Linux/macOS/Windows CI matrix tests (isolated env, fake/local npm & git registries, symlink/junction `path_escape`, lock contention, `SIGINT` cleanup, Windows `EBUSY`/`EPERM` retries); compiled executable smoke test verifying `BUN_BE_BUN=1` with empty `PATH` and `--package` / `packages install`; user docs covering CLI, manifest, offline mode, and explicit note that only exact semver and full 40-char commit SHAs provide immutable pinning (§6) |
 
 ### 9. Amendments to Earlier ADRs
 
@@ -656,22 +676,28 @@ and bottom-border reload progress/cancel wiring in `@coding-agent/tui`):
   option on `ChildProcessLauncher` in `@coding-agent/tools` for forced subprocess environment
   overrides (`BUN_BE_BUN=1`, `GIT_TERMINAL_PROMPT=0`); adds `coding-agent packages` subcommands and
   repeatable `--package <source>` on non-headless entry points.
+- **[ADR 0009](./0009-multi-prompt-sessions-and-session-resume.md) §12**: adds JSON-only `Session
+  Controller` Actions `packages.list` and `extensions.cancelReload` (§7.3) and accepts repeatable
+  `--package <source>` and `--offline` on interactive, One-shot, and RPC entry points (§9.1).
 - **[ADR 0011](./0011-extensions-api.md) §9**: extends `ExtensionSource` additively with
-  `"package"` (plus optional `packageScope`/`packageId`); adds `ExtensionTrustGate` defense-in-depth
-  requiring `projectTrust.isTrusted("packages")` for `repository` package extensions; defines
-  multi-entry `<packageName>--<sanitized-relative-stem>` `ExtensionId` derivation and explicit
+  `"package"` (plus optional `packageOrigin`); updates Extension load order (§2.4); adds
+  `ExtensionTrustGate` defense-in-depth (§2.6) requiring `projectTrust.isTrusted("packages")` for
+  `repository` package extensions; defines multi-entry `<packageName>--<sanitized-relative-stem>`
+  `ExtensionId` derivation (bounded to 64 post-scope chars with `-<hash8>` truncation) and explicit
   `codingAgent.replaces` verification; extends `ExtensionCacheEvictionPlan` with `storeRoots` to
   evict package `node_modules` on `/reload`; keeps `@coding-agent/coding-agent/extensions` at its
   two runtime exports and omits `packages` from `ExtensionSettingsSnapshot`.
 - **[ADR 0014](./0014-slash-commands.md) §8**: adds zero-argument Built-in Slash Command
   `/packages` (ephemeral `Session notice`, allowed during active `Agent Run`, backed by JSON-only
   `packages.list` Action with no new `ClientAction`); extends `PromptTemplateSource` additively with
-  `"package"` and recursive `prompts/**/*.md` basename naming; updates `/reload` ordering to resolve
-  packages before Extension and Prompt Template reload.
-- **[ADR 0015](./0015-skills.md) §10**: extends `SkillSource` additively with `"package"` (scanned
-  in `scanMode: "native"` with `Skill Root` containment inside `canonicalPackageRoot` and
-  `canonicalRepoRoot` for `repository` scope), integrating `temporary`, `repository`, and `global`
-  package tiers into the first-wins Skill precedence order.
+  `"package"` (`packageOrigin`) and recursive `prompts/**/*.md` basename naming; updates `/reload`
+  ordering to resolve packages before Extension and Prompt Template reload.
+- **[ADR 0015](./0015-skills.md) §10**: extends `SkillSource` additively with `"package"`
+  (`packageOrigin`, scanned in `scanMode: "native"` with `Skill Root` containment inside
+  `canonicalPackageRoot` and `canonicalRepoRoot` for `repository` scope), notes that package
+  directory walkers honor `.gitignore`/`.ignore` (whereas non-package Skill scanners keep ADR 0015
+  §1.1 behavior), and integrates `temporary`, `repository`, and `global` package tiers into the
+  first-wins Skill precedence order.
 - **[ADR 0016](./0016-settings-manager.md) §8**: registers `PACKAGES_SECTION` (`packages`,
   `globalOnly: false`, `headlessRelevant: false`, `defaultValue: []`, `applies: "next_startup"`)
   with separate per-tier validated accessors, partial-array value-free notices, rejection of
@@ -681,8 +707,8 @@ and bottom-border reload progress/cancel wiring in `@coding-agent/tui`):
 - **[ADR 0020](./0020-project-trust.md) §9**: registers the `"packages"` (`Repository Packages`)
   `Gated Resource` requiring full `Project Trust` (never `--trust-repo-settings` or
   `--trust-repo-extensions` alone, with no `--trust-repo-packages` flag), with containment-checked
-  read-only `detect(repoRoot)` and unified `Frame` reload/auto-install progress after `Trust
-  dialog` acceptance.
+  read-only `detect(repoRoot)`, narrowed `Trust dialog` copy for standalone Skills/Prompt Templates
+  (§7.2), and unified `Frame` reload/auto-install progress after `Trust dialog` acceptance.
 - **[ADR 0022](./0022-crash-logs-bug-reports-and-diagnostics.md) §11**: adds `subsystem: "package"`
   to `DiagnosticSubsystem` (keeping the 7 `ResourceCollisionType`s); extends Stage 3 redaction for
   URL userinfo, `Basic `, `_authToken=`, and npm/Git token prefixes; adds tiered `Bug Report`
@@ -690,10 +716,14 @@ and bottom-border reload progress/cancel wiring in `@coding-agent/tui`):
   `packages` section to `Debug Log`, aggregate + capped-50 redacted inventory to `/bug-report`,
   read-only Settings-only counts to standalone `coding-agent bug-report`, and `packages` CLI /
   `CODING_AGENT_OFFLINE` entries to the `Crash Log` allow-list.
+- **[ADR 0023](./0023-telemetry.md) §10**: supersedes the note in §6.1 that no `--offline` CLI flag
+  is added; `--offline` joins `CODING_AGENT_OFFLINE` as a CLI offline switch disabling both Install
+  Telemetry and network package operations.
+- **[ADR 0025](./0025-rpc-mode.md) §12**: adds `packages.list` and `extensions.cancelReload` to
+  the `Exposed` Actions table in §5.6.
 - **Preserved invariants**: [ADR 0001](./0001-tool-contracts-and-safety-policy.md) Credential
-  Isolation, [ADR 0005](./0005-terminalbench-evaluation-protocol.md) headless and TerminalBench
-  isolation, and [ADR 0009](./0009-multi-prompt-sessions-and-session-resume.md) JSON-only `Session
-  Controller` Actions (`packages.list`, `extensions.cancelReload`).
+  Isolation and [ADR 0005](./0005-terminalbench-evaluation-protocol.md) headless and TerminalBench
+  isolation.
 
 ## Evidence Behind This Record
 
@@ -702,12 +732,17 @@ and bottom-border reload progress/cancel wiring in `@coding-agent/tui`):
   `research/cda-567-pi-package-manager` (commit `bc32d642634acce8c7855b327d4065812891dc21`), audited
   against `earendil-works/pi` commit `d5c6ac060b2949b62a0ff274da7e27fb10ed0cbb`
   (`@earendil-works/pi-coding-agent` v1.12.0).
-- **Bun and Git cross-platform experiments
-  ([CDA-568](https://datn-fit-hcmus.atlassian.net/browse/CDA-568))**:
+- **Bun and Git experiments ([CDA-568](https://datn-fit-hcmus.atlassian.net/browse/CDA-568))**:
   `docs/research/cda-568-bun-cross-platform-packages.md` on throwaway branch
-  `research/cda-568-bun-cross-platform-packages` (commit `5ac94d2`), verified on Bun 1.4.2 and Git
-  2.43.0 (compiled-binary `BUN_BE_BUN=1` with empty `PATH`, `--ignore-scripts --linker=hoisted`,
-  managed `bunfig.toml`, hardened `git` flags, and `<store>/node_modules` `require.cache` behavior).
+  `research/cda-568-bun-cross-platform-packages` (commit `5ac94d2`), executed on **Linux x64** with
+  Bun 1.4.2 and Git 2.43.0 (compiled-binary `BUN_BE_BUN=1` with empty `PATH`, `--ignore-scripts
+  --linker=hoisted`, managed `bunfig.toml`, hardened `git` flags, and `<store>/node_modules`
+  `require.cache` behavior).
+- **Unrun assumptions (to be verified by CI and P8)**: Windows and macOS behavior from `CDA-568`
+  is based on primary documentation rather than live runs on those hosts, specifically:
+  `BUN_BE_BUN=1` inside compiled `coding-agent.exe` on Windows, `git -c core.hooksPath=NUL` and
+  `-c core.longpaths=true`, NTFS junction rejection under `--linker=hoisted`, and Windows
+  `EBUSY`/`EPERM` retries for store locking and `SIGINT` staging cleanup.
 - **Decision trail**: settled across
   [CDA-569](https://datn-fit-hcmus.atlassian.net/browse/CDA-569),
   [CDA-570](https://datn-fit-hcmus.atlassian.net/browse/CDA-570),
@@ -746,9 +781,10 @@ and bottom-border reload progress/cancel wiring in `@coding-agent/tui`):
   scopes, with full `Project Trust` gating, fail-open startup/reload auto-install, hardened
   subprocesses, and strict headless/TerminalBench isolation.
 - `packages/coding-agent/CONTEXT.md` gains **Package**, **Package Source**, **Package Manifest**,
-  and **Package Scope** under `### Packages`.
-- Earlier ADRs (`0004`, `0011`, `0014`, `0015`, `0016`, `0020`, `0022`) record targeted amendments
-  without breaking public runtime exports, headless schemas, or existing trust guarantees.
+  **Package Scope**, and **Canonical Identity** under `### Packages`, and updates **Gated Resource**.
+- Earlier ADRs (`0004`, `0009`, `0011`, `0014`, `0015`, `0016`, `0020`, `0022`, `0023`, `0025`)
+  record targeted amendments without breaking public runtime exports, headless schemas, or existing
+  trust guarantees.
 - **Accepted v1 limitations**: monorepo git subpaths, interactive TUI package mutations, startup
   update-check banners, and repository-committed lockfiles/SRI pinning are deferred post-v1;
   packages relying on npm `postinstall` build scripts are unsupported while `--ignore-scripts` is

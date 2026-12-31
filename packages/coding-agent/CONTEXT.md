@@ -56,8 +56,9 @@ _Avoid_: Workspace trust, folder trust, repository allowlist
 
 **Gated Resource**:
 Something in a repository that can run code or change settings and that loads only when its
-Repository Root is trusted: repository Extensions, the Repository Settings File, and what another
-feature registers with Project Trust. Skills, Prompt Templates and `AGENTS.md` are not Gated
+Repository Root is trusted: repository Extensions, the Repository Settings File, repository
+Packages (including any Skills and Prompt Templates bundled inside them), and what another feature
+registers with Project Trust. Standalone Skills, Prompt Templates, and `AGENTS.md` are not Gated
 Resources.
 _Avoid_: Trusted file, protected resource
 
@@ -430,6 +431,12 @@ File and stored under `<CODING_AGENT_HOME>`), `repository` (in the Repository Se
 stored under `<repoRoot>/.coding-agent/`, gated by Project Trust), or `temporary` (loaded for one
 process via CLI flag without writing to a Settings File).
 _Avoid_: User scope, project scope, local scope, tier
+
+**Canonical Identity**:
+The normalized identifier derived from a Package Source (stripping versions, refs, userinfo, and
+queries, and canonicalizing local paths) used for cross-scope deduplication, `update`/`remove`
+matching, and redacted diagnostics.
+_Avoid_: Package key, normalized spec, package id
 
 ### MCP
 

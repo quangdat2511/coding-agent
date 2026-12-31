@@ -641,6 +641,12 @@ On 2026-12-30, [Wayfinder: Stage 6 Group 1, RPC mode, SDK and ACP](https://datn-
   child process and callbacks cannot reach it. A program sets `CODING_AGENT_TELEMETRY_FILE` in the
   environment of the child instead. The internal options stay for tests. See ADR 0027 §6.
 
+On 2026-12-30, [Wayfinder: Stage 6 Group 2, Package manager](https://datn-fit-hcmus.atlassian.net/browse/CDA-566) ([ADR 0030](./0030-package-manager.md)) amended this record:
+
+- **`--offline` CLI flag** (§6.1): supersedes "no `--offline` CLI flag is added". Coding Agent adds
+  `--offline` alongside `CODING_AGENT_OFFLINE`; both disable Install Telemetry and network package
+  operations. See ADR 0030 §2.4.
+
 ## Considered Options
 
 - **Creating a 6th workspace package (`@coding-agent/telemetry`)**: would force a second `tsc`

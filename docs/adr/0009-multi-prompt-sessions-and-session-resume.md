@@ -2359,6 +2359,16 @@ On 2026-12-30, [Wayfinder: Stage 6 Group 1, RPC mode, SDK and ACP](https://datn-
   numbers and there is no reconnect. Clients over a network, background Sessions and `--no-session`
   stay out of scope. See ADR 0025 §§1, 5.7.
 
+On 2026-12-30, [Wayfinder: Stage 6 Group 2, Package manager](https://datn-fit-hcmus.atlassian.net/browse/CDA-566) ([ADR 0030](./0030-package-manager.md)) amended this record:
+
+- **Actions `packages.list` and `extensions.cancelReload`** (§7.3): adds read-only JSON-only
+  `packages.list` (args `{}`, allowed during an active `Agent Run`, refused during `compacting`,
+  `reloading`, or `stopping`) and `extensions.cancelReload` (args `{}`, aborts only the
+  `PackageManager.resolve()` phase via `AbortSignal` while `reloading`, refusing with `no_reload`
+  otherwise). Both are exposed in RPC mode (ADR 0025 §5.6).
+- **Flags `--package <source>` and `--offline`** (§9.1): accepted on interactive, One-shot, and RPC
+  entry points; rejected on headless `coding-agent run`. See ADR 0030 §§2.4, 3.4, 5.1, 5.2.
+
 ## Considered options
 
 - **A `steer` command that pushes Steers into the Agent Run**, as the proposal named it. A pushed
