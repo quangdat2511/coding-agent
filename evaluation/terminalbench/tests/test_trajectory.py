@@ -32,6 +32,7 @@ from tests.support import (
     complete_events,
     failed_events,
     feedback_events,
+    pruning_events,
     truncated_events,
     write_run_files,
 )
@@ -236,6 +237,58 @@ class TrajectoryTest(unittest.TestCase):
         last = trajectory.steps[-1].extra
         assert last is not None
         self.assertEqual(last["compaction"]["outcome"], "failed")
+
+    def test_a_prune_becomes_an_agent_step_with_no_message_and_no_metrics(self) -> None:
+        trajectory = self.build(log=pruning_events(), result=None)
+        data = self.assert_validates(trajectory)
+
+        self.assertEqual(
+            [step["source"] for step in data["steps"]],
+            ["system", "user", "agent", "agent", "agent", "agent", "agent", "agent", "agent"],
+        )
+        pruned, summary = trajectory.steps[5], trajectory.steps[7]
+        self.assertEqual(pruned.message, "")
+        self.assertIsNone(pruned.metrics)
+        self.assertEqual(
+            pruned.extra,
+            {
+                "compaction": {
+                    "reason": "threshold",
+                    "outcome": "pruned",
+                    "prunedFailed": 1,
+                    "prunedLong": 1,
+                    "contextTokensBefore": 30_000,
+                    "contextTokensAfter": 21_000,
+                }
+            },
+        )
+        # The pruned Tool Results stay in the log and out of the step.
+        self.assertNotIn("prunedToolResults", data["steps"][5]["extra"]["compaction"])
+        self.assertEqual(summary.message, COMPACTION_SUMMARY)
+        self.assertEqual(
+            summary.extra,
+            {
+                "compaction": {
+                    "reason": "threshold",
+                    "outcome": "completed",
+                    "cutPoint": 3,
+                    "contextTokensBefore": 31_000,
+                    "contextTokensAfter": 2_000,
+                }
+            },
+        )
+
+    def test_a_prune_without_details_keeps_only_its_reason_and_outcome(self) -> None:
+        log = pruning_events()
+        pruned = next(item for item in log if item["data"].get("outcome") == "pruned")
+        del pruned["data"]["details"]
+        trajectory = self.build(log=log, result=None)
+        self.assert_validates(trajectory)
+
+        self.assertEqual(
+            trajectory.steps[5].extra,
+            {"compaction": {"reason": "threshold", "outcome": "pruned"}},
+        )
 
     def test_verification_feedback_becomes_a_user_step(self) -> None:
         trajectory = self.build(log=feedback_events())

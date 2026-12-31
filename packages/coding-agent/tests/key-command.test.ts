@@ -599,6 +599,7 @@ process.stdout.write(readFileSync(${JSON.stringify(keyFile)}));
             thresholdPercent: 75,
             outputReserve: 4_096,
             keptMessagesBudget: 32_000,
+            toolResultPruning: false,
           },
         },
         prepared.redact,

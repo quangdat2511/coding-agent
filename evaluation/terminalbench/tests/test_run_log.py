@@ -18,6 +18,7 @@ from tests.support import (
     SYSTEM_PROMPT,
     compacting_events,
     complete_events,
+    pruning_events,
     result_record_data,
     run_record_data,
     truncated_events,
@@ -234,6 +235,15 @@ class RunLogTest(unittest.TestCase):
         self.assertEqual(log.usage.output, 145)
         self.assertEqual(log.usage.cached, 1_200)
 
+    def test_a_prune_adds_no_usage_to_a_log_without_result_json(self) -> None:
+        log = self.read(log=pruning_events(settled=False), result=None)
+
+        # Five Model Turns and one summary compaction. The prune sends no request.
+        self.assertEqual(log.usage.input, 1_200 + 1_300 + 1_400 + 1_500 + 1_600 + 900)
+        self.assertEqual(log.usage.output, 5 * 40 + 60)
+        self.assertEqual(log.usage.cached, 1_000 + 200)
+        self.assertEqual((log.prunes, log.compactions, log.model_turns), (1, 1, 5))
+
     def test_reads_the_compaction_settings_that_run_json_records(self) -> None:
         log = self.read()
 
@@ -245,8 +255,19 @@ class RunLogTest(unittest.TestCase):
                 threshold_percent=75,
                 output_reserve=16_384,
                 kept_messages_budget=20_000,
+                tool_result_pruning=True,
             ),
         )
+
+    def test_a_run_json_written_before_tool_result_pruning_has_no_pruning_value(self) -> None:
+        record = run_record_data()
+        del record["compaction"]["toolResultPruning"]
+
+        compaction = self.read(record=record).record.compaction
+        self.assertIsNotNone(compaction)
+        assert compaction is not None
+        self.assertIsNone(compaction.tool_result_pruning)
+        self.assertEqual(compaction.kept_messages_budget, 20_000)
 
     def test_a_run_json_written_before_compaction_has_no_compaction_record(self) -> None:
         record = run_record_data()

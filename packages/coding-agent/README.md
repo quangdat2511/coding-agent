@@ -1508,7 +1508,7 @@ carries `"schemaVersion": 2`.
 | `verification` | `command`, or `null` when no command is configured |
 | `tools` | the name of each registered tool |
 | `systemPrompt` | the assembled system prompt |
-| `compaction` | `enabled`, `contextWindow`, `thresholdPercent`, `outputReserve` and `keptMessagesBudget`: the values bound into the run's compaction, also when `enabled` is false. `contextWindow` is the Context Window of the run's model, and the output cap stays in `sampling` |
+| `compaction` | `enabled`, `contextWindow`, `thresholdPercent`, `outputReserve`, `keptMessagesBudget` and `toolResultPruning`: the values bound into the run's compaction, also when `enabled` is false. `contextWindow` is the Context Window of the run's model, and the output cap stays in `sampling` |
 
 **`events.jsonl`** holds one Run Event on each line, in the envelope of
 [ADR 0002](../../docs/adr/0002-agent-session-state-machine-and-event-protocol.md) with

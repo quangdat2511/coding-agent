@@ -148,6 +148,7 @@ const STRUCTURAL_KEYS: ReadonlySet<string> = new Set([
   "toolCall",
   "toolCallId",
   "toolName",
+  "toolResultPruning",
   "toolResults",
   "tools",
   "total",

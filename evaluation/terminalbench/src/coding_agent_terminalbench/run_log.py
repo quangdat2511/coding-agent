@@ -32,6 +32,8 @@ FEEDBACK_EVENT = "verification_completed"
 LIMIT_REACHED_EVENT = "runtime_limit_reached"
 SETTLED_EVENT = "run_settled"
 COMPLETED_OUTCOME = "completed"
+# The outcome of a compaction that pruned Tool Results instead of summarizing (ADR 0013 §18.11).
+PRUNED_OUTCOME = "pruned"
 COMPACTION_STARTED_EVENT = "compaction_started"
 COMPACTION_COMPLETED_EVENT = "compaction_completed"
 
@@ -55,6 +57,8 @@ class CompactionRecord:
     threshold_percent: int | None
     output_reserve: int | None
     kept_messages_budget: int | None
+    # Whether a `threshold` compaction first planned a prune of Tool Results (ADR 0013 §18.10).
+    tool_result_pruning: bool | None
 
 
 @dataclass(frozen=True)
@@ -144,11 +148,19 @@ class RunLog:
 
     @property
     def compactions(self) -> int:
-        """How many compactions completed. A compaction is not a Model Turn."""
+        """How many summary compactions completed. A compaction is not a Model Turn."""
+        return self._compactions_with(COMPLETED_OUTCOME)
+
+    @property
+    def prunes(self) -> int:
+        """How many compactions pruned Tool Results. A prune is not a summary or a Model Turn."""
+        return self._compactions_with(PRUNED_OUTCOME)
+
+    def _compactions_with(self, outcome: str) -> int:
         return sum(
             1
             for event in events_of_type(self.events, COMPACTION_COMPLETED_EVENT)
-            if event.data.get("outcome") == COMPLETED_OUTCOME
+            if event.data.get("outcome") == outcome
         )
 
     @property
@@ -382,10 +394,12 @@ def _compaction_of(value: Any) -> CompactionRecord | None:
     if not isinstance(value, Mapping):
         return None
     enabled = value.get("enabled")
+    pruning = value.get("toolResultPruning")
     return CompactionRecord(
         enabled=enabled if isinstance(enabled, bool) else None,
         context_window=count_of(value, "contextWindow"),
         threshold_percent=count_of(value, "thresholdPercent"),
         output_reserve=count_of(value, "outputReserve"),
         kept_messages_budget=count_of(value, "keptMessagesBudget"),
+        tool_result_pruning=pruning if isinstance(pruning, bool) else None,
     )

@@ -21,6 +21,7 @@ from tests.support import (
     compacting_events,
     complete_events,
     failed_events,
+    pruning_events,
     result_record_data,
     run_record_data,
     truncated_events,
@@ -90,6 +91,7 @@ class PopulateTrialContextTest(unittest.TestCase):
                 "truncated": False,
                 "compaction_enabled": True,
                 "compactions": 0,
+                "prunes": 0,
             },
         )
 
@@ -102,6 +104,15 @@ class PopulateTrialContextTest(unittest.TestCase):
         self.assertEqual(context.metadata["model_turns"], 3)
         self.assertEqual(context.metadata["compaction_enabled"], True)
         self.assertEqual(context.n_input_tokens, 4_100 + 1_200)
+
+    def test_counts_the_prunes_apart_from_the_compactions_and_the_model_turns(self) -> None:
+        context = self.populate(log=pruning_events(), result=None)
+
+        assert context.metadata is not None
+        # One prune and one summary compaction. Neither is a Model Turn.
+        self.assertEqual(context.metadata["prunes"], 1)
+        self.assertEqual(context.metadata["compactions"], 1)
+        self.assertEqual(context.metadata["model_turns"], 5)
 
     def test_names_compaction_off_from_run_json(self) -> None:
         compaction = {**run_record_data()["compaction"], "enabled": False}
