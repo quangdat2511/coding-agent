@@ -566,6 +566,7 @@ describe("idle while a Virtual Model picks (ADR 0025 §5.8)", () => {
     expect(await controller.act("run.cancel", {})).toEqual({
       ok: false,
       reason: { code: "settled" },
+      message: expect.any(String),
     });
 
     // A Follow-up whose model is being picked goes back to wait, as after a cancelled run.

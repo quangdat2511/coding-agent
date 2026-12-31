@@ -1307,8 +1307,10 @@ export function createSessionController(options: SessionControllerOptions): Sess
   // Set by a `run.cancel` without a run id that aborts the start under way or the preparation
   // of a Follow-up's run, so the Follow-ups go back to wait as after a cancelled run.
   let startCancelled = false;
-  // Submits that wait for their run to be prepared (ADR 0025 §9) before it opens. A `run.cancel`
-  // without a run id moves `submitCancels` on, so each of them opens no run.
+  // A `session.submit`, or an Extension's message that triggers a turn, waits before its run opens:
+  // for the `input` hook, a Skill's expansion or the run's preparation (ADR 0025 §9). Meanwhile its
+  // run is about to start, so the Session is not idle (ADR 0025 §5.8). A `run.cancel` without a
+  // run id moves `submitCancels` on, and each such wait then opens no run.
   let preparingSubmits = 0;
   let submitCancels = 0;
   // The Extension Commands whose handler has not ended, by id, in start order (ADR 0025 §6).
@@ -1733,6 +1735,30 @@ export function createSessionController(options: SessionControllerOptions): Sess
   // shows nowhere else.
   function publishIdleChange(): void {
     if (isIdle() !== shownIdle) publishState();
+  }
+
+  // Counts a wait before a run opens, until `end`. Call `wait` before each `await`: it publishes
+  // the state once the Session stops being idle, so a submit that awaits nothing publishes no
+  // extra state. `cancelled` says whether a `run.cancel` without a run id came since the wait
+  // began. `end` publishes no state: whatever the caller does next publishes it, so the Session
+  // does not show idle between the wait and the run it opens.
+  function beginPreparing(): {
+    readonly wait: () => void;
+    readonly cancelled: () => boolean;
+    readonly end: () => void;
+  } {
+    const expected = submitCancels;
+    preparingSubmits += 1;
+    let ended = false;
+    return {
+      wait: publishIdleChange,
+      cancelled: () => submitCancels !== expected,
+      end: () => {
+        if (ended) return;
+        ended = true;
+        preparingSubmits -= 1;
+      },
+    };
   }
 
   function publishResourceDiagnostics(
@@ -2522,11 +2548,17 @@ export function createSessionController(options: SessionControllerOptions): Sess
           compaction !== undefined ||
           switching ||
           transitioning ||
-          reloading ||
-          signingIn() ||
-          expectedReload !== reloadGeneration
+          signingIn()
         ) {
           queue.putBackAll(items);
+          publishState();
+          return;
+        }
+        if (reloading || expectedReload !== reloadGeneration) {
+          // Nothing moves the queue on after an Extension Reload, so the Follow-ups wait as after
+          // a refused start, and the Session is idle again.
+          restoreFollowUps(items);
+          notify(followUpRefusedNotice(RELOADED_DURING_SUBMIT, items.length));
           publishState();
           return;
         }
@@ -2575,8 +2607,11 @@ export function createSessionController(options: SessionControllerOptions): Sess
       .then(() => options.extensions?.dispatchCommand?.(invocation))
       .then(
         (end) => {
-          // The same row as the Extension diagnostic that the TUI showed before.
-          if (end?.ok === false) notify(`[${invocation.extensionId}] ${end.message}`);
+          // A command that the person cancelled did not fail. Otherwise this is the same row as
+          // the Extension diagnostic that the TUI showed before.
+          if (end?.ok === false && !abort.signal.aborted) {
+            notify(`[${invocation.extensionId}] ${end.message}`);
+          }
         },
         (error: unknown) => {
           notify(
@@ -2750,24 +2785,39 @@ export function createSessionController(options: SessionControllerOptions): Sess
     }
   }
 
-  async function submit({
-    text,
-    kind,
-  }: ControllerActions["session.submit"]["args"]): HandlerReply<"session.submit"> {
-    const before = submitGuard(text);
+  async function submit(
+    args: ControllerActions["session.submit"]["args"],
+  ): HandlerReply<"session.submit"> {
+    const before = submitGuard(args.text);
     if (before !== undefined) return before;
-    if (text.trim() === "") return refused("empty_text");
+    if (args.text.trim() === "") return refused("empty_text");
+    const preparing = beginPreparing();
+    try {
+      return await submitPrepared(args, preparing);
+    } finally {
+      preparing.end();
+      // Nothing opened, or the run that opened keeps the Session busy.
+      publishIdleChange();
+    }
+  }
+
+  async function submitPrepared(
+    { text, kind }: ControllerActions["session.submit"]["args"],
+    preparing: ReturnType<typeof beginPreparing>,
+  ): HandlerReply<"session.submit"> {
     let effectiveText = text;
     if (options.extensions !== undefined) {
       const expectedSession = sessionGeneration;
       const expectedReload = reloadGeneration;
       const inputKind = active === undefined ? "task" : kind;
+      preparing.wait();
       const outcome = await options.extensions.dispatchInput({ text, kind: inputKind });
       const after = submitGuard(outcome.action === "handled" ? text : outcome.text);
       if (after !== undefined) return after;
       if (expectedSession !== sessionGeneration) return failed(SWITCH_UNDER_WAY);
       if (expectedReload !== reloadGeneration) return failed(RELOADED_DURING_SUBMIT);
       if (outcome.action === "handled") return { ok: true, handled: true };
+      if (preparing.cancelled()) return failed(START_CANCELLED);
       effectiveText = outcome.text;
       if (effectiveText.trim() === "") return refused("empty_text");
     }
@@ -2786,6 +2836,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
       };
     }
     if (lookedUp.kind === "builtin") {
+      // A Built-in Command shows what it does in its own state.
+      preparing.end();
       return dispatchBuiltin(lookedUp);
     }
     if (lookedUp.kind === "ambiguous_command") {
@@ -2828,6 +2880,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
       }
       const expectedSession = sessionGeneration;
       const expectedReload = reloadGeneration;
+      preparing.wait();
       const expanded = await expandSkillInvocation(skill, lookedUp.args, {
         canonicalRepoRoot: session.root,
       });
@@ -2835,6 +2888,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
       if (afterExpand !== undefined) return afterExpand;
       if (expectedSession !== sessionGeneration) return failed(SWITCH_UNDER_WAY);
       if (expectedReload !== reloadGeneration) return failed(RELOADED_DURING_SUBMIT);
+      if (preparing.cancelled()) return failed(START_CANCELLED);
       if (!expanded.ok) {
         return expanded.code === "empty_text" ? refused("empty_text") : failed(expanded.message);
       }
@@ -2858,31 +2912,14 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (runNeedsPreparing()) {
       const expectedSession = sessionGeneration;
       const expectedReload = reloadGeneration;
-      const expectedCancels = submitCancels;
-      preparingSubmits += 1;
-      publishIdleChange();
-      let synced: Started;
-      try {
-        synced = await prepareRun();
-      } finally {
-        preparingSubmits -= 1;
-      }
-      const refusal =
-        submitGuard() ??
-        (expectedCancels !== submitCancels
-          ? failed(START_CANCELLED)
-          : expectedSession !== sessionGeneration
-            ? failed(SWITCH_UNDER_WAY)
-            : expectedReload !== reloadGeneration
-              ? failed(RELOADED_DURING_SUBMIT)
-              : !synced.ok
-                ? failed(synced.message)
-                : undefined);
-      if (refusal !== undefined) {
-        // Nothing opens, so the Session may be idle again.
-        publishIdleChange();
-        return refusal;
-      }
+      preparing.wait();
+      const synced = await prepareRun();
+      const afterSync = submitGuard();
+      if (afterSync !== undefined) return afterSync;
+      if (preparing.cancelled()) return failed(START_CANCELLED);
+      if (expectedSession !== sessionGeneration) return failed(SWITCH_UNDER_WAY);
+      if (expectedReload !== reloadGeneration) return failed(RELOADED_DURING_SUBMIT);
+      if (!synced.ok) return failed(synced.message);
       if (active !== undefined) {
         const itemId = queue.enqueue(kind, effectiveText);
         if (itemId === undefined) return refused("empty_text");
@@ -4111,12 +4148,29 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (active === undefined && session.model === undefined) {
       return { ok: false, code: "failed", message: NO_MODEL_SELECTED };
     }
+    const preparing = beginPreparing();
+    try {
+      return await submitPreparedTurn(text, deliverAs, preparing, extensionMessage);
+    } finally {
+      preparing.end();
+      publishIdleChange();
+    }
+  }
+
+  async function submitPreparedTurn(
+    text: string,
+    deliverAs: QueuedKind,
+    preparing: ReturnType<typeof beginPreparing>,
+    extensionMessage?: StoredExtensionMessage,
+  ): Promise<ExtensionCommandActionResult> {
     if (active === undefined && runNeedsPreparing()) {
       const expectedSession = sessionGeneration;
       const expectedReload = reloadGeneration;
+      preparing.wait();
       const synced = await prepareRun();
       const blocked = commandOperationalGuard();
       if (blocked !== undefined) return blocked;
+      if (preparing.cancelled()) return { ok: false, code: "failed", message: START_CANCELLED };
       // A switch or reload that ended during the wait leaves this turn without its Session.
       if (expectedSession !== sessionGeneration) {
         return { ok: false, code: "transitioning", message: SWITCH_UNDER_WAY };

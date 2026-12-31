@@ -2388,8 +2388,9 @@ On 2026-12-30, [CDA-578](https://datn-fit-hcmus.atlassian.net/browse/CDA-578) am
     no Extension Command, no Extension Reload, no Virtual Model that is still picking, and no
     Follow-up that starts next. A Follow-up starts next when Follow-ups are queued and none of the
     reasons of `queue.waiting` holds, for example while the edit of the head Follow-up holds the
-    queue after a success. A Follow-up or a `session.submit` whose run is being prepared counts
-    too, for example while the Credentials File is checked (ADR 0025 §9).
+    queue after a success. A Follow-up, a `session.submit` or an Extension's message that
+    triggers a turn counts too while its run is being prepared, for example while the `input`
+    hook runs, a Skill expands or the Credentials File is checked (ADR 0025 §9).
   - `run.itemIds` names the Follow-ups that the run took, in queue order. It is left out for a run
     that `session.submit` opened at once, whose reply carries the `runId`.
   - `extensionCommands` lists the Extension Commands whose handler has not ended, in start order,
@@ -2397,16 +2398,18 @@ On 2026-12-30, [CDA-578](https://datn-fit-hcmus.atlassian.net/browse/CDA-578) am
 - **Actions** (§7.3): `session.submit` still replies at once for an Extension Command, with
   `{ ok: true, handled: true, commandId }`. When the handler ends, a failure comes first as a
   Session notice, with the text that the Full-screen TUI showed before, and then a state without the
-  command. A command that a cancel, an Extension Reload or `session_shutdown` aborted and that threw
-  counts as failed too.
+  command. A command that `run.cancel` aborted ends with no notice, because the person stopped it.
+  A command that an Extension Reload or `session_shutdown` aborted and that threw counts as failed.
 - **`run.cancel` without a run id** (§7.3): `runId` is optional. There is no run id while only an
   Extension Command runs, while a Virtual Model picks, or before `session.submit` has answered.
   - Without `runId`, the cancel stops whatever runs or is about to start. It aborts `ctx.signal` of
     every running Extension Command, cancels the active Agent Run, ends the picking of a Virtual
     Model, cancels a Manual Compaction and stops a Follow-up whose run is being prepared or that
-    starts next, for example once the edit of the head Follow-up ends. A `session.submit` whose run
-    is being prepared opens none and replies `failed`. A Follow-up whose run did not open goes back to the head of the queue with `waiting: "cancelled"`, as after a cancelled
-    run, and no Session notice. The reply is `ok` when something was stopped and `settled` when
+    starts next, for example once the edit of the head Follow-up ends. A `session.submit` or an
+    Extension's message whose run is being prepared opens none and replies `failed`. A Follow-up whose run did not open goes back to the head of the queue with `waiting: "cancelled"`, as after a cancelled
+    run, and no Session notice. A Follow-up whose run an Extension Reload stopped from opening goes
+    back with `waiting: "failed"` and the notice of a refused start, because nothing moves the queue
+    on after the reload. The reply is `ok` when something was stopped and `settled` when
     nothing was there.
   - With `runId`, the cancel is as before, and it also aborts `ctx.signal` of every running
     Extension Command, so that a command does not start the next run. A `runId` that names a

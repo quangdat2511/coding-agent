@@ -1775,7 +1775,10 @@ describe("idle, run.itemIds and running Extension Commands (ADR 0025 §§5.8, 6)
             description: "Waits until it is cancelled",
             async handler(args, ctx) {
               if (args === "run") await ctx.sendUserMessage("go");
-              await new Promise((resolve) => ctx.signal.addEventListener("abort", resolve));
+              // The cancel can come before `sendUserMessage` answers.
+              if (!ctx.signal.aborted) {
+                await new Promise((resolve) => ctx.signal.addEventListener("abort", resolve));
+              }
               aborted.push(args);
             },
           },
@@ -1787,6 +1790,7 @@ describe("idle, run.itemIds and running Extension Commands (ADR 0025 §§5.8, 6)
     expect(await controller.act("run.cancel", {})).toEqual({
       ok: false,
       reason: { code: "settled" },
+      message: expect.any(String),
     });
 
     // Only the command runs, so there is no run id.
@@ -1811,6 +1815,7 @@ describe("idle, run.itemIds and running Extension Commands (ADR 0025 §§5.8, 6)
     expect(await controller.act("run.cancel", { runId })).toEqual({
       ok: false,
       reason: { code: "settled" },
+      message: expect.any(String),
     });
     await Bun.sleep(5);
     expect(aborted).toEqual(["alone", "run"]);
@@ -1931,5 +1936,160 @@ describe("idle, run.itemIds and running Extension Commands (ADR 0025 §§5.8, 6)
     await until(() => controller.state().run?.itemIds?.[0] === queued.itemId, "its run");
     fakes.runs[1]?.settle(CANCELLED_RESULT);
     await until(() => controller.state().idle, "the run to settle");
+  });
+});
+
+// A Credentials File check that waits while `held` is set, so a test can act during it.
+function heldCredentialsCheck() {
+  let held: PromiseWithResolvers<void> | undefined;
+  let calls = 0;
+  return {
+    checkCredentials: async () => {
+      calls += 1;
+      await held?.promise;
+      return { changed: false };
+    },
+    hold: () => {
+      held = Promise.withResolvers<void>();
+    },
+    release: () => held?.resolve(),
+    calls: () => calls,
+  };
+}
+
+const noticesOf = (updates: readonly ControllerUpdate[]): string[] =>
+  updates.flatMap((update) =>
+    update.type === "appended" && update.entry.type === "session_notice" ? [update.entry.text] : [],
+  );
+
+describe("waits before a run opens (ADR 0025 §5.8, ADR 0009 §7.3 as CDA-578 amended it)", () => {
+  it("is not idle while the input hook runs, and a cancel without a run id opens no run", async () => {
+    const hook = Promise.withResolvers<void>();
+    let hooked = false;
+    const { controller, fakes } = setupWithRunner({
+      onInput: async (event) => {
+        hooked = true;
+        await hook.promise;
+        return { action: "continue", text: event.text, transformed: false };
+      },
+    });
+    const submitted = controller.act("session.submit", { text: "fix it", kind: "steer" });
+    await until(() => hooked, "the input hook");
+    expect(controller.state().idle).toBe(false);
+    expect(await controller.act("run.cancel", {})).toEqual({ ok: true });
+    hook.resolve();
+    expect(await submitted).toMatchObject({ ok: false });
+    expect(fakes.runs).toHaveLength(0);
+    expect(controller.state().idle).toBe(true);
+  });
+
+  it("stops the run of ctx.sendUserMessage on a cancel while the run is being prepared", async () => {
+    const check = heldCredentialsCheck();
+    let result: unknown;
+    const { controller, fakes } = setupWithRunner({
+      checkCredentials: check.checkCredentials,
+      commands: [
+        {
+          extensionId: "ext-a",
+          name: "drive",
+          options: {
+            description: "Runs a task",
+            async handler(_args, ctx) {
+              result = await ctx.sendUserMessage("go");
+            },
+          },
+        },
+      ],
+    });
+    check.hold();
+    await controller.act("session.submit", { text: "/drive", kind: "followUp" });
+    await until(() => check.calls() === 1, "the check before the run");
+    expect(await controller.act("run.cancel", {})).toEqual({ ok: true });
+    check.release();
+    await until(() => controller.state().idle, "the command to end");
+    expect(fakes.runs).toHaveLength(0);
+    expect(result).toMatchObject({ ok: false });
+  });
+
+  it("stays not idle from a command that does not await ctx.sendUserMessage to the run it opens", async () => {
+    const check = heldCredentialsCheck();
+    const { controller, fakes, updates } = setupWithRunner({
+      checkCredentials: check.checkCredentials,
+      commands: [
+        {
+          extensionId: "ext-a",
+          name: "drive",
+          options: {
+            description: "Starts a task and ends",
+            async handler(_args, ctx) {
+              void ctx.sendUserMessage("go");
+            },
+          },
+        },
+      ],
+    });
+    check.hold();
+    const before = statesOf(updates).length;
+    await controller.act("session.submit", { text: "/drive", kind: "followUp" });
+    await until(() => check.calls() === 1, "the check before the run");
+    await until(() => controller.state().extensionCommands === undefined, "the command to end");
+    expect(controller.state().idle).toBe(false);
+    check.release();
+    await until(() => fakes.runs.length === 1, "the run");
+    const shown = statesOf(updates).slice(before);
+    expect(shown.every((state) => !state.idle)).toBe(true);
+    fakes.runs[0]?.settle(SUCCEEDED);
+    await until(() => controller.state().idle, "the run to settle");
+  });
+
+  it("puts the Follow-ups back with a notice when an Extension Reload comes while their run is being prepared", async () => {
+    const check = heldCredentialsCheck();
+    const { controller, fakes, updates } = setupWithRunner({
+      checkCredentials: check.checkCredentials,
+    });
+    await controller.act("session.submit", { text: "first", kind: "steer" });
+    await until(() => fakes.runs.length === 1, "the first run");
+    await controller.act("session.submit", { text: "later", kind: "followUp" });
+    check.hold();
+    fakes.runs[0]?.settle(SUCCEEDED);
+    await until(() => check.calls() === 2, "the check before the Follow-up's run");
+    const reloaded = controller.act("extensions.reload", {});
+    await Bun.sleep(5);
+    check.release();
+    await reloaded;
+    await until(() => controller.state().idle, "the Session to be idle");
+    expect(fakes.runs).toHaveLength(1);
+    expect(controller.state().queue).toMatchObject({
+      items: [{ text: "later" }],
+      waiting: "failed",
+    });
+    expect(noticesOf(updates)).toContain(
+      "The next Follow-up could not start: Extensions were reloaded while submitting. It is back at the head of the queue.",
+    );
+  });
+
+  it("gives no failure notice for a command that the person cancelled", async () => {
+    const { controller, fakes, updates } = setupWithRunner({
+      commands: [
+        {
+          extensionId: "ext-a",
+          name: "after",
+          options: {
+            description: "Waits for the run",
+            async handler(_args, ctx) {
+              await ctx.waitForIdle();
+            },
+          },
+        },
+      ],
+    });
+    await controller.act("session.submit", { text: "first", kind: "steer" });
+    await until(() => fakes.runs.length === 1, "the run");
+    const runId = controller.state().run?.id ?? "";
+    await controller.act("session.submit", { text: "/after", kind: "followUp" });
+    await Bun.sleep(5);
+    expect(await controller.act("run.cancel", { runId })).toEqual({ ok: true });
+    await until(() => controller.state().idle, "the run and the command to end");
+    expect(noticesOf(updates).filter((text) => text.includes("/after"))).toEqual([]);
   });
 });

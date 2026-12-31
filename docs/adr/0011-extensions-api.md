@@ -488,7 +488,8 @@ Every hook, shortcut handler, and `Extension Tool` `execute` receives `Extension
   (`AbortSignal`), `hasUI` (`boolean`), `ui` (`ExtensionUIContext`), and `session`
   (`ExtensionSessionStore`).
 - `cancelRun(): Promise<boolean>`: delegates to `SessionController`'s `run.cancel` Action (which
-  rechecks every condition).
+  rechecks every condition). (**Amendment (CDA-578)**: it cancels the active Agent Run, but it is
+  no longer `run.cancel` and aborts no Extension Command. See §9.)
 - Notifications use the single surface `ctx.ui.notify(text, level?)` (no separate top-level
   `ctx.notify`).
 - Hooks and shortcuts cannot submit Coding Tasks, Steers, or Follow-ups in Stage 2 (avoiding
@@ -1453,6 +1454,13 @@ On 2026-12-30, [Wayfinder: Stage 6 Group 2, Package manager](https://datn-fit-hc
   without touching Coding Agent's host `node_modules` or `/$bunfs/`. `ExtensionSettingsSnapshot`
   omits `packages`, and `@coding-agent/coding-agent/extensions` keeps its two runtime exports. See
   ADR 0030 §§3.1, 4.1, 4.2, 4.4.
+
+On 2026-12-31, [CDA-578](https://datn-fit-hcmus.atlassian.net/browse/CDA-578) ([ADR 0009](./0009-multi-prompt-sessions-and-session-resume.md) §7.3, [ADR 0025](./0025-rpc-mode.md) §6) amended this record:
+
+- **`ctx.cancelRun()`** (§4.4): it cancels the active Agent Run and is no longer the `run.cancel`
+  Action, so it aborts no Extension Command. `run.cancel` now also aborts `ctx.signal` of every
+  running Extension Command, and a command that called `ctx.cancelRun()` would otherwise abort
+  itself.
 
 ## Considered options
 

@@ -1989,8 +1989,10 @@ export function createExtensionRunner(options: CreateExtensionRunnerOptions): Ex
           commandSpan?.error(error);
           const message = `Extension "${extensionId}" command "/${displayName}" failed: ${sanitizeErrorMessage(error, redact, "extension error")}`;
           if (invocation.controller.signal.aborted) {
-            // Abort-driven rejections (for example, `ctx.waitForIdle()` rejecting on reload or
-            // session_shutdown per ADR 0014 §3.4) are normal teardown, not user-facing errors.
+            // Abort-driven rejections (for example, `ctx.waitForIdle()` rejecting on a cancel, a
+            // reload or session_shutdown per ADR 0014 §3.4) are normal teardown, not Extension
+            // issues. The outcome still says the command failed: the Session Controller tells the
+            // person, unless the person cancelled the command.
             emitDiagnosticOnly(extensionId, "command", message, "warning");
           } else {
             emitIssue(extensionId, "command", message);
