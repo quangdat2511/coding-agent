@@ -24,6 +24,7 @@ import {
   withRpcFixture,
   writeExtension,
 } from "../support/rpc-process.ts";
+import { thrownBy } from "../support/thrown-by.ts";
 
 const sdkProgram = join(import.meta.dir, "../support/sdk-program.ts");
 const MODEL = "anthropic/claude-haiku-4-5";
@@ -179,7 +180,7 @@ describe("a start that fails", () => {
     "throws the refusal of the Session",
     async () => {
       await withRpcFixture(async (fixture) => {
-        await expect(startIn(fixture, { session: "0b8f7a2e" })).rejects.toMatchObject({
+        expect(await thrownBy(startIn(fixture, { session: "0b8f7a2e" }))).toMatchObject({
           name: "CodingAgentError",
           code: "refused",
           message: expect.stringContaining("No Session 0b8f7a2e"),
@@ -199,7 +200,7 @@ describe("a start that fails", () => {
         const onStderr = (text: string) => {
           stderr += text;
         };
-        await expect(startIn(fixture, { args: ["--nope"], onStderr })).rejects.toMatchObject({
+        expect(await thrownBy(startIn(fixture, { args: ["--nope"], onStderr }))).toMatchObject({
           code: "ended",
           exitCode: 2,
           stderr: expect.stringContaining('unknown flag "--nope"'),
@@ -230,7 +231,7 @@ describe("a start that fails", () => {
         controller.abort("changed my mind");
         await Bun.write(go, "");
 
-        await expect(opening).rejects.toMatchObject({
+        expect(await thrownBy(opening)).toMatchObject({
           code: "cancelled",
           cause: "changed my mind",
         });
@@ -249,7 +250,7 @@ describe("a start that fails", () => {
         const opening = startIn(fixture, { signal: controller.signal });
         controller.abort();
 
-        await expect(opening).rejects.toMatchObject({ code: "cancelled" });
+        expect(await thrownBy(opening)).toMatchObject({ code: "cancelled" });
         await expectNothingLeftBehind(fixture, { pids: [] });
       });
     },
@@ -257,9 +258,9 @@ describe("a start that fails", () => {
   );
 
   it("starts nothing when its signal was aborted before", async () => {
-    await expect(
-      startSession({ executable: "not looked at", signal: AbortSignal.abort() }),
-    ).rejects.toMatchObject({ code: "cancelled" });
+    expect(
+      await thrownBy(startSession({ executable: "not looked at", signal: AbortSignal.abort() })),
+    ).toMatchObject({ code: "cancelled" });
   });
 });
 
@@ -270,20 +271,24 @@ describe("request", () => {
       await withRpcFixture(async (fixture) => {
         await using session = await startIn(fixture);
 
-        await expect(
-          session.request("queue.delete", { itemId: "no-such-item" }),
-        ).rejects.toMatchObject({ code: "refused", reason: { code: expect.any(String) } });
-        await expect(session.request("no.such.method" as "model.list")).rejects.toMatchObject({
+        expect(
+          await thrownBy(session.request("queue.delete", { itemId: "no-such-item" })),
+        ).toMatchObject({ code: "refused", reason: { code: expect.any(String) } });
+        expect(await thrownBy(session.request("no.such.method" as "model.list"))).toMatchObject({
           code: "invalid",
         });
-        await expect(
-          // @ts-expect-error `model.select` needs the provider and the id of a model.
-          session.request("model.select", { id: "x" }),
-        ).rejects.toMatchObject({ code: "invalid", message: expect.stringContaining("params.") });
-        await expect(
-          // @ts-expect-error the SDK sends `initialize` itself.
-          session.request("initialize", {}),
-        ).rejects.toMatchObject({ code: "invalid" });
+        expect(
+          await thrownBy(
+            // @ts-expect-error `model.select` needs the provider and the id of a model.
+            session.request("model.select", { id: "x" }),
+          ),
+        ).toMatchObject({ code: "invalid", message: expect.stringContaining("params.") });
+        expect(
+          await thrownBy(
+            // @ts-expect-error the SDK sends `initialize` itself.
+            session.request("initialize", {}),
+          ),
+        ).toMatchObject({ code: "invalid" });
       });
     },
     TEST_MS,
@@ -307,11 +312,11 @@ describe("request", () => {
           exitCode: 70,
           stderr: expect.stringContaining("internal error: broken on purpose"),
         };
-        await expect(
-          session.request("session.submit", { text: "crash", kind: "followUp" }),
-        ).rejects.toMatchObject({ code: "ended", ...ended });
+        expect(
+          await thrownBy(session.request("session.submit", { text: "crash", kind: "followUp" })),
+        ).toMatchObject({ code: "ended", ...ended });
         expect(await session.closed).toEqual(ended);
-        await expect(session.request("model.list")).rejects.toMatchObject({ code: "ended" });
+        expect(await thrownBy(session.request("model.list"))).toMatchObject({ code: "ended" });
         await session.close();
       });
     },

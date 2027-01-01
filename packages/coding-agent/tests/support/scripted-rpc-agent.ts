@@ -2,7 +2,7 @@ import { writeSync } from "node:fs";
 
 export type AgentStep =
   | { readonly stdout: string | readonly number[] }
-  | { readonly stderr: string }
+  | { readonly stderr: string; readonly times?: number }
   | { readonly exit: number }
   | { readonly afterRequest: true }
   | { readonly afterInputEnds: true }
@@ -14,7 +14,7 @@ if (import.meta.main) {
   const input = Bun.stdin.stream().getReader();
   for (const step of steps) {
     if ("stdout" in step) writeSync(1, Buffer.from(step.stdout as string));
-    if ("stderr" in step) writeSync(2, step.stderr);
+    if ("stderr" in step) writeSync(2, step.stderr.repeat(step.times ?? 1));
     if ("exit" in step) process.exit(step.exit);
     if ("afterRequest" in step) await input.read();
     if ("afterInputEnds" in step) while (!(await input.read()).done);

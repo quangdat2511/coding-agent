@@ -5,6 +5,7 @@ import type { RpcUpdate } from "../../src/rpc/protocol.ts";
 import { startAgentProcess } from "../../src/sdk/agent-process.ts";
 import { bunLikeShebang, runProcess, withTemporaryDirectory } from "../support/process.ts";
 import type { AgentStep } from "../support/scripted-rpc-agent.ts";
+import { thrownBy } from "../support/thrown-by.ts";
 
 setDefaultTimeout(30_000);
 
@@ -108,7 +109,8 @@ it("leaves what a handler throws to the program, and goes on", async () => {
 describe("the end of the child", () => {
   it("makes open and later calls throw, with the exit code and the end of standard error", async () => {
     const { agent, seen } = await start([
-      { stderr: `${"x".repeat(100_000)}\nlast words\n` },
+      { stderr: "x", times: 100_000 },
+      { stderr: "\nlast words\n" },
       { afterRequest: true },
       { exit: 70 },
     ]);
@@ -137,7 +139,7 @@ describe("the end of the child", () => {
     const { agent } = await start([{ afterInputEnds: true }]);
 
     const closing = agent.close();
-    await expect(agent.request("model.list", {})).rejects.toMatchObject({
+    expect(await thrownBy(agent.request("model.list", {}))).toMatchObject({
       code: "ended",
       exitCode: 0,
     });
@@ -157,7 +159,7 @@ describe("a request", () => {
       { afterInputEnds: true },
     ]);
 
-    await expect(agent.request("run.cancel", {})).rejects.toMatchObject({
+    expect(await thrownBy(agent.request("run.cancel", {}))).toMatchObject({
       code,
       message: error.message,
       reason: code === "refused" ? error.data : undefined,
@@ -168,9 +170,11 @@ describe("a request", () => {
   it("over the limit of a line is never sent, since its refusal would name no request", async () => {
     const { agent } = await start([{ afterInputEnds: true }]);
 
-    await expect(
-      agent.request("session.submit", { text: "x".repeat(10 * 1024 * 1024), kind: "followUp" }),
-    ).rejects.toMatchObject({ code: "invalid", message: expect.stringContaining("10 MiB") });
+    expect(
+      await thrownBy(
+        agent.request("session.submit", { text: "x".repeat(10 * 1024 * 1024), kind: "followUp" }),
+      ),
+    ).toMatchObject({ code: "invalid", message: expect.stringContaining("10 MiB") });
     await agent.close();
   });
 });
@@ -182,9 +186,11 @@ it.each(["no-such-file", "not-a-program"])(
       await writeFile(join(directory, "not-a-program"), "text\n", { mode: 0o755 });
       const executable = join(directory, name);
 
-      await expect(
-        startAgentProcess({ command: [executable], env: process.env, onUpdate: () => undefined }),
-      ).rejects.toMatchObject({
+      expect(
+        await thrownBy(
+          startAgentProcess({ command: [executable], env: process.env, onUpdate: () => undefined }),
+        ),
+      ).toMatchObject({
         name: "CodingAgentError",
         code: "invalid",
         message: expect.stringContaining(`${executable}, which the option \`executable\` sets`),
