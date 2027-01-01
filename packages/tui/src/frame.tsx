@@ -36,7 +36,8 @@ import type { ExtensionStyledSpan, PendingApproval, TuiModel, TuiSession } from 
 const SIDE = 2;
 // The share of the terminal's rows the Prompt grows to before it scrolls.
 const PROMPT_SHARE = 0.3;
-// The spinner of the running and compacting run states, one frame every SPINNER_MS.
+// The spinner of the running, compacting and Extension Command run states, one frame every
+// SPINNER_MS.
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 export const SPINNER_MS = 80;
 

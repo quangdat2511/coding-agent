@@ -181,7 +181,8 @@ narrow terminals. This extends ADR 0011's declarative boundary without giving Ex
 React or Ink header/footer factories or a terminal title setter.
 
 **Amendment (CDA-627).** The name of a running Extension Command gets the same cap, within the
-budget left after the spinner and `+N`. If that budget is less than four columns, use `⠋ running`.
+budget left after the spinner and `+N`. If that budget is less than four columns, show `running`
+instead of the name and keep `+N`.
 
 ### 5. Live Git branch
 
