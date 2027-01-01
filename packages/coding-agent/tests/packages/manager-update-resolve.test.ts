@@ -699,4 +699,35 @@ describe("PackageManager update and resolve", () => {
 
     expect(resolved.extensions.map((entry) => entry.packageName)).toEqual(["tools"]);
   });
+
+  test("an aborted resolve skips only the installs and still loads what is on disk", async () => {
+    const localPkg = join(root, "after-pkg");
+    await mkdir(localPkg, { recursive: true });
+    await writeFile(join(localPkg, "index.ts"), "export default () => {};\n");
+    await writeFile(
+      join(home, "settings.json"),
+      JSON.stringify({ packages: ["npm:missing-one", "npm:missing-two", localPkg] }),
+    );
+    const { launcher, commands } = createFakeLauncher(() => ({ exitCode: 0 }));
+    const manager = new PackageManager({
+      codingAgentHome: home,
+      repoRoot,
+      launcher,
+      settings: await SettingsManager.create({ home, repoRoot }),
+      isRepositoryTrusted: () => true,
+      env: {},
+    });
+
+    const resolved = await manager.resolve({ mode: "reload", signal: AbortSignal.abort() });
+
+    expect(commands).toHaveLength(0);
+    expect(resolved.summary.cancelled).toBe(true);
+    expect(resolved.packages.map((entry) => entry.status)).toEqual([
+      "failed",
+      "failed",
+      "installed",
+    ]);
+    expect(resolved.extensions).toHaveLength(1);
+    expect(resolved.diagnostics.filter((d) => d.code === "aborted")).toHaveLength(2);
+  });
 });

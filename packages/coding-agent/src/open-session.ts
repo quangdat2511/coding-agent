@@ -48,7 +48,7 @@ import { createMcpGatedResource } from "./mcp/trust.ts";
 import { providerOfModelReference, resolveModelReference } from "./model-reference.ts";
 import { keptScopedModelPositions, liveModelSettings } from "./model-settings.ts";
 import { openBrowser } from "./open-browser.ts";
-import { createSessionPackages } from "./packages/session-packages.ts";
+import { createSessionPackages, repositoryTrustStatusOf } from "./packages/session-packages.ts";
 import { discoverPromptTemplates } from "./prompt-templates.ts";
 import {
   findModel,
@@ -1418,6 +1418,10 @@ export async function openSession(
           : { changed: true };
       },
       skills: finalizedStartupSkills.skills,
+      packages: {
+        snapshot: () => sessionPackages.current().packages,
+        repositoryTrust: () => repositoryTrustStatusOf(projectTrust),
+      },
       promptTemplates: initialPromptTemplates.templates,
       reloadPromptTemplates: () =>
         discoverPromptTemplates({
@@ -1459,7 +1463,7 @@ export async function openSession(
             ...(rebuilt.toolNames === undefined ? {} : { toolNames: rebuilt.toolNames }),
           };
         },
-        async reload(currentSessionIdArg) {
+        async reload(currentSessionIdArg, control) {
           options.onReload?.();
           collectingPhase = "reload";
           pendingReloadDiagnostics = [];
@@ -1474,8 +1478,12 @@ export async function openSession(
             }
             // Before the Extensions are torn down, so that a slow install keeps them running
             // (ADR 0030 §4.4).
-            // TODO(CDA-621): pass `onProgress` here, so that the Frame shows the install (§4.3).
-            const packages = await sessionPackages.resolve("reload", signal);
+            const packages = await sessionPackages.resolve(
+              "reload",
+              AbortSignal.any([signal, control.signal]),
+              (event) => control.onPackageProgress(event.message),
+            );
+            control.onPackageProgress(undefined);
             pendingReloadDiagnostics.push(...packages.diagnostics);
             pendingReloadSilentDiagnostics.push(...packages.silentDiagnostics);
             // Invalidate completions started before or during reload so stale async results are dropped (ADR 0014 §3.3).

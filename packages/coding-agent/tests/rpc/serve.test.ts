@@ -313,7 +313,7 @@ describe("a request", () => {
     await program.end();
   });
 
-  it("reaches each of the 15 Actions, which answers or refuses it", async () => {
+  it("reaches each of the 17 Actions, which answers or refuses it", async () => {
     const params: Omit<RpcParams, "initialize"> = {
       "session.submit": { text: " ", kind: "steer" },
       "session.compact": { focus: "tests" },
@@ -330,6 +330,8 @@ describe("a request", () => {
       "queue.delete": { itemId: "q-1" },
       "queue.dequeue": {},
       "extensions.reload": {},
+      "extensions.cancelReload": {},
+      "packages.list": {},
     };
     const program = await openedProgram();
     const outcomes = await Promise.all(
@@ -355,6 +357,8 @@ describe("a request", () => {
       "queue.delete: not_queued",
       "queue.dequeue: result",
       "extensions.reload: failed",
+      "extensions.cancelReload: no_reload",
+      "packages.list: result",
     ]);
     await program.end();
   });

@@ -277,6 +277,7 @@ describe("SessionController slash commands — startup projection and fallthroug
       "debug",
       "bug-report",
       "reload",
+      "packages",
       "model",
       "thinking",
       "scoped-models",
@@ -1205,6 +1206,7 @@ describe("SessionController slash commands — /reload rebuilds registry and sta
       "debug",
       "bug-report",
       "reload",
+      "packages",
       "model",
       "thinking",
       "scoped-models",
@@ -1235,6 +1237,7 @@ describe("SessionController slash commands — /reload rebuilds registry and sta
       "debug",
       "bug-report",
       "reload",
+      "packages",
       "model",
       "thinking",
       "scoped-models",
@@ -1714,5 +1717,191 @@ describe("SessionController slash commands — Skills", () => {
       expect(fakes.runs[0]?.objective).toBe("/skill:pdf arg1");
       fakes.runs[0]?.settle(SUCCEEDED);
     });
+  });
+});
+
+describe("SessionController Packages (ADR 0030 §5)", () => {
+  const entry = (
+    scope: "global" | "repository" | "temporary",
+    identity: string,
+    status: "installed" | "untrusted" | "pinned",
+    counts = { extensions: 0, skills: 0, prompts: 0 },
+  ) => ({
+    scope,
+    canonicalIdentity: `raw:${identity}`,
+    redactedIdentity: identity,
+    sourceType: "npm" as const,
+    status,
+    pinned: status === "pinned",
+    filtered: false,
+    counts,
+    installedPath: `/secret/${identity}`,
+  });
+
+  const packages = {
+    snapshot: () => [
+      entry("temporary", "npm:temp", "installed"),
+      entry("repository", "npm:repo", "untrusted"),
+      entry("global", "npm:glob", "pinned", { extensions: 2, skills: 1, prompts: 3 }),
+    ],
+    repositoryTrust: () => "untrusted" as const,
+  };
+
+  it("shows /packages grouped by Package Scope as notices, also during an Agent Run", async () => {
+    const { controller, notices } = setup({ packages });
+    await controller.act("session.submit", { text: "task", kind: "steer" });
+
+    expect(await controller.act("session.submit", { text: "/packages", kind: "steer" })).toEqual({
+      ok: true,
+      handled: true,
+    });
+
+    const text = notices()
+      .map((notice) => notice.text)
+      .join("\n");
+    expect(text).toContain(
+      "Global packages:\n  npm:glob — pinned (2 extensions, 1 skill, 3 prompts)",
+    );
+    expect(text).toContain(
+      "Repository packages:\n  npm:repo — untrusted (0 extensions, 0 skills, 0 prompts)",
+    );
+    expect(text).toContain("Temporary packages:\n  npm:temp — installed");
+    expect(text.indexOf("Global")).toBeLessThan(text.indexOf("Repository"));
+    expect(text.indexOf("Repository")).toBeLessThan(text.indexOf("Temporary"));
+    expect(text).toContain("coding-agent packages install");
+    expect(text).not.toContain("/secret/");
+  });
+
+  it("says so when no Package is configured", async () => {
+    const { controller, notices } = setup();
+    await controller.act("session.submit", { text: "/packages", kind: "steer" });
+    expect(
+      notices()
+        .map((notice) => notice.text)
+        .join("\n"),
+    ).toContain("No Packages are configured.");
+  });
+
+  it("refuses /packages arguments with invalid_args", async () => {
+    const { controller, notices } = setup({ packages });
+    expect(
+      await controller.act("session.submit", { text: "/packages list", kind: "steer" }),
+    ).toMatchObject({ ok: false, reason: { code: "invalid_args", command: "packages" } });
+    expect(notices()).toHaveLength(0);
+  });
+
+  it("returns redacted entries and the repository trust from packages.list", async () => {
+    const { controller } = setup({
+      packages,
+      redact: (text) => text.replace("npm:temp", "npm:[x]"),
+    });
+    const reply = await controller.act("packages.list", {});
+    expect(reply).toEqual({
+      ok: true,
+      repositoryTrust: "untrusted",
+      packages: [
+        {
+          canonicalIdentity: "npm:[x]",
+          scope: "temporary",
+          sourceType: "npm",
+          status: "installed",
+          counts: { extensions: 0, skills: 0, prompts: 0 },
+        },
+        {
+          canonicalIdentity: "npm:repo",
+          scope: "repository",
+          sourceType: "npm",
+          status: "untrusted",
+          counts: { extensions: 0, skills: 0, prompts: 0 },
+        },
+        {
+          canonicalIdentity: "npm:glob",
+          scope: "global",
+          sourceType: "npm",
+          status: "pinned",
+          counts: { extensions: 2, skills: 1, prompts: 3 },
+        },
+      ],
+    });
+  });
+
+  it("refuses extensions.cancelReload with no_reload while nothing reloads", async () => {
+    const { controller } = setup();
+    expect(await controller.act("extensions.cancelReload", {})).toMatchObject({
+      ok: false,
+      reason: { code: "no_reload" },
+    });
+  });
+
+  it("shows redacted reload progress and aborts the Package signal on cancelReload", async () => {
+    const gate = Promise.withResolvers<void>();
+    let seen: AbortSignal | undefined;
+    const { controller } = setup({
+      redact: (text) => text.replace("token", "[x]"),
+      extensions: {
+        dispatchInput: passthroughInput,
+        reload: async (_sessionId, control) => {
+          seen = control.signal;
+          control.onPackageProgress("Installing npm:token...");
+          await gate.promise;
+          return { ok: true, loaded: [], failed: [], skipped: [], systemPrompt: SYSTEM_PROMPT };
+        },
+      },
+    });
+
+    const reload = controller.act("extensions.reload", {});
+    await Bun.sleep(0);
+    expect(controller.state().reload).toEqual({ progress: "Installing npm:[x]..." });
+
+    expect(await controller.act("extensions.cancelReload", {})).toEqual({ ok: true });
+    expect(seen?.aborted).toBe(true);
+    gate.resolve();
+    expect(await reload).toMatchObject({ ok: true });
+    expect(controller.state().reload).toBeUndefined();
+  });
+
+  it("installs after trust.decide with progress, and a cancel keeps the saved trust", async () => {
+    const gate = Promise.withResolvers<void>();
+    const loading = Promise.withResolvers<void>();
+    const decisions: string[] = [];
+    let seen: AbortSignal | undefined;
+    const { controller } = setup({
+      projectTrust: {
+        repoRoot: "/repo",
+        state: () => ({ decision: "undecided", resources: [] }) as never,
+        subscribe: () => () => {},
+        decide: async (choice) => {
+          decisions.push(choice);
+          return { ok: true, state: {} as never };
+        },
+      },
+      extensions: {
+        dispatchInput: passthroughInput,
+        reload: async (_sessionId, control) => {
+          seen = control.signal;
+          control.onPackageProgress("Installing npm:repo-tools...");
+          await gate.promise;
+          control.onPackageProgress(undefined);
+          await loading.promise;
+          return { ok: true, loaded: [], failed: [], skipped: [], systemPrompt: SYSTEM_PROMPT };
+        },
+      },
+    });
+
+    const decided = controller.act("trust.decide", { choice: "trust" });
+    await Bun.sleep(0);
+    expect(controller.state().reload).toEqual({ progress: "Installing npm:repo-tools..." });
+
+    expect(await controller.act("extensions.cancelReload", {})).toEqual({ ok: true });
+    expect(seen?.aborted).toBe(true);
+    gate.resolve();
+    await Bun.sleep(0);
+    // The installs are over, so their line goes while the Extensions still load.
+    expect(controller.state().reload).toEqual({});
+    loading.resolve();
+
+    expect(await decided).toMatchObject({ ok: true, reload: { ok: true } });
+    expect(decisions).toEqual(["trust"]);
+    expect(controller.state().reload).toBeUndefined();
   });
 });

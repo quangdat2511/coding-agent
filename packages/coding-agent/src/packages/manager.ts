@@ -1216,10 +1216,6 @@ export class PackageManager {
       layout: GlobalStoreLayout | RepositoryStoreLayout,
       deltaEntry?: PackageEntry,
     ): Promise<void> => {
-      if (options.signal?.aborted) {
-        cancelled = true;
-        return;
-      }
       const parsed = this.#parseSettingsEntry(entry.source, scope);
       if (!parsed.ok) return;
       const source = parsed.source;
@@ -1267,6 +1263,27 @@ export class PackageManager {
               redactedIdentity: redactedId,
               sourceType: source.kind,
               status: "missing",
+              pinned: source.pinned,
+              filtered: hasFilterKeys(entry),
+              counts: { extensions: 0, skills: 0, prompts: 0 },
+            });
+            return;
+          }
+          // A cancel skips only installs; what is on disk still loads (ADR 0030 §5.2).
+          if (options.signal?.aborted) {
+            cancelled = true;
+            diagnostics.push({
+              severity: "warning",
+              code: "aborted",
+              message: `Installing ${redactedId} was cancelled.`,
+              origin: redactedId,
+            });
+            packages.push({
+              scope,
+              canonicalIdentity: source.canonicalIdentity,
+              redactedIdentity: redactedId,
+              sourceType: source.kind,
+              status: "failed",
               pinned: source.pinned,
               filtered: hasFilterKeys(entry),
               counts: { extensions: 0, skills: 0, prompts: 0 },
@@ -1661,7 +1678,7 @@ export class PackageManager {
                 (!locked.ok && locked.code === "aborted") ||
                 (locked.ok && !locked.value.ok && locked.value.code === "aborted");
               if (isAbort) cancelled = true;
-              if (hasCache && !isAbort) {
+              if (hasCache) {
                 // Fall back to existing valid cache with a warning.
                 diagnostics.push({
                   severity: "warning",
@@ -1756,10 +1773,6 @@ export class PackageManager {
       };
 
       for (const rawTemp of temporarySources) {
-        if (options.signal?.aborted) {
-          cancelled = true;
-          break;
-        }
         try {
           await processTemporarySource(rawTemp);
         } catch (error) {

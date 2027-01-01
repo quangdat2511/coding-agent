@@ -71,6 +71,7 @@ import type { KeybindingsFile } from "./keybindings-file.ts";
 import type { SessionModelConfig, WarmableModelRequest } from "./model-port.ts";
 import type { ModelSettings } from "./model-settings.ts";
 import { noticeCodeOf } from "./notice-codes.ts";
+import type { RepositoryTrustStatus, ResolvedPackageInfo } from "./packages/manager.ts";
 import {
   createPromptQueue,
   type PromptQueueMode,
@@ -145,6 +146,7 @@ import {
   buildSlashCommandRegistry,
   type ExtensionCommandRegistration,
   formatHelpGroups,
+  formatPackageGroups,
   type SlashCommandEntry,
   type SlashCommandLookup,
   type SlashCommandNotice,
@@ -226,6 +228,8 @@ export interface ControllerState {
   // While a Virtual Model picks the model of an accepted Coding Task, before its Agent Run opens.
   // `run.cancel` without a run id ends it.
   readonly routing?: { readonly submissionId: string };
+  // While an Extension Reload runs, with the latest redacted Package progress (ADR 0030 §5.2).
+  readonly reload?: { readonly progress?: string };
   // From the run's start until it settles.
   readonly run?: {
     readonly id: string;
@@ -363,6 +367,8 @@ type RoutingActive = { readonly code: "routing_active" };
 // No model is selected yet, so nothing can call one (ADR 0009 §9.5).
 type NoModel = { readonly code: "no_model" };
 type Reloading = { readonly code: "reloading" };
+// No `/reload` is under way to cancel.
+type NoReload = { readonly code: "no_reload" };
 // A `/login` or `/logout` is still running.
 type SigningIn = { readonly code: "signing_in" };
 type InvalidArgs = {
@@ -605,6 +611,25 @@ export interface ControllerActions {
     readonly args: Readonly<Record<string, never>>;
     readonly reply: Promise<Worded<ExtensionsReloadReply>>;
   };
+  readonly "extensions.cancelReload": {
+    // Aborts the Package resolve of the running `/reload` (ADR 0030 §5.2). The Extension teardown
+    // and load go on.
+    readonly args: Readonly<Record<string, never>>;
+    readonly reply: Promise<ActionReply<object, NoReload | Stopping>>;
+  };
+  readonly "packages.list": {
+    // The Packages of the last resolve, redacted. It reads no disk and no network.
+    readonly args: Readonly<Record<string, never>>;
+    readonly reply: Promise<
+      ActionReply<
+        {
+          readonly packages: readonly PackageStatusEntry[];
+          readonly repositoryTrust: RepositoryTrustStatus;
+        },
+        Stopping
+      >
+    >;
+  };
   readonly "trust.decide": {
     // Answers the Trust dialog (ADR 0020 §7.1). "trust" and "distrust" save the decision in the
     // Trust Store, and "trust_session" holds it in memory. Each then runs the `/reload` pipeline,
@@ -690,6 +715,15 @@ export interface ControllerActions {
       >
     >;
   };
+}
+
+export interface PackageStatusEntry {
+  // The redacted Canonical Identity.
+  readonly canonicalIdentity: string;
+  readonly scope: ResolvedPackageInfo["scope"];
+  readonly sourceType: ResolvedPackageInfo["sourceType"];
+  readonly status: ResolvedPackageInfo["status"];
+  readonly counts: ResolvedPackageInfo["counts"];
 }
 
 export type ActionId = keyof ControllerActions;
@@ -881,10 +915,23 @@ export interface SessionExtensions {
   bindSession?(input: SessionEntryBinding): readonly string[];
   setEntrySink?(writeEntry: ((entry: StoredExtensionEntry) => void) | undefined): void;
   rebuildSystemPrompt?(): Promise<SessionSystemPromptSyncResult>;
-  reload?(sessionId: string): Promise<SessionExtensionsReloadResult>;
+  reload?(sessionId: string, control: ReloadControl): Promise<SessionExtensionsReloadResult>;
+}
+
+// What a `/reload` gives the Package resolve.
+export interface ReloadControl {
+  // Aborted by `extensions.cancelReload`.
+  readonly signal: AbortSignal;
+  // `undefined` once the resolve ends, so that its last line does not outlive it.
+  readonly onPackageProgress: (message: string | undefined) => void;
 }
 
 export type SessionControllerOptions = SessionSelection & {
+  // The Packages of the last resolve. Left out, there are none.
+  readonly packages?: {
+    readonly snapshot: () => readonly ResolvedPackageInfo[];
+    readonly repositoryTrust: () => RepositoryTrustStatus;
+  };
   readonly telemetry?: TelemetryContext;
   readonly session: OpenedSession;
   // The canonical Repository Root.
@@ -1047,8 +1094,15 @@ export const MCP_WAIT_CANCELLED = "the wait for MCP servers ended before an Agen
 
 // The Built-in Slash Commands that `session.submit` takes while a Coding Task waits for the MCP
 // Servers, and while a Virtual Model picks a model.
-const DURING_MCP_WAIT: ReadonlySet<string> = new Set(["quit", "export"]);
-const DURING_ROUTING: ReadonlySet<string> = new Set(["quit", "export", "new", "resume", "reload"]);
+const DURING_MCP_WAIT: ReadonlySet<string> = new Set(["quit", "export", "packages"]);
+const DURING_ROUTING: ReadonlySet<string> = new Set([
+  "quit",
+  "export",
+  "packages",
+  "new",
+  "resume",
+  "reload",
+]);
 
 // The most Unicode code points of trimmed focus text that `session.compact` takes.
 const FOCUS_LIMIT = 2_000;
@@ -1450,6 +1504,9 @@ export function createSessionController(options: SessionControllerOptions): Sess
   // Set while `extensions.reload` is executing, and while `trust.decide` saves the choice that its
   // reload then applies.
   let reloading = false;
+  // Set with `reloading`: what `extensions.cancelReload` aborts, and the latest Package progress.
+  let reloadAbort: AbortController | undefined;
+  let reloadProgress: string | undefined;
   // Called, and emptied, each time `switching`, `transitioning` or `reloading` is cleared, so a
   // `trust.decide` can wait for the Session switch or Extension Reload under way.
   const onUnderWayEnd: (() => void)[] = [];
@@ -1680,6 +1737,9 @@ export function createSessionController(options: SessionControllerOptions): Sess
         ? {}
         : { compaction: { id: compaction.id, startedAt: compaction.startedAt } }),
       ...(routing === undefined ? {} : { routing: { submissionId: routing.submissionId } }),
+      ...(reloading
+        ? { reload: reloadProgress === undefined ? {} : { progress: reloadProgress } }
+        : {}),
       ...(active === undefined
         ? {}
         : {
@@ -2838,6 +2898,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     command === "bug-report" ||
     command === "help" ||
     command === "hotkeys" ||
+    command === "packages" ||
     command === "settings" ||
     command === "trust" ||
     command === "model" ||
@@ -2946,6 +3007,11 @@ export function createSessionController(options: SessionControllerOptions): Sess
         const reply = await reloadExtensions();
         return reply.ok ? { ok: true, handled: true } : { ok: false, reason: reply.reason };
       }
+      case "packages":
+        for (const group of formatPackageGroups(options.packages?.snapshot() ?? [])) {
+          notify(group, "meta");
+        }
+        return { ok: true, handled: true };
       case "model": {
         const query = reference ?? "";
         const model = options.models?.resolveReference?.(query);
@@ -3772,7 +3838,11 @@ export function createSessionController(options: SessionControllerOptions): Sess
     }
   }
 
-  async function reloadExtensions(): HandlerReply<"extensions.reload"> {
+  // `abort` is given when `trust.decide` already waits on it for its save.
+  async function reloadExtensions(
+    _args?: ControllerActions["extensions.reload"]["args"],
+    abort = new AbortController(),
+  ): HandlerReply<"extensions.reload"> {
     if (stopping) return refused("stopping");
     if (active !== undefined) return refused("run_active");
     if (compaction !== undefined) return refused("compacting");
@@ -3785,8 +3855,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
 
     // Idle warming replays the old system prompt, so it stops before that prompt is replaced.
     cacheWarmer.cancel();
-    const endReload = beginReload();
     heldShortcuts = options.extensionUi?.state().shortcuts;
+    const endReload = beginReload(abort);
     // The dialogs of the Extensions that go close with their no-answer values (ADR 0011 §2.7).
     options.extensionUi?.closeDialogs();
     try {
@@ -3811,7 +3881,14 @@ export function createSessionController(options: SessionControllerOptions): Sess
         if (credentialsNotice !== undefined) notify(credentialsNotice, "warning");
       }
       const revisionAtReload = toolRegistryRevision;
-      const result = await reload(session.id);
+      const result = await reload(session.id, {
+        signal: abort.signal,
+        onPackageProgress: (message) => {
+          if (reloadAbort !== abort) return;
+          reloadProgress = message === undefined ? undefined : redact(message);
+          publishState();
+        },
+      });
       if (stopping) return refused("stopping");
       if (!result.ok) {
         if (result.skills !== undefined) {
@@ -3962,11 +4039,16 @@ export function createSessionController(options: SessionControllerOptions): Sess
 
   // Sets `reloading` and returns what clears it. The caller publishes the state once it ends, so
   // that the new shortcuts and the new keys arrive together.
-  function beginReload(): () => void {
+  function beginReload(abort: AbortController): () => void {
     reloading = true;
+    reloadAbort = abort;
     publishIdleChange();
+    // A Client shows the reload and its cancel key while the Session was already busy.
+    publishState();
     return () => {
       reloading = false;
+      reloadAbort = undefined;
+      reloadProgress = undefined;
       underWayEnded();
     };
   }
@@ -4051,7 +4133,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (after !== undefined) return after;
     // `reloading` stays set while the choice is saved, so no Agent Run, Manual Compaction, Session
     // switch or other reload starts before the reload that applies it.
-    const endChoice = beginReload();
+    const abort = new AbortController();
+    const endChoice = beginReload(abort);
     let failure: TrustWriteFailed | undefined;
     try {
       failure = await makeTrustChoice(projectTrust, choice);
@@ -4059,16 +4142,39 @@ export function createSessionController(options: SessionControllerOptions): Sess
       endChoice();
     }
     if (failure !== undefined) {
-      if (!stopping) publishIdleChange();
+      if (!stopping) {
+        publishIdleChange();
+        publishState();
+      }
       return { ok: false, reason: failure };
     }
-    const reload = await reloadExtensions();
+    const reload = await reloadExtensions({}, abort);
     // A reload refused before it began published no state.
     if (!stopping) publishIdleChange();
     if (!reload.ok && reload.reason.code !== "stopping") {
       notify(reloadAfterTrustNotice(reload.reason), "warning");
     }
     return { ok: true, reload: worded("extensions.reload", reload) };
+  }
+
+  async function cancelReload(): HandlerReply<"extensions.cancelReload"> {
+    if (stopping) return refused("stopping");
+    if (reloadAbort === undefined) return refused("no_reload");
+    reloadAbort.abort();
+    return ok;
+  }
+
+  async function listPackages(): HandlerReply<"packages.list"> {
+    if (stopping) return refused("stopping");
+    const packages = (options.packages?.snapshot() ?? []).map((entry) => ({
+      canonicalIdentity: entry.redactedIdentity,
+      scope: entry.scope,
+      sourceType: entry.sourceType,
+      status: entry.status,
+      counts: entry.counts,
+    }));
+    const repositoryTrust = options.packages?.repositoryTrust() ?? "none";
+    return redactValue({ ok: true, packages, repositoryTrust }, redact);
   }
 
   async function resolveDialog({
@@ -4354,6 +4460,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
     "queue.delete": deleteItem,
     "queue.dequeue": dequeue,
     "extensions.reload": reloadExtensions,
+    "extensions.cancelReload": cancelReload,
+    "packages.list": listPackages,
     "trust.decide": decideTrust,
     "dialog.resolve": resolveDialog,
     "login.resolve": resolveLogin,

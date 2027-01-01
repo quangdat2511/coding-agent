@@ -375,6 +375,9 @@ const SENTENCES: { readonly [K in ActionId]: (reason: RefusalOf<K>) => string } 
         return STOPPING;
     }
   },
+  "extensions.cancelReload": (reason) =>
+    reason.code === "no_reload" ? "No reload is under way." : STOPPING,
+  "packages.list": () => STOPPING,
   "trust.decide": (reason) => {
     switch (reason.code) {
       case "run_active":

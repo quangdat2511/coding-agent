@@ -2,6 +2,7 @@
 // can dispatch, built on startup and on each Extension Reload.
 
 import type { ThinkingLevel } from "@coding-agent/ai";
+import type { ResolvedPackageInfo } from "./packages/manager.ts";
 import { isValidHardName, type SkillSource } from "./skills.ts";
 import { isThinkingLevel, orderedThinkingLevels } from "./thinking-level.ts";
 
@@ -35,6 +36,7 @@ export type BuiltinSlashCommandName =
   | "debug"
   | "bug-report"
   | "reload"
+  | "packages"
   | "model"
   | "thinking"
   | "scoped-models"
@@ -73,6 +75,7 @@ const BUILTINS: readonly SlashCommandEntry[] = Object.freeze(
       description:
         "Reload Settings, Extensions, Skills, Prompt Templates, and the Keybindings File",
     },
+    { name: "packages", description: "List the configured Packages" },
     { name: "model", description: "Select a model", argumentHint: "[reference]" },
     { name: "thinking", description: "Set the Thinking Level", argumentHint: "[level|default]" },
     { name: "scoped-models", description: "Show the Scoped Models" },
@@ -490,4 +493,33 @@ export function formatHelpGroups(entries: readonly SlashCommandEntry[]): readonl
     groups.push(["Prompt templates:", ...prompts.map(formatEntry)].join("\n"));
   }
   return groups;
+}
+
+const PACKAGE_SCOPES = [
+  ["global", "Global packages:"],
+  ["repository", "Repository packages:"],
+  ["temporary", "Temporary packages:"],
+] as const;
+
+const PACKAGES_HINT =
+  "Change Packages with `coding-agent packages install|remove|update`, then run /reload. `coding-agent packages list` shows what is on disk.";
+
+// Formats `/packages` output as ephemeral Session notice rows grouped by Package Scope (ADR 0030
+// §5.1). It reads the resolved snapshot only.
+export function formatPackageGroups(packages: readonly ResolvedPackageInfo[]): readonly string[] {
+  const counted = (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`;
+  const groups = PACKAGE_SCOPES.flatMap(([scope, heading]) => {
+    const rows = packages
+      .filter((entry) => entry.scope === scope)
+      .map(({ redactedIdentity, status, counts }) => {
+        const resources = [
+          counted(counts.extensions, "extension"),
+          counted(counts.skills, "skill"),
+          counted(counts.prompts, "prompt"),
+        ].join(", ");
+        return `  ${redactedIdentity} — ${status} (${resources})`;
+      });
+    return rows.length === 0 ? [] : [[heading, ...rows].join("\n")];
+  });
+  return [...(groups.length === 0 ? ["No Packages are configured."] : groups), PACKAGES_HINT];
 }

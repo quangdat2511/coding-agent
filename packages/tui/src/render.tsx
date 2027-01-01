@@ -143,6 +143,7 @@ import {
   settingReplied,
   settingsStep,
 } from "./settings-state.ts";
+import { oneLine } from "./text.ts";
 import {
   nextThinkingLevel,
   openThinkingLevelMode,
@@ -722,7 +723,9 @@ export function mountTui(
   // shown, and its ticks count the temporary row's timer. unmount stops it, and draw never starts it
   // again.
   function turnSpinner() {
-    if (model.run !== undefined || cancellable() !== undefined) {
+    const stoppable = cancellable();
+    // An Extension Reload shows no spinner and no timer.
+    if (model.run !== undefined || (stoppable !== undefined && stoppable !== "reload")) {
       if (spinner === undefined) {
         spinner = setInterval(() => draw(), SPINNER_MS);
         spinner.unref?.();
@@ -946,6 +949,8 @@ export function mountTui(
         overlay.reasonOrigin.y,
       );
     }
+    // A refusal or a request to press again takes the border over the Package progress.
+    const notice = input.notice ?? reloadProgress();
     instance.rerender(
       <StylingProvider value={styled}>
         <Frame
@@ -983,9 +988,9 @@ export function mountTui(
           )}
           // A notice takes the whole bottom border, so a confirmation is never cut for the counts
           // at narrow widths.
-          counts={input.notice === undefined ? queueCounts(model.queue) : ""}
+          counts={notice === undefined ? queueCounts(model.queue) : ""}
           statuses={statuses}
-          notice={input.notice}
+          notice={notice}
           overlay={overlayProps}
           dialog={dialogProps}
           cursor={cursor}
@@ -2284,12 +2289,12 @@ export function mountTui(
       };
       return;
     }
-    // A Quit asked about before this routing started is no answer to it: the next press cancels it.
-    if (
-      input.quitPending !== undefined &&
-      next.routing !== undefined &&
-      next.routing.submissionId !== previous.routing?.submissionId
-    ) {
+    // A Quit asked about before this routing or reload started is no answer to it: the next press
+    // cancels it.
+    const newRouting =
+      next.routing !== undefined && next.routing.submissionId !== previous.routing?.submissionId;
+    const newReload = next.reload !== undefined && previous.reload === undefined;
+    if (input.quitPending !== undefined && (newRouting || newReload)) {
       input = { ...input, quitPending: undefined, notice: undefined };
     }
     const { items } = next.queue;
@@ -2329,6 +2334,16 @@ export function mountTui(
   // command that ignores its signal still runs at the very next cancel press, which then asks to
   // quit, so the keys can always quit.
   function cancelOrQuit(quitPending: number | undefined, commandCancelSent: boolean) {
+    // A reload is no reason to quit. One that already ended needs no notice.
+    if (model.reload !== undefined && quitPending === undefined) {
+      const reply = handlers.onAction("extensions.cancelReload", {});
+      settle(
+        reply,
+        () => "",
+        () => {},
+      );
+      return;
+    }
     const run = model.run;
     if (run !== undefined) {
       settle(handlers.onAction("run.cancel", { runId: run.id }), describeCancelRefusal);
@@ -2371,11 +2386,17 @@ export function mountTui(
   }
 
   // What the cancel keys stop while no run is shown, in the order of cancelOrQuit.
-  function cancellable(): "compaction" | "routing" | "command" | undefined {
+  function cancellable(): "compaction" | "routing" | "command" | "reload" | undefined {
+    if (model.reload !== undefined) return "reload";
     if (model.run !== undefined) return undefined;
     if (model.compaction !== undefined) return "compaction";
     if (model.routing !== undefined) return "routing";
     return commandRunning() ? "command" : undefined;
+  }
+
+  function reloadProgress(): string | undefined {
+    const progress = model.reload?.progress;
+    return progress === undefined ? undefined : oneLine(progress);
   }
 
   function commandRunning(): boolean {

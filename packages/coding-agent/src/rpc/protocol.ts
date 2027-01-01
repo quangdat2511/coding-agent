@@ -32,6 +32,8 @@ type ExposedActions = Pick<
   | "queue.delete"
   | "queue.dequeue"
   | "extensions.reload"
+  | "extensions.cancelReload"
+  | "packages.list"
 >;
 
 export type RpcAction = keyof ExposedActions;
@@ -94,7 +96,9 @@ export type OptionalParamsAction =
   | "run.cancel"
   | "model.list"
   | "queue.dequeue"
-  | "extensions.reload";
+  | "extensions.reload"
+  | "extensions.cancelReload"
+  | "packages.list";
 
 export type RpcRequest =
   | {
@@ -143,6 +147,8 @@ export const STATE_KEYS_LEFT_OUT = [
   "keybindings",
   "keyTableRevision",
   "loginDialog",
+  // The TUI's Package progress, which stays off `stdout` (ADR 0030 §4.3).
+  "reload",
 ] as const;
 
 export type RpcState = Omit<ControllerState, (typeof STATE_KEYS_LEFT_OUT)[number]>;
