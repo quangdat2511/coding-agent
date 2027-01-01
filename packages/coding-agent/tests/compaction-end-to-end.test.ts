@@ -10,10 +10,12 @@ import { sessionsFolder } from "../src/sessions-folder.ts";
 import { runnerChainIsClean } from "./support/ancestor-chain.ts";
 import {
   COMPACTION_MODEL,
+  COMPACTION_PRUNE_RUN,
   COMPACTION_RUN,
   COMPACTION_TASK_FILE,
   MANUAL_RUN,
   OVERFLOW_REFUSAL,
+  PRUNE_TASK_FILE,
   prepareCompactionFolders,
 } from "./support/compaction-task.ts";
 import { loggedEvents } from "./support/event-log.ts";
@@ -30,7 +32,11 @@ import {
   TEST_MS,
 } from "./support/fake-tui-driver.ts";
 import { bunLikeShebang, runProcess, withTemporaryDirectory } from "./support/process.ts";
-import { RELEASE_FILE_ENV_VAR, REPLAY_FIXTURES_ENV_VAR } from "./support/recorded-provider.ts";
+import {
+  RELEASE_FILE_ENV_VAR,
+  REPLAY_FIXTURES_ENV_VAR,
+  SENT_REQUESTS_ENV_VAR,
+} from "./support/recorded-provider.ts";
 import { savedLines } from "./support/session-file.ts";
 
 const cli = join(import.meta.dir, "..", "src", "cli.ts");
@@ -44,6 +50,9 @@ const FOCUS = "keep the test plan";
 // A line that only docs/design.md holds, and one that only docs/test-plan.md holds.
 const DESIGN_LINE = "R-001: when a warehouse clerk submits";
 const PLAN_LINE = "T-000: a negative stock quantity is refused";
+const PRUNE_MARKER = "characters of this tool output were pruned to save context.";
+// A Compaction Summary as a message. The system prompt names the tag too, so the bare tag is no sign.
+const SUMMARY_MESSAGE = '"text":"<compaction_summary>';
 
 interface Folders {
   readonly root: string;
@@ -374,7 +383,10 @@ describe.skipIf(!cleanChain)("compaction in a headless run", () => {
     { root, env }: Folders,
     outputDir: string,
     fixtures: readonly string[],
-    extra: Record<string, string> = {},
+    {
+      taskFile = COMPACTION_TASK_FILE,
+      extra = {},
+    }: { readonly taskFile?: string; readonly extra?: Record<string, string> } = {},
   ): Promise<void> {
     const finished = await runProcess(
       [
@@ -384,7 +396,7 @@ describe.skipIf(!cleanChain)("compaction in a headless run", () => {
         cli,
         "run",
         "--task-file",
-        COMPACTION_TASK_FILE,
+        taskFile,
         ...COMPACTION_MODEL,
         "--approval-policy",
         "auto-approve",
@@ -414,7 +426,7 @@ describe.skipIf(!cleanChain)("compaction in a headless run", () => {
           folders,
           off,
           AUTOMATIC_RUN.filter((fixture) => fixture !== COMPACTION_RUN.summary),
-          { CODING_AGENT_COMPACTION: "0" },
+          { extra: { CODING_AGENT_COMPACTION: "0" } },
         );
 
         expect(await compactionEvents(on)).toMatchObject([
@@ -426,6 +438,54 @@ describe.skipIf(!cleanChain)("compaction in a headless run", () => {
         });
         expect(await compactionEvents(off)).toEqual([]);
         expect(await runRecord(off)).toMatchObject({ compaction: { enabled: false } });
+      });
+    },
+    TEST_MS,
+  );
+
+  it(
+    "logs a Tool Result Pruning outcome when pruning reaches the Pruning Goal",
+    async () => {
+      await withFolders(async (folders) => {
+        const pruned = join(folders.home, "..", "pruned");
+        const sentDir = join(folders.home, "..", "sent-pruned");
+        await headlessRun(
+          folders,
+          pruned,
+          [
+            COMPACTION_PRUNE_RUN.readDesign,
+            COMPACTION_PRUNE_RUN.readTestPlanHeader,
+            COMPACTION_PRUNE_RUN.readTestPlan,
+            COMPACTION_PRUNE_RUN.answer,
+          ],
+          { taskFile: PRUNE_TASK_FILE, extra: { [SENT_REQUESTS_ENV_VAR]: sentDir } },
+        );
+
+        expect(await compactionEvents(pruned)).toMatchObject([
+          { schemaVersion: 2, type: "compaction_started", data: { reason: "threshold" } },
+          {
+            schemaVersion: 2,
+            type: "compaction_completed",
+            data: {
+              outcome: "pruned",
+              prunedToolResults: [
+                {
+                  index: 2,
+                  providerToolCallId: expect.any(String),
+                  content: expect.stringContaining(PRUNE_MARKER),
+                },
+              ],
+              details: { prunedFailed: 0, prunedLong: 1 },
+            },
+          },
+        ]);
+        expect(await runRecord(pruned)).toMatchObject({
+          compaction: { enabled: true, contextWindow: 32_000, toolResultPruning: true },
+        });
+        const bodies = await sentBodies(sentDir);
+        expect(bodies).toHaveLength(4);
+        expect(bodies[3]).toContain(PRUNE_MARKER);
+        expect(bodies.some((body) => body.includes(SUMMARY_MESSAGE))).toBe(false);
       });
     },
     TEST_MS,
@@ -443,9 +503,6 @@ const PRUNED_SESSION = [
   COMPACTION_RUN.readTestPlan,
   COMPACTION_RUN.answer,
 ];
-const PRUNE_MARKER = "characters of this tool output were pruned to save context.";
-// A Compaction Summary as a message. The system prompt names the tag too, so the bare tag is no sign.
-const SUMMARY_MESSAGE = '"text":"<compaction_summary>';
 
 describe("Tool Result Pruning in a Session", () => {
   it(
