@@ -1,8 +1,8 @@
 import { describe, expect, it } from "bun:test";
 import type { RunEvent } from "@coding-agent/agent-core";
 import type { AssistantMessage } from "@coding-agent/ai";
-import type { RpcAgentMessage, RpcUpdate } from "../../src/rpc/protocol.ts";
-import type { RpcSession, ServeRpcOptions } from "../../src/rpc/serve.ts";
+import type { RpcAgentMessage, RpcLogEntry, RpcUpdate } from "../../src/rpc/protocol.ts";
+import type { RpcSession } from "../../src/rpc/serve.ts";
 import { rpcUpdates, withoutProviderData } from "../../src/rpc/updates.ts";
 import { RUN_LIMITS_BY_PROFILE } from "../../src/run-config.ts";
 import {
@@ -12,7 +12,7 @@ import {
 } from "../../src/session-controller.ts";
 import type { SessionLogEntry } from "../../src/session-log.ts";
 import { waitFor } from "../support/fake-tui.ts";
-import { INITIALIZE, startProgram } from "../support/rpc-program.ts";
+import { INITIALIZE, type ProgramOptions, startProgram } from "../support/rpc-program.ts";
 import { scriptedAgent } from "../support/scripted-agent.ts";
 import { SAVED_SESSION_ID } from "../support/session-file.ts";
 
@@ -41,7 +41,7 @@ function sessionWith(options: Partial<SessionControllerOptions> = {}) {
 
 const programFor = (
   options: Partial<SessionControllerOptions> = {},
-  rest: Partial<ServeRpcOptions> = {},
+  rest: Partial<ProgramOptions> = {},
 ) => {
   const { session, controller } = sessionWith(options);
   return { ...startProgram({ open: async () => session, ...rest }), controller };
@@ -122,96 +122,82 @@ describe("session.update", () => {
   it("gives a program that reads late everything, in order", async () => {
     const gate = Promise.withResolvers<void>();
     const { session, controller } = sessionWith();
-    const written: string[] = [];
-    const decoder = new TextDecoder();
-    // Takes the first line, then nothing until the gate opens.
-    const output = new WritableStream<Uint8Array>({
-      async write(chunk) {
-        if (written.length > 0) await gate.promise;
-        written.push(...decoder.decode(chunk).split("\n").filter(Boolean));
-      },
+    // Every entry that the controller publishes, as the program must get it.
+    const published: RpcLogEntry[] = [];
+    controller.subscribe((update) => {
+      if (update.type === "appended") published.push(withoutProviderData(update.entry));
     });
-    const input = new TransformStream<Uint8Array, Uint8Array>();
-    const send = input.writable.getWriter();
-    const line = (message: object) =>
-      send.write(new TextEncoder().encode(`${JSON.stringify(message)}\n`));
-    const { serveRpc } = await import("../../src/rpc/serve.ts");
-    const ended = serveRpc({ input: input.readable, output, open: async () => session });
+    // Takes the first write, then nothing until the gate opens.
+    const program = startProgram({
+      open: async () => session,
+      beforeWrite: (taken) => (taken > 0 ? gate.promise : undefined),
+    });
 
-    await line({ jsonrpc: "2.0", id: 1, method: "initialize", params: INITIALIZE });
-    await waitFor(() => controller.state().session.id === SAVED_SESSION_ID, "the opening");
-    await line({ jsonrpc: "2.0", id: 2, method: "session.submit", params: submit("Fix it") });
+    program.send("initialize", INITIALIZE);
+    await waitFor(() => program.received.length > 0, "the reply to initialize");
+    program.send("session.submit", submit("Fix it"));
     const approval = await untilApproval(controller);
-    await line({
-      jsonrpc: "2.0",
-      id: 3,
-      method: "run.resolveApproval",
-      params: { ...approval, decision: "allow" },
-    });
+    program.send("run.resolveApproval", { ...approval, decision: "allow" });
     // The run settles while the program reads nothing.
     await controller.idle();
-    expect(written.length).toBeLessThan(2);
+    expect(program.received).toHaveLength(1);
+    expect(published.map((entry) => entry.type)).toContain("run_settled");
 
     gate.resolve();
-    await waitFor(() => written.some((text) => text.includes('"run_settled"')), "run_settled");
-    const messages = written.map((text) => JSON.parse(text) as RpcAgentMessage);
-    const order = messages.map(shown);
+    await program.replyTo(3);
+    await waitFor(
+      () => entriesIn(program.received).length === published.length,
+      "every published entry",
+    );
+    expect(entriesIn(program.received)).toEqual(published);
+    const order = program.received.map(shown);
     expect(order.slice(0, 2)).toEqual(["reply 1", "reply 2"]);
     expect(order.indexOf("run_started")).toBeGreaterThan(order.indexOf("reply 2"));
-    expect(order.indexOf("run_settled")).toBeGreaterThan(order.indexOf("approval_requested"));
-    expect(order).toContain("reply 3");
-    await send.close();
-    expect(await ended).toMatchObject({ outcome: "closed" });
+    expect(await program.end()).toMatchObject({ outcome: "closed" });
   });
 
   it("closes the Session as at the end of input when too much waits for the reader", async () => {
     const warnings: string[] = [];
     const reads = Promise.withResolvers<void>();
-    const never = new WritableStream<Uint8Array>({ write: () => reads.promise });
     const { session, controller } = sessionWith();
-    const input = new TransformStream<Uint8Array, Uint8Array>();
-    const send = input.writable.getWriter();
-    const { serveRpc } = await import("../../src/rpc/serve.ts");
     let closed = false;
-    const ended = serveRpc({
-      input: input.readable,
-      output: never,
+    let endingsAtClose: number | undefined;
+    let endings = 0;
+    const program = startProgram({
+      onEnding: () => endings++,
       open: async () => ({
         ...session,
         close: async () => {
           closed = true;
+          endingsAtClose = endings;
           return session.close();
         },
       }),
       warn: (text) => warnings.push(text),
       maxUnsentBytes: 4096,
+      beforeWrite: () => reads.promise,
     });
-    ended.catch(() => undefined);
-    const line = (message: object) =>
-      send.write(new TextEncoder().encode(`${JSON.stringify(message)}\n`));
-    await line({ jsonrpc: "2.0", id: 1, method: "initialize", params: INITIALIZE });
-    await line({ jsonrpc: "2.0", id: 2, method: "session.submit", params: submit("Fix it") });
+    program.send("initialize", INITIALIZE);
+    program.send("session.submit", submit("Fix it"));
     await waitFor(() => closed, "the Session to close");
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toContain("as if standard input had ended");
     expect(controller.state().run).toBeUndefined();
+    // The ending starts at the overflow, before the Session closes, so the limit of the process
+    // layer counts from there.
+    expect(endingsAtClose).toBe(1);
     // The last output still waits for the reader, as at the end of input.
     reads.resolve();
-    expect(await ended).toMatchObject({ outcome: "closed" });
+    expect(await program.ended).toMatchObject({ outcome: "closed" });
+    expect(endings).toBe(1);
   });
 
   it("closes a Session that opens after too much waited for the reader", async () => {
     const warnings: string[] = [];
-    const never = new WritableStream<Uint8Array>({ write: () => new Promise(() => undefined) });
     const { session } = sessionWith();
     const opens = Promise.withResolvers<void>();
     let closed = false;
-    const input = new TransformStream<Uint8Array, Uint8Array>();
-    const send = input.writable.getWriter();
-    const { serveRpc } = await import("../../src/rpc/serve.ts");
-    const ended = serveRpc({
-      input: input.readable,
-      output: never,
+    const program = startProgram({
       open: async () => {
         await opens.promise;
         return {
@@ -224,16 +210,11 @@ describe("session.update", () => {
       },
       warn: (text) => warnings.push(text),
       maxUnsentBytes: 4096,
+      beforeWrite: () => new Promise(() => undefined),
     });
-    ended.catch(() => undefined);
-    const encoder = new TextEncoder();
-    await send.write(
-      encoder.encode(
-        `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: INITIALIZE })}\n`,
-      ),
-    );
+    program.send("initialize", INITIALIZE);
     // Each line that is not JSON gets an error reply, which nobody reads.
-    await send.write(encoder.encode("not json\n".repeat(200)));
+    program.line(`${"not json\n".repeat(199)}not json`);
     await waitFor(() => warnings.length > 0, "the warning");
     opens.resolve();
     await waitFor(() => closed, "the Session to close");
@@ -274,44 +255,49 @@ describe("history", () => {
       },
     } as Partial<SessionControllerOptions>);
     const reads = Promise.withResolvers<void>();
-    const written: string[] = [];
-    const decoder = new TextDecoder();
-    // Takes the first line, then nothing until the program reads again.
-    const output = new WritableStream<Uint8Array>({
-      async write(chunk) {
-        if (written.length > 0) await reads.promise;
-        written.push(...decoder.decode(chunk).split("\n").filter(Boolean));
-      },
+    // Takes the first write, then nothing until the program reads again.
+    const program = startProgram({
+      open: async () => session,
+      beforeWrite: (taken) => (taken > 0 ? reads.promise : undefined),
     });
-    const input = new TransformStream<Uint8Array, Uint8Array>();
-    const send = input.writable.getWriter();
-    const line = (message: object) =>
-      send.write(new TextEncoder().encode(`${JSON.stringify(message)}\n`));
-    const { serveRpc } = await import("../../src/rpc/serve.ts");
-    const ended = serveRpc({ input: input.readable, output, open: async () => session });
 
-    await line({
-      jsonrpc: "2.0",
-      id: 1,
-      method: "initialize",
-      params: { ...INITIALIZE, history: true },
-    });
-    await waitFor(() => written.length > 0, "the first saved entry");
-    await line({ jsonrpc: "2.0", id: 2, method: "session.submit", params: submit("Fix it") });
+    program.send("initialize", { ...INITIALIZE, history: true });
+    await waitFor(() => program.received.length > 0, "the first saved entry");
+    program.send("session.submit", submit("Fix it"));
     reads.resolve();
-    await waitFor(() => written.length === 5, "the replies");
-    const messages = written.map((text) => JSON.parse(text) as RpcAgentMessage);
-    expect(messages.map(shown)).toEqual([
+    await waitFor(() => program.received.length === 5, "the replies");
+    expect(program.received.map(shown)).toEqual([
       "submission_not_started",
       "submission_not_started",
       "submission_not_started",
       "reply 2",
       "reply 1",
     ]);
-    expect(messages[3]).toMatchObject({ error: { data: { code: "not_initialized" } } });
+    expect(program.received[3]).toMatchObject({ error: { data: { code: "not_initialized" } } });
     expect(controller.state().run).toBeUndefined();
-    await send.close();
-    expect(await ended).toMatchObject({ outcome: "closed" });
+    expect(await program.end()).toMatchObject({ outcome: "closed" });
+  });
+
+  it("closes the Session when the program stops reading the history and closes its input", async () => {
+    const { session } = sessionWith({
+      session: { id: SAVED_SESSION_ID, systemPrompt: "Test.", log: [SAVED, SAVED, SAVED] },
+    } as Partial<SessionControllerOptions>);
+    let closed = false;
+    // Takes the first saved entry, then never reads again.
+    const program = startProgram({
+      open: async () => ({
+        ...session,
+        close: async () => {
+          closed = true;
+          return session.close();
+        },
+      }),
+      beforeWrite: (taken) => (taken > 0 ? new Promise(() => undefined) : undefined),
+    });
+    program.send("initialize", { ...INITIALIZE, history: true });
+    await waitFor(() => program.received.length > 0, "the first saved entry");
+    program.end();
+    await waitFor(() => closed, "the Session to close");
   });
 
   it("sends only the notices of this opening without it", async () => {
@@ -391,9 +377,9 @@ describe("withoutProviderData", () => {
     usage: RAW_USAGE,
     content: [
       { type: "text", text: "Looking." },
-      { type: "reasoning", text: "think", signature: "sig-reasoning" },
-      { type: "toolCall", id: "c1", name: "bash", arguments: {}, signature: "sig-call" },
-    ] as AssistantMessage["content"],
+      { type: "reasoning", text: "think", signature: "sig-reasoning", api: "messages" },
+      { type: "tool_call", toolCallId: "c1", name: "bash", arguments: "{}", signature: "sig-call" },
+    ],
   };
   const envelope = { runId: "run-1", sequence: 3, occurredAt: "2026-12-31T00:00:00.000Z" };
 

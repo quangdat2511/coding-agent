@@ -189,7 +189,10 @@ export async function serveRpc(options: ServeRpcOptions): Promise<RpcEnd> {
   async function untilEnd(): Promise<undefined> {
     await Promise.race([readAll(), stopped.promise]);
     startEnding();
-    await opening;
+    // Only the opening, not the history: a program that stops reading the history and closes its
+    // input still gets the Session closed (ADR 0025 §1). `close` waits for the reply to
+    // `initialize` through `answering`.
+    await sessionOpened;
   }
 
   async function close(): Promise<RpcEnd> {

@@ -12,7 +12,13 @@ export const INITIALIZE = {
   dialogs: false,
 };
 
-export function startProgram(options: Omit<ServeRpcOptions, "input" | "output">) {
+export interface ProgramOptions extends Omit<ServeRpcOptions, "input" | "output"> {
+  // Runs before the program takes each write, with the count of writes it took so far. A program
+  // that reads late or never waits here.
+  readonly beforeWrite?: (taken: number) => Promise<void> | void;
+}
+
+export function startProgram({ beforeWrite, ...options }: ProgramOptions) {
   const received: RpcAgentMessage[] = [];
   const lines: string[] = [];
   const decoder = new TextDecoder();
@@ -23,8 +29,11 @@ export function startProgram(options: Omit<ServeRpcOptions, "input" | "output">)
       controller = started;
     },
   });
+  let taken = 0;
   const output = new WritableStream<Uint8Array>({
-    write(chunk) {
+    async write(chunk) {
+      await beforeWrite?.(taken);
+      taken += 1;
       partial += decoder.decode(chunk, { stream: true });
       const complete = partial.split("\n");
       partial = complete.pop() ?? "";

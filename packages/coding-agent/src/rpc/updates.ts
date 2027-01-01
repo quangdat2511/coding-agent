@@ -1,8 +1,8 @@
-import type { UsageTotals } from "@coding-agent/agent-core";
-import type { AssistantMessage, Usage } from "@coding-agent/ai";
+import type { AssistantMessage } from "@coding-agent/ai";
 import type { ControllerState, ControllerUpdate } from "../session-controller.ts";
 import type { SessionLogEntry } from "../session-log.ts";
 import type { SlashCommandEntry } from "../slash-commands.ts";
+import { stripRawUsage } from "../turn-cost.ts";
 import {
   type RpcAssistantMessage,
   type RpcLogEntry,
@@ -25,11 +25,6 @@ const LEFT_OUT: ReadonlySet<string> = new Set(STATE_KEYS_LEFT_OUT);
 export const rpcStateOf = (state: ControllerState): RpcState =>
   Object.fromEntries(Object.entries(state).filter(([key]) => !LEFT_OUT.has(key))) as RpcState;
 
-const withoutRawUsage = (usage: Usage): UsageTotals => {
-  const { raw: _raw, ...totals } = usage;
-  return totals;
-};
-
 function withoutProviderMessageData(message: AssistantMessage): RpcAssistantMessage {
   const { usage, content, ...rest } = message;
   return {
@@ -39,7 +34,7 @@ function withoutProviderMessageData(message: AssistantMessage): RpcAssistantMess
       const { signature: _signature, ...kept } = block;
       return kept;
     }),
-    ...(usage === undefined ? {} : { usage: withoutRawUsage(usage) }),
+    ...(usage === undefined ? {} : { usage: stripRawUsage(usage) }),
   };
 }
 
@@ -65,7 +60,7 @@ export function withoutProviderData(entry: SessionLogEntry): RpcLogEntry {
     }
     case "routing_call": {
       const { usage, ...call } = entry;
-      return usage === undefined ? call : { ...call, usage: withoutRawUsage(usage) };
+      return usage === undefined ? call : { ...call, usage: stripRawUsage(usage) };
     }
     default:
       return entry;
@@ -78,11 +73,12 @@ const appended = (entry: SessionLogEntry): RpcUpdate => ({
 });
 
 /**
- * Maps what the Session Controller publishes to `session.update` (ADR 0025 §5.7). The first
- * `opened` is the opening: with `history` every entry of its log goes out as history, and without
- * it only the Session notices, which are never saved and so belong to this opening. Its state and
- * Slash Commands are in the reply to `initialize`. After that, a `state` goes out whole at each
- * change, followed by `commands` when the Slash Commands changed.
+ * Maps what the Session Controller publishes to `session.update` (ADR 0025 §5.7). An RPC Session
+ * is opened with `switchesSessions: false`, so the controller publishes `opened` once: the
+ * opening. With `history` every entry of its log goes out as history, and without it only the
+ * Session notices, which are never saved and so belong to this opening. Its state and Slash
+ * Commands are in the reply to `initialize`. After that, a `state` goes out whole at each change,
+ * followed by `commands` when the Slash Commands changed.
  */
 export function rpcUpdates(options: { readonly history: boolean }): UpdatesOf {
   let commands: string | undefined;
@@ -90,27 +86,17 @@ export function rpcUpdates(options: { readonly history: boolean }): UpdatesOf {
   const commandsChanged = (current: readonly SlashCommandEntry[]): boolean => {
     const shown = JSON.stringify(current);
     if (shown === commands) return false;
-    const first = commands === undefined;
     commands = shown;
-    return !first;
+    return true;
   };
 
   return (update) => {
     switch (update.type) {
       case "opened": {
-        const first = commands === undefined;
-        const changed = commandsChanged(update.state.slashCommands);
-        if (!first) {
-          const live: RpcUpdate[] = [{ type: "state", state: rpcStateOf(update.state) }];
-          if (changed) live.push({ type: "commands", commands: update.state.slashCommands });
-          return { history: [], live };
-        }
-        const entries = options.history
-          ? update.log
-          : update.log.filter((entry) => entry.type === "session_notice");
-        return options.history
-          ? { history: entries.map(appended), live: [] }
-          : { history: [], live: entries.map(appended) };
+        commandsChanged(update.state.slashCommands);
+        if (options.history) return { history: update.log.map(appended), live: [] };
+        const notices = update.log.filter((entry) => entry.type === "session_notice");
+        return { history: [], live: notices.map(appended) };
       }
       case "appended":
         return { history: [], live: [appended(update.entry)] };
