@@ -25,10 +25,11 @@ import type { SettingsMode } from "./settings-state.ts";
 // it selects nothing otherwise.
 
 // "prompt" with a run shown, "idle" with none, and the same for the queue selection mode, whose
-// cancel key cancels the run shown or, with none, is a Quit press. /settings, the Approval overlay
-// and its deny reason keep fixed keys outside the key table, and "denyOnly" is the overlay with no
-// room to show what would be allowed. An Extension Dialog has the hints of what it asks for, and
-// "dialogHidden" is a dialog with no room on the terminal, which only Esc closes.
+// cancel key cancels the run, the Manual Compaction or the routing shown, with none of them stops
+// the Extension Commands that run, and with nothing to stop is a Quit press. /settings, the
+// Approval overlay and its deny reason keep fixed keys outside the key table, and "denyOnly" is the
+// overlay with no room to show what would be allowed. An Extension Dialog has the hints of what it
+// asks for, and "dialogHidden" is a dialog with no room on the terminal, which only Esc closes.
 export type HintMode =
   | "prompt"
   | "idle"

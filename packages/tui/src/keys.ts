@@ -91,8 +91,9 @@ const EDIT_KEYS = {
 } as const;
 
 // The Session picker reads the same keys in both sets: Enter resumes the selected Session, and Esc
-// closes the picker, while Ctrl+C still cancels the run or the Manual Compaction shown or, with
-// neither, is a Quit press.
+// closes the picker, while Ctrl+C still cancels the run, the Manual Compaction or the routing
+// shown, with none of them stops the Extension Commands that run, and with nothing to stop is a
+// Quit press.
 const PICKER_KEYS = {
   "session.resume": ["enter"],
   "mode.leave": ["escape"],
