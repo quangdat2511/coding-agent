@@ -221,7 +221,7 @@ function sanitizeJsonValue(value: unknown, clean: Redact): unknown {
   if (typeof value === "string") return clean(value);
   if (Array.isArray(value)) return value.map((item) => sanitizeJsonValue(item, clean));
   if (value === null || typeof value !== "object") return value;
-  const result: Record<string, unknown> = {};
+  const result: Record<string, unknown> = Object.create(null);
   for (const [key, item] of Object.entries(value)) {
     result[clean(key)] = sanitizeJsonValue(item, clean);
   }
@@ -611,7 +611,7 @@ function readNewestCrashLogSection(
   const record = parsed as Record<string, unknown>;
   const timestamp = record.timestamp as string;
   const parsedMs = Date.parse(timestamp);
-  if (!Number.isFinite(parsedMs)) {
+  if (!Number.isFinite(parsedMs) || new Date(parsedMs).toISOString() !== timestamp) {
     return { status: "unavailable", errorCode: "invalid_timestamp" };
   }
   const crashRepo =
@@ -641,7 +641,7 @@ export function summarizeSessionLog(
   model?: string,
 ): SessionSummary {
   const runsByOutcome: Record<string, number> = {};
-  const toolCallsByName: Record<string, number> = {};
+  const toolCallsByName: Record<string, number> = Object.create(null);
   const errorCodes = new Set<string>();
   const openRuns = new Set<string>();
   for (const entry of entries) {

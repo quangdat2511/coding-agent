@@ -20,6 +20,7 @@ import {
   DEBUG_LOG_MAX_BYTES,
   DEBUG_LOG_RETENTION,
   runStandaloneBugReport,
+  summarizeSessionLog,
   writeBugReport,
   writeDebugLog,
 } from "../src/bug-report.ts";
@@ -350,6 +351,64 @@ describe("writeDebugLog and writeBugReport", () => {
       now: () => now,
     });
     expect(bad).toEqual({ ok: false, reason: { code: "invalid_path" } });
+  });
+
+  it("rejects a Crash Log timestamp containing free text before rendering Markdown", async () => {
+    const home = makeTempDir();
+    const cwd = makeTempDir();
+    mkdirSync(join(home, "logs"));
+    const secret = "PRIVATE_TOKEN";
+    writeFileSync(
+      join(home, "logs", "crash-test.json"),
+      JSON.stringify({ schemaVersion: 1, timestamp: `2026-12-31 (${secret})` }),
+    );
+    const outputPath = join(cwd, "report.md");
+    const result = await writeBugReport({
+      home,
+      repoRoot: cwd,
+      cwd,
+      outputPath,
+      env: {},
+      redact: createAddOnlyRedactor([{ reveal: () => secret }]).redact,
+      entryPoint: "cli:bug-report",
+      diagnostics: emptyDiagnostics(),
+    });
+    expect(result.ok).toBe(true);
+    const report = readFileSync(outputPath, "utf8");
+    expect(report).not.toContain(secret);
+    expect(report).toContain("invalid_timestamp");
+  });
+
+  it("preserves numeric counts for tool names inherited from Object.prototype", async () => {
+    const session = summarizeSessionLog(
+      "session",
+      ["__proto__", "constructor", "constructor"].map((name, sequence) => ({
+        type: "tool_call_queued" as const,
+        runId: "run",
+        sequence,
+        occurredAt: "2026-12-31T00:00:00.000Z",
+        data: {
+          modelTurnId: "turn",
+          queueIndex: sequence,
+          toolCall: { id: String(sequence), providerId: "p", name, arguments: "{}" },
+        },
+      })),
+    );
+    const result = await writeDebugLog({
+      home: makeTempDir(),
+      repoRoot: makeTempDir(),
+      env: {},
+      redact: (text) => text,
+      entryPoint: "tui:/debug",
+      diagnostics: emptyDiagnostics(),
+      session,
+    });
+    if (!result.ok) throw new Error(result.reason.code);
+    const log = JSON.parse(readFileSync(result.path, "utf8"));
+    expect(Object.entries(log.session.toolCallsByName)).toEqual([
+      ["__proto__", 1],
+      ["constructor", 2],
+    ]);
   });
 
   it("mentions Crash Log older than 7 days by timestamp only", async () => {
