@@ -32,6 +32,12 @@ function start(options: Partial<SessionControllerOptions> = {}, file = sessionFi
       exports.push([sessionId, path]);
       return { ok: true, path: PAGE };
     },
+    writeDebugLog: async (_, tui) => ({
+      ok: true,
+      path: tui.activeRunState,
+      counts: { errors: 0, collisions: 0, warnings: 0 },
+    }),
+    writeBugReport: async (_, tui) => ({ ok: true, path: tui.activeRunState }),
     ...options,
   });
   const log: SessionLogEntry[] = [];
@@ -166,6 +172,8 @@ describe("/export", () => {
       return approvalId !== undefined;
     }, "an Approval");
 
+    expect(await submit("/debug")).toMatchObject({ ok: true, debugLog: { path: "running" } });
+    expect(await submit("/bug-report")).toMatchObject({ ok: true, bugReportPath: "running" });
     expect(await submit("/export")).toEqual(EXPORTED);
     expect(controller.state().run?.id).toBe(opened.runId);
     expect(controller.state().queue.items).toEqual([]);
@@ -185,6 +193,8 @@ describe("/export", () => {
     const { controller, submit } = start({ compact: held.compact });
     await controller.act("session.compact", {});
 
+    expect(await submit("/debug")).toMatchObject({ ok: true, debugLog: { path: "compacting" } });
+    expect(await submit("/bug-report")).toMatchObject({ ok: true, bugReportPath: "compacting" });
     expect(await submit("/export")).toEqual(EXPORTED);
     expect(await controller.act("session.export", {})).toEqual({ ok: true, path: PAGE });
     expect(await submit("/help")).toEqual({

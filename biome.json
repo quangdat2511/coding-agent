@@ -313,6 +313,57 @@
           }
         }
       }
+    },
+    {
+      "includes": ["packages/coding-agent/src/bug-report.ts"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": [
+                      "@coding-agent/tui",
+                      "@coding-agent/tui/**",
+                      "child_process",
+                      "node:child_process",
+                      "http",
+                      "node:http",
+                      "http2",
+                      "node:http2",
+                      "https",
+                      "node:https",
+                      "net",
+                      "node:net",
+                      "tls",
+                      "node:tls",
+                      "dgram",
+                      "node:dgram",
+                      "dns",
+                      "node:dns"
+                    ],
+                    "message": "ADR 0022 §9: bug-report.ts loads no TUI, child process, or network modules."
+                  }
+                ]
+              }
+            },
+            "noRestrictedGlobals": {
+              "level": "error",
+              "options": {
+                "deniedGlobals": {
+                  "Bun": "ADR 0022 §9: bug-report.ts must not use global Bun; read process.versions.bun.",
+                  "fetch": "ADR 0022 §9: bug-report.ts must not use network globals.",
+                  "WebSocket": "ADR 0022 §9: bug-report.ts must not use network globals.",
+                  "XMLHttpRequest": "ADR 0022 §9: bug-report.ts must not use network globals.",
+                  "EventSource": "ADR 0022 §9: bug-report.ts must not use network globals."
+                }
+              }
+            }
+          }
+        }
+      }
     }
   ]
 }

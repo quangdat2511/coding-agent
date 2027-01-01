@@ -86,6 +86,8 @@ export function describeSubmitRefusal(reason: Refusal<"session.submit">): string
     case "task_starting":
     case "write_failed":
       return describeExportRefusal(reason);
+    case "file_exists":
+      return describeBugReportRefusal(reason);
     case "failed":
       return `The Coding Task could not start: ${reason.message}`;
     case "stopping":
@@ -529,6 +531,49 @@ export function describeExportRefusal(reason: Refusal<"session.export">): string
       return "A Coding Task is starting; export the Session once its Agent Run has started.";
     case "write_failed":
       return `The page could not be written${inParentheses(reason.errno)}.`;
+    case "stopping":
+      return STOPPING;
+    default: {
+      const unhandled: never = reason;
+      throw new Error(`Unhandled refusal: ${JSON.stringify(unhandled)}`);
+    }
+  }
+}
+
+export function debugLogWritten(
+  path: string,
+  counts: { readonly errors: number; readonly collisions: number; readonly warnings: number },
+): string {
+  const errLabel = counts.errors === 1 ? "error" : "errors";
+  const colLabel = counts.collisions === 1 ? "collision" : "collisions";
+  const warnLabel = counts.warnings === 1 ? "warning" : "warnings";
+  return `Debug log written (${counts.errors} ${errLabel}, ${counts.collisions} ${colLabel}, ${counts.warnings} ${warnLabel}): ${path}`;
+}
+
+export const bugReportWritten = (path: string): string =>
+  `Bug Report written to ${path}. Review it before sharing.`;
+
+export function describeDebugWriteRefusal(reason: Refusal<"debug.write">): string {
+  switch (reason.code) {
+    case "write_failed":
+      return `The Debug Log could not be written${inParentheses(reason.errno)}.`;
+    case "stopping":
+      return STOPPING;
+    default: {
+      const unhandled: never = reason;
+      throw new Error(`Unhandled refusal: ${JSON.stringify(unhandled)}`);
+    }
+  }
+}
+
+export function describeBugReportRefusal(reason: Refusal<"bugReport.write">): string {
+  switch (reason.code) {
+    case "invalid_path":
+      return "The Bug Report path must name a file that ends in .md.";
+    case "file_exists":
+      return "That file already exists; choose another path.";
+    case "write_failed":
+      return `The Bug Report could not be written${inParentheses(reason.errno)}.`;
     case "stopping":
       return STOPPING;
     default: {

@@ -12,6 +12,7 @@ import {
   sessionRunModelOf,
   virtualRunModelOf,
 } from "./agent-run-factory.ts";
+import { writeBugReport, writeDebugLog } from "./bug-report.ts";
 import { BUILD_INFO } from "./build-info.ts";
 import type { WarmingClock } from "./cache-warmer.ts";
 import { systemClock } from "./clock-and-ids.ts";
@@ -1228,6 +1229,18 @@ export async function openSession(
     const invalidateCompletions = (): void => {
       completionGeneration += 1;
     };
+    const diagnosticInput = () => ({
+      home,
+      repoRoot: settings.repoRoot,
+      env: safeEnv,
+      redact,
+      diagnostics: diagnosticStore.snapshot(),
+      settings: {
+        snapshot: settingsManager.getSnapshot(),
+        globalRaw: settingsManager.getGlobalRaw(),
+        repoRaw: settingsManager.getRepoRaw(),
+      },
+    });
     const controller = createSessionController({
       ...(options.telemetry && { telemetry: options.telemetry }),
       session,
@@ -1335,6 +1348,17 @@ export async function openSession(
         buildInfo: BUILD_INFO,
         now: systemClock.now,
       }),
+      writeDebugLog: (session, tui) =>
+        writeDebugLog({ ...diagnosticInput(), entryPoint: "tui:/debug", tui, session }),
+      writeBugReport: (session, tui, outputPath) =>
+        writeBugReport({
+          ...diagnosticInput(),
+          cwd: options.cwd,
+          ...(outputPath === undefined ? {} : { outputPath }),
+          entryPoint: "tui:/bug-report",
+          tui,
+          session,
+        }),
       extensionUi,
       ...(keybindings === undefined
         ? {}

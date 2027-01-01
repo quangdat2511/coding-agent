@@ -51,6 +51,10 @@ headless path (`src/headless.ts`), `coding-agent auth` path (`src/terminal-login
 a dynamic `import()`. Type-only imports disappear from the bundles. Build or parse errors also fail
 the command; temporary output is removed.
 
+The standalone Bug Report path (`packages/coding-agent/src/bug-report.ts`) also rejects
+the TUI entry, Ink, React, child processes and network modules. Biome separately guards
+against Bun and browser networking globals in that file (ADR 0022 §9).
+
 ### CDA-38 acceptance demonstration
 
 Temporarily replace `packages/agent-core/src/index.ts` with:

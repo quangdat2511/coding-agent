@@ -134,6 +134,21 @@ function thinkingLevelSentence(reason: RefusalOf<"thinking.set">): string {
   }
 }
 
+function reportSentence(reason: RefusalOf<"bugReport.write">): string {
+  switch (reason.code) {
+    case "invalid_path":
+      return "The Bug Report path must name a file that ends in .md.";
+    case "file_exists":
+      return "That file already exists. Choose another path.";
+    case "write_failed":
+      return reason.errno === undefined
+        ? "The Bug Report could not be written."
+        : `The Bug Report could not be written (${reason.errno}).`;
+    case "stopping":
+      return STOPPING;
+  }
+}
+
 function submitSentence(reason: RefusalOf<"session.submit">): string {
   switch (reason.code) {
     case "empty_text":
@@ -170,6 +185,8 @@ function submitSentence(reason: RefusalOf<"session.submit">): string {
       return focusTooLong(reason.limit);
     case "nothing_to_compact":
       return NOTHING_TO_COMPACT;
+    case "file_exists":
+      return reportSentence(reason);
     case "nothing_to_export":
     case "not_saved":
     case "invalid_path":
@@ -417,6 +434,13 @@ const SENTENCES: { readonly [K in ActionId]: (reason: RefusalOf<K>) => string } 
   "compaction.cancel": (reason) =>
     reason.code === "settled" ? "That compaction had already ended." : STOPPING,
   "session.export": exportSentence,
+  "debug.write": (reason) =>
+    reason.code === "stopping"
+      ? STOPPING
+      : reason.errno === undefined
+        ? "The Debug Log could not be written."
+        : `The Debug Log could not be written (${reason.errno}).`,
+  "bugReport.write": reportSentence,
   "settings.get": (reason) => {
     switch (reason.code) {
       case "compacting":

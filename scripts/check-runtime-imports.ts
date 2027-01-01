@@ -81,6 +81,17 @@ export const RUNTIME_IMPORT_ENTRIES: readonly RuntimeImportEntry[] = [
     path: "packages/coding-agent/src/rpc/command.ts",
     forbidden: [TUI_MAIN_ENTRY, RENDERER],
   },
+  // ADR 0022 §9: standalone bug-report path loads no TUI, child process, or network modules.
+  {
+    name: "coding-agent bug-report path",
+    path: "packages/coding-agent/src/bug-report.ts",
+    forbidden: [
+      TUI_MAIN_ENTRY,
+      RENDERER,
+      /^(?:node:)?child_process$/,
+      /^(?:node:)?(?:http|http2|https|net|tls|dgram|dns)$/,
+    ],
+  },
 ];
 
 interface RuntimeImport {

@@ -96,6 +96,8 @@ describe("attachTui slashCommands and argument completions", () => {
         "resume",
         "compact",
         "export",
+        "debug",
+        "bug-report",
         "reload",
         "model",
         "thinking",
@@ -121,6 +123,8 @@ describe("attachTui slashCommands and argument completions", () => {
         "resume",
         "compact",
         "export",
+        "debug",
+        "bug-report",
         "reload",
         "model",
         "thinking",
@@ -711,4 +715,39 @@ describe("attachTui Project Trust", () => {
       tui.detach();
     }
   });
+});
+
+it("counts projected Session view entries for diagnostics, skipping model turn events", async () => {
+  const event = { runId: "run", occurredAt: "2026-12-12T00:00:00.000Z" };
+  const model = { provider: "google", id: "gemini-test", name: "Gemini" };
+  const controller = createSessionController({
+    session: {
+      id: "session",
+      systemPrompt: "",
+      log: [
+        {
+          ...event,
+          type: "run_started",
+          sequence: 1,
+          data: { task: { objective: "hello" }, carriedMessages: 0 },
+        },
+        {
+          ...event,
+          type: "model_turn_started",
+          sequence: 2,
+          data: { model, modelTurnId: "turn", index: 0 },
+        },
+      ],
+    },
+    root: "/repo",
+    limits: LIMITS,
+    writeBugReport: async (_, tui) => ({ ok: true, path: String(tui.sessionViewEntryCount) }),
+  });
+  const { detach } = attachTui(controller, () => ({
+    update() {},
+    emergencyTeardown() {},
+    async unmount() {},
+  }));
+  expect(await controller.act("bugReport.write", {})).toEqual({ ok: true, path: "1" });
+  detach();
 });

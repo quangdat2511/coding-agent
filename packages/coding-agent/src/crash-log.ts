@@ -34,7 +34,10 @@ export interface CrashContext {
 
 export type Trigger = "uncaughtException" | "unhandledRejection" | "mainCatch";
 
-function sanitizer({ home, repoRoot, redact }: CrashContext): Redact {
+export function diagnosticSanitizer(
+  { home, repoRoot, redact }: Pick<CrashContext, "home" | "repoRoot" | "redact">,
+  platform: NodeJS.Platform = process.platform,
+): Redact {
   const paths = [
     { path: repoRoot, label: "<REPO>" },
     { path: home, label: "<CODING_AGENT_HOME>" },
@@ -48,7 +51,7 @@ function sanitizer({ home, repoRoot, redact }: CrashContext): Redact {
           .split(/[\\/]/)
           .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
           .join("[\\\\/]"),
-        process.platform === "win32" ? "gi" : "g",
+        platform === "win32" ? "gi" : "g",
       ),
       label,
     }));
@@ -59,7 +62,7 @@ function sanitizer({ home, repoRoot, redact }: CrashContext): Redact {
   };
 }
 
-function bounded(text: string, limit: number) {
+export function bounded(text: string, limit: number) {
   return text.length > limit ? `${text.slice(0, limit)}[truncated]` : text;
 }
 
@@ -121,7 +124,7 @@ function retainNewest(directory: string) {
   } catch {}
 }
 
-function terminalEnv(env: CrashContext["env"], clean: Redact) {
+export function terminalEnv(env: CrashContext["env"], clean: Redact) {
   const { TERM, TERM_PROGRAM, COLORTERM, NO_COLOR, CI, SHELL, CODING_AGENT_OFFLINE } = env;
   const allowed = {
     TERM,
@@ -148,7 +151,7 @@ export function writeCrashLog(
   origin?: string,
   create = createOwnerOnlyFile,
 ): string {
-  const clean = sanitizer(context);
+  const clean = diagnosticSanitizer(context);
   const info = describe(error, clean);
   const message = singleLine(String(info.message));
   const banner = `coding-agent: internal error: ${message}\ncoding-agent: crash log `;

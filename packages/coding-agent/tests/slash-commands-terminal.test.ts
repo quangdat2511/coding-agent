@@ -181,7 +181,13 @@ describe.skipIf(noPseudoTerminal)("Slash Commands typed into the Full-screen TUI
       press(TAB);
       await see((screen) => screen.includes("› /help"), "the completed command");
       press(ENTER);
-      await see((screen) => screen.includes("Built-in commands:"), "the help notice");
+      // The heading scrolls off the terminal when the command list fills the Session view.
+      await see(
+        (screen) =>
+          screen.includes("/debug — Write a Debug Log for this computer") &&
+          screen.includes("/bug-report [path] — Write a redacted Bug Report to share"),
+        "the help notice",
+      );
 
       press("/quit");
       await see((screen) => screen.includes("▸ /quit"), "the autocomplete list");

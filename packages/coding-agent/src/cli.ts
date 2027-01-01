@@ -136,6 +136,7 @@ async function main(
     savesSession ||
     parsed.command === "run" ||
     parsed.command === "models" ||
+    parsed.command === "bug-report" ||
     parsed.command === "auth"
   ) {
     modelsFile = await readModelsFile(home);
@@ -159,6 +160,19 @@ async function main(
   }
   if (parsed.command === "export" && parsed.args.worktree === undefined) {
     return await runExport({ args: parsed.args, ...commandContext });
+  }
+  if (parsed.command === "bug-report") {
+    // Loaded lazily so headless `coding-agent run` never imports src/trust/ via bug-report.ts.
+    const { runStandaloneBugReport } = await import("./bug-report.ts");
+    return await runStandaloneBugReport({
+      args: parsed.args,
+      cwd,
+      env,
+      initialCredentials: credentials,
+      modelsFile,
+      stdout: stdout.write,
+      stderr: stderr.write,
+    });
   }
   // ADR 0001 §8 rule 2. Keep this right after argument parsing and the plain `sessions` and `export`
   // commands, so a usage error still exits 2 before any I/O, and ahead of configuration and the
