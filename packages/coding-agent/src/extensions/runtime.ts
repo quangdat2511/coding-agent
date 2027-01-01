@@ -19,6 +19,7 @@ import {
   type DiscoveryDiagnosticCode,
   discoverExtensions,
   type ExtensionSource,
+  type PackageExtensionResource,
   type ResolvedExtensionCandidate,
 } from "./discovery.ts";
 import {
@@ -181,6 +182,12 @@ export interface StartupExtensionsOptions {
   readonly cliExtensions?: readonly string[];
   readonly builtins?: readonly HostedBuiltinExtension[];
   readonly noExtensions?: boolean;
+  // The Extension entries and module roots of the resolved Packages (ADR 0030 §4), read at each
+  // load, so a `/reload` sees the snapshot that was resolved just before it.
+  readonly packages?: () => {
+    readonly extensions: readonly PackageExtensionResource[];
+    readonly storeRoots: readonly string[];
+  };
   /**
    * Decides which discovered Extensions may load, at startup and at each Extension Reload (ADR 0011
    * §2.6). The interactive path passes the Extension Trust Gate over its Project Trust (ADR 0020
@@ -347,7 +354,7 @@ export function createHeadlessExtensionUI(
 
 function createCompositeExtensionTransaction(params: {
   readonly id: string;
-  readonly source: "user" | "repo" | "cli" | "builtin";
+  readonly source: ExtensionSource;
   readonly replaceable: boolean;
   readonly runner: ExtensionRunner;
   readonly toolManager: ExtensionToolManager;
@@ -562,6 +569,7 @@ async function discoverAndEvaluateCandidates(
     cwd: options.cwd,
     disableAutoDiscovery: options.noExtensions === true,
     ...(options.cliExtensions !== undefined ? { cliExtensions: options.cliExtensions } : {}),
+    ...(options.packages === undefined ? {} : { packageExtensions: options.packages().extensions }),
   });
 
   const discovery = await discoverExtensions(sources);
@@ -712,6 +720,7 @@ export async function createStartupExtensionRuntime(
   let toolManager: ExtensionToolManager | undefined;
   let loadedHandles: readonly LoadedExtension[] = [];
   let lastEvictionPlan: ExtensionCacheEvictionPlan | undefined;
+  let lastStoreRoots: readonly string[] = options.packages?.().storeRoots ?? [];
   let boundWorkspace: WorkspaceResolver | undefined;
   let boundBaseTools: ToolRegistry | undefined;
   let sessionStarted = false;
@@ -1027,7 +1036,15 @@ export async function createStartupExtensionRuntime(
       if (runner === undefined) {
         return [];
       }
-      return runner.dispatchResourcesDiscover({ cwd: options.cwd, reason });
+      const contributions = await runner.dispatchResourcesDiscover({ cwd: options.cwd, reason });
+      const repositoryPackaged = new Set(
+        loadedHandles
+          .filter((handle) => handle.packageOrigin?.scope === "repository")
+          .map((handle) => handle.id),
+      );
+      return contributions.map((entry) =>
+        repositoryPackaged.has(entry.extensionId) ? { ...entry, confinedToRepoRoot: true } : entry,
+      );
     },
     async onSessionShutdown(reason) {
       if (runner === undefined || !sessionStarted) return;
@@ -1065,8 +1082,14 @@ export async function createStartupExtensionRuntime(
       toolManager = undefined;
       loadedHandles = [];
 
-      if (lastEvictionPlan !== undefined) {
-        evictExtensionCaches(lastEvictionPlan);
+      // The stores of the last load and of this one, so that a dropped Package goes too.
+      const storeRoots = [...lastStoreRoots, ...(options.packages?.().storeRoots ?? [])];
+      lastStoreRoots = options.packages?.().storeRoots ?? [];
+      if (lastEvictionPlan !== undefined || storeRoots.length > 0) {
+        evictExtensionCaches({
+          ...(lastEvictionPlan ?? { roots: [], modules: [], failedPaths: [] }),
+          storeRoots,
+        });
       }
 
       if (reloadOptions?.prepareBaseTools !== undefined) {

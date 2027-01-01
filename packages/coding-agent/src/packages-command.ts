@@ -2,12 +2,8 @@ import { resolve } from "node:path";
 import type { ChildProcessLauncher } from "@coding-agent/tools";
 import { diagnostic, type Redact } from "./diagnostics.ts";
 import type { ExitCode } from "./exit-codes.ts";
-import {
-  type ListedPackage,
-  type PackageErrorCode,
-  PackageManager,
-  type RepositoryTrustStatus,
-} from "./packages/manager.ts";
+import { type ListedPackage, type PackageErrorCode, PackageManager } from "./packages/manager.ts";
+import { repositoryTrustStatusOf } from "./packages/session-packages.ts";
 import type { PackagesArgs } from "./packages-args.ts";
 import { SettingsManager } from "./settings/manager.ts";
 import { createProjectSettingsTrustGate } from "./settings/trust.ts";
@@ -65,14 +61,6 @@ export async function runPackagesCommand(options: RunPackagesCommandOptions): Pr
     trustGate: createProjectSettingsTrustGate(trust.projectTrust),
   });
 
-  const repositoryTrustStatus = (): RepositoryTrustStatus => {
-    if (trust.projectTrust.isTrusted("packages")) return "trusted";
-    const hasRepoPackagesResource = trust.projectTrust
-      .state()
-      .resources.some((resource) => resource.id === "packages" && resource.paths.length > 0);
-    return hasRepoPackagesResource ? "untrusted" : "none";
-  };
-
   const manager = new PackageManager({
     codingAgentHome: home,
     repoRoot,
@@ -80,7 +68,7 @@ export async function runPackagesCommand(options: RunPackagesCommandOptions): Pr
     launcher,
     settings,
     isRepositoryTrusted: () => trust.projectTrust.isTrusted("packages"),
-    repositoryTrustStatus,
+    repositoryTrustStatus: () => repositoryTrustStatusOf(trust.projectTrust),
     env,
     platform,
     redact,

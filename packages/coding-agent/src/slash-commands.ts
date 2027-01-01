@@ -5,7 +5,7 @@ import type { ThinkingLevel } from "@coding-agent/ai";
 import { isValidHardName, type SkillSource } from "./skills.ts";
 import { isThinkingLevel, orderedThinkingLevels } from "./thinking-level.ts";
 
-export type PromptTemplateOrigin = "cli" | "user" | "repo";
+export type PromptTemplateOrigin = "cli" | "user" | "repo" | "package";
 
 // `"skill"` sits in slot 3 between Extension Commands and Prompt Templates (ADR 0014 §1.1,
 // ADR 0015 §4.3).

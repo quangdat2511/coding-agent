@@ -1,7 +1,8 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: `${…}` here is Prompt Template placeholder syntax under test, not a mistaken template literal.
 import { describe, expect, it } from "bun:test";
-import { chmod, mkdir, symlink } from "node:fs/promises";
+import { chmod, mkdir, realpath, rm, symlink } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
+import type { PackageResource } from "../src/packages/manifest.ts";
 import {
   type DiscoverPromptTemplatesOptions,
   discoverPromptTemplates,
@@ -829,6 +830,139 @@ describe("discoverPromptTemplates: Windows paths (ADR 0014 §4.1)", () => {
       expect(result.templates.map(({ name, source }) => `${source}:${name}`)).toEqual([
         "cli:review",
       ]);
+    });
+  });
+});
+
+describe("discoverPromptTemplates: Package Prompt Templates (ADR 0030 §§4.1–4.2)", () => {
+  interface Dirs {
+    readonly home: string;
+    readonly repoRoot: string;
+    readonly elsewhere: string;
+  }
+
+  async function withDirs(body: (dirs: Dirs) => Promise<void>): Promise<void> {
+    await withTemporaryDirectory(async (directory) => {
+      const dirs = {
+        home: join(directory, "home"),
+        repoRoot: join(directory, "repo"),
+        elsewhere: join(directory, "elsewhere"),
+      };
+      await mkdir(dirs.repoRoot, { recursive: true });
+      await body(dirs);
+    });
+  }
+
+  async function writePrompt(filePath: string, text: string): Promise<void> {
+    await mkdir(dirname(filePath), { recursive: true });
+    await Bun.write(filePath, `${text}\n`);
+  }
+
+  async function packagePrompt(
+    dirs: Dirs,
+    scope: "global" | "repository" | "temporary",
+    packageDir: string,
+    relativePath: string,
+  ): Promise<PackageResource> {
+    const root = join(scope === "repository" ? dirs.repoRoot : dirs.elsewhere, packageDir);
+    const path = join(root, "prompts", relativePath);
+    await writePrompt(path, `${scope} ${relativePath}`);
+    return {
+      path,
+      canonicalPackageRoot: await realpath(root),
+      origin: { scope, id: `local:${packageDir}` },
+    };
+  }
+
+  const options = (dirs: Dirs, extra: Partial<DiscoverPromptTemplatesOptions> = {}) => ({
+    codingAgentHome: dirs.home,
+    repoRoot: dirs.repoRoot,
+    cwd: dirs.repoRoot,
+    mode: "startup" as const,
+    ...extra,
+  });
+
+  it("names a nested Package Prompt Template by its basename, with the package origin", async () => {
+    await withDirs(async (dirs) => {
+      const first = await packagePrompt(dirs, "global", "g", "a/review.md");
+      const second = await packagePrompt(dirs, "global", "g", "b/review.md");
+
+      const result = await discoverPromptTemplates(
+        options(dirs, { packagePrompts: [first, second] }),
+      );
+
+      expect(result.templates).toMatchObject([
+        {
+          name: "review",
+          filePath: first.path,
+          source: "package",
+          packageOrigin: { scope: "global", id: "local:g" },
+        },
+      ]);
+      expect(result.diagnostics).toMatchObject([
+        { code: "collision", path: second.path, winnerPath: first.path, fatal: false },
+      ]);
+    });
+  });
+
+  it("orders cli, temporary, user, repo, repository packages, then global packages", async () => {
+    await withDirs(async (dirs) => {
+      const cli = join(dirs.elsewhere, "cli", "a.md");
+      await writePrompt(cli, "cli");
+      await writePrompt(join(dirs.home, "prompts", "b.md"), "user");
+      await writePrompt(join(dirs.repoRoot, ".coding-agent", "prompts", "c.md"), "repo");
+      const packagePrompts = [
+        await packagePrompt(dirs, "global", "g", "a.md"),
+        await packagePrompt(dirs, "global", "g", "e.md"),
+        await packagePrompt(dirs, "temporary", "t", "a.md"),
+        await packagePrompt(dirs, "temporary", "t", "c.md"),
+        await packagePrompt(dirs, "repository", "r", "b.md"),
+        await packagePrompt(dirs, "repository", "r", "d.md"),
+        await packagePrompt(dirs, "global", "g", "d.md"),
+      ];
+
+      const result = await discoverPromptTemplates(
+        options(dirs, { cliPaths: [cli], packagePrompts }),
+      );
+
+      expect(Object.fromEntries(result.templates.map((t) => [t.name, t.body.trim()]))).toEqual({
+        a: "cli",
+        b: "user",
+        c: "temporary c.md",
+        d: "repository d.md",
+        e: "global e.md",
+      });
+    });
+  });
+
+  it("keeps only temporary Package Prompt Templates with --no-prompt-templates", async () => {
+    await withDirs(async (dirs) => {
+      const packagePrompts = [
+        await packagePrompt(dirs, "global", "g", "a.md"),
+        await packagePrompt(dirs, "repository", "r", "b.md"),
+        await packagePrompt(dirs, "temporary", "t", "c.md"),
+      ];
+
+      const result = await discoverPromptTemplates(
+        options(dirs, { disableAutoDiscovery: true, packagePrompts }),
+      );
+
+      expect(result.templates.map((t) => t.name)).toEqual(["c"]);
+    });
+  });
+
+  it.skipIf(noSymlinks)("rejects a Package Prompt Template outside its package", async () => {
+    await withDirs(async (dirs) => {
+      const outside = join(dirs.elsewhere, "outside.md");
+      await writePrompt(outside, "outside");
+      const prompt = await packagePrompt(dirs, "global", "g", "a.md");
+      await rm(prompt.path);
+      await symlink(outside, prompt.path);
+
+      const result = await discoverPromptTemplates(options(dirs, { packagePrompts: [prompt] }));
+
+      expect(result.templates).toEqual([]);
+      expect(result.diagnostics).toMatchObject([{ code: "path_escape", source: "package" }]);
     });
   });
 });

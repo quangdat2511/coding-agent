@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
-import { chmod, mkdir, realpath, symlink } from "node:fs/promises";
+import { chmod, mkdir, realpath, rm, symlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import type { PackageResource } from "../src/packages/manifest.ts";
 import { type DiscoverSkillsOptions, discoverSkills, mergeExtensionSkills } from "../src/skills.ts";
 import { onWindows, permissionsIgnored, symlinksDisallowed } from "./support/platform.ts";
 import { withTemporaryDirectory } from "./support/process.ts";
@@ -1167,4 +1168,101 @@ describe("mergeExtensionSkills (ADR 0015 §§5.2–5.3)", () => {
       });
     },
   );
+});
+
+describe("discoverSkills: Package Skills (ADR 0030 §§4.1–4.2)", () => {
+  async function packageSkill(
+    layout: Layout,
+    scope: "global" | "repository" | "temporary",
+    packageDir: string,
+    name: string,
+    body = name,
+  ): Promise<PackageResource> {
+    const root = join(scope === "repository" ? layout.repoRoot : layout.elsewhere, packageDir);
+    const path = join(root, "skills", name, "SKILL.md");
+    await writeText(path, `---\ndescription: ${body}\n---\n${body}\n`);
+    return {
+      path,
+      canonicalPackageRoot: await realpath(root),
+      origin: { scope, id: `local:${packageDir}` },
+    };
+  }
+
+  it("loads Package Skills with the package source and origin", async () => {
+    await withLayout(async (layout) => {
+      const skill = await packageSkill(layout, "global", "pkg", "deploy");
+
+      const result = await discoverSkills(baseOptions(layout, { packageSkills: [skill] }));
+
+      expect(result.diagnostics).toEqual([]);
+      expect(result.skills).toMatchObject([
+        {
+          name: "deploy",
+          source: "package",
+          packageOrigin: { scope: "global", id: "local:pkg" },
+          confinedToRepoRoot: false,
+        },
+      ]);
+    });
+  });
+
+  it("orders cli, temporary, user, repo, repository packages, then global packages", async () => {
+    await withLayout(async (layout) => {
+      const cli = join(layout.elsewhere, "cli", "a", "SKILL.md");
+      await writeText(cli, "---\ndescription: cli\n---\nx\n");
+      const user = join(layout.codingAgentHome, "skills", "b", "SKILL.md");
+      await writeText(user, "---\ndescription: user\n---\nx\n");
+      const repo = join(layout.repoRoot, ".coding-agent", "skills", "c", "SKILL.md");
+      await writeText(repo, "---\ndescription: repo\n---\nx\n");
+      const packageSkills = [
+        await packageSkill(layout, "global", "g", "a", "global"),
+        await packageSkill(layout, "global", "g", "b", "global"),
+        await packageSkill(layout, "global", "g", "e", "global"),
+        await packageSkill(layout, "temporary", "t", "a", "temporary"),
+        await packageSkill(layout, "temporary", "t", "c", "temporary"),
+        await packageSkill(layout, "repository", "r", "b", "repository"),
+        await packageSkill(layout, "repository", "r", "d", "repository"),
+        await packageSkill(layout, "global", "g", "d", "global"),
+      ];
+
+      const result = await discoverSkills(
+        baseOptions(layout, { cliPaths: [join(layout.elsewhere, "cli")], packageSkills }),
+      );
+
+      expect(
+        Object.fromEntries(result.skills.map((skill) => [skill.name, skill.description])),
+      ).toEqual({ a: "cli", b: "user", c: "temporary", d: "repository", e: "global" });
+    });
+  });
+
+  it("drops global and repository Package Skills with --no-skills, keeping temporary ones", async () => {
+    await withLayout(async (layout) => {
+      const packageSkills = [
+        await packageSkill(layout, "global", "g", "a"),
+        await packageSkill(layout, "repository", "r", "b"),
+        await packageSkill(layout, "temporary", "t", "c"),
+      ];
+
+      const result = await discoverSkills(
+        baseOptions(layout, { disableAutoDiscovery: true, packageSkills }),
+      );
+
+      expect(result.skills.map((skill) => skill.name)).toEqual(["c"]);
+    });
+  });
+
+  it.skipIf(noSymlinks)("rejects a Package Skill that resolves outside its package", async () => {
+    await withLayout(async (layout) => {
+      const outside = join(layout.elsewhere, "outside.md");
+      await writeText(outside, "---\ndescription: outside\n---\nx\n");
+      const skill = await packageSkill(layout, "global", "pkg", "deploy");
+      await rm(skill.path);
+      await symlink(outside, skill.path);
+
+      const result = await discoverSkills(baseOptions(layout, { packageSkills: [skill] }));
+
+      expect(result.skills).toEqual([]);
+      expect(result.diagnostics).toMatchObject([{ code: "path_escape", source: "package" }]);
+    });
+  });
 });

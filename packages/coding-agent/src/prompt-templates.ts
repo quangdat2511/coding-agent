@@ -5,6 +5,7 @@ import { normalizeWindowsShellPath } from "@coding-agent/tools";
 import { errorMessage } from "./extensions/errors.ts";
 import { canonicalPathKey, isPathWithin } from "./extensions/path-key.ts";
 import { parseFrontmatter } from "./frontmatter.ts";
+import type { PackageOrigin, PackageResource } from "./packages/manifest.ts";
 
 // Prompt Templates (ADR 0014 §4): Markdown files discovered from CLI paths, user-global and
 // repository-local prompt directories, each registering a Slash Command whose arguments expand
@@ -102,7 +103,7 @@ export function expandTemplate(body: string, args: readonly string[]): string {
 
 // Where a Prompt Template was found: an explicit `--prompt-template` path, user-global
 // `<CODING_AGENT_HOME>/prompts/`, or repository-local `<repoRoot>/.coding-agent/prompts/`.
-export type PromptTemplateSource = "cli" | "user" | "repo";
+export type PromptTemplateSource = "cli" | "user" | "repo" | "package";
 
 export interface PromptTemplate {
   // The Slash Command name: the file name without `.md`.
@@ -113,6 +114,8 @@ export interface PromptTemplate {
   readonly argumentHint?: string;
   readonly body: string;
   readonly source: PromptTemplateSource;
+  // Present when `source` is `"package"`.
+  readonly packageOrigin?: PackageOrigin;
   readonly filePath: string;
 }
 
@@ -132,6 +135,8 @@ export interface PromptTemplateDiagnostic {
   readonly message: string;
   // For a `collision`: the file that kept the Slash Command name.
   readonly winnerPath?: string;
+  // Present when `source` is `"package"`.
+  readonly packageOrigin?: PackageOrigin;
   // True only for an explicit `--prompt-template` path at startup, which exits `2` (§4.7).
   readonly fatal: boolean;
 }
@@ -145,6 +150,8 @@ export interface DiscoverPromptTemplatesOptions {
   readonly cliPaths?: readonly string[];
   // `--no-prompt-templates`: skip user-global and repository-local discovery (§4.6).
   readonly disableAutoDiscovery?: boolean;
+  // The Prompt Template entries of the resolved Packages, in resolution order (ADR 0030 §4.1).
+  readonly packagePrompts?: readonly PackageResource[];
   readonly platform?: NodeJS.Platform;
 }
 
@@ -188,6 +195,7 @@ function compareNames(a: string, b: string): number {
 interface CandidateFile {
   readonly source: PromptTemplateSource;
   readonly filePath: string;
+  readonly packageResource?: PackageResource;
 }
 
 // Collects the diagnostics of one discovery and decides which are fatal: only an explicit
@@ -204,13 +212,18 @@ class Diagnostics {
     path: string,
     message: string,
     winnerPath?: string,
+    packageOrigin?: PackageOrigin,
   ): void {
     const fatal = source === "cli" && this.mode === "startup" && code !== "collision";
-    this.list.push(
-      winnerPath === undefined
-        ? { code, source, path, message, fatal }
-        : { code, source, path, message, winnerPath, fatal },
-    );
+    this.list.push({
+      code,
+      source,
+      path,
+      message,
+      fatal,
+      ...(winnerPath === undefined ? {} : { winnerPath }),
+      ...(packageOrigin === undefined ? {} : { packageOrigin }),
+    });
   }
 }
 
@@ -300,8 +313,22 @@ async function cliFiles(
   return [{ source: "cli", filePath: resolved }];
 }
 
-// Every candidate in precedence order (§4.5): CLI paths in flag order, then user-global, then
-// repository-local.
+function packageFiles(
+  resources: readonly PackageResource[] | undefined,
+  scope: PackageOrigin["scope"],
+): CandidateFile[] {
+  return (resources ?? [])
+    .filter((resource) => resource.origin.scope === scope)
+    .map((resource) => ({
+      source: "package" as const,
+      filePath: resource.path,
+      packageResource: resource,
+    }));
+}
+
+// Every candidate in precedence order (§4.5, ADR 0030 §4.2): CLI paths in flag order, temporary
+// Packages, user-global, repository-local, repository Packages, then global Packages.
+// `--no-prompt-templates` keeps only the first two.
 async function candidateFiles(
   options: DiscoverPromptTemplatesOptions,
   path: PlatformPath,
@@ -311,11 +338,14 @@ async function candidateFiles(
   for (const given of options.cliPaths ?? []) {
     candidates.push(...(await cliFiles(given, options, path, diagnostics)));
   }
+  candidates.push(...packageFiles(options.packagePrompts, "temporary"));
   if (options.disableAutoDiscovery !== true) {
     const userPrompts = path.join(options.codingAgentHome, "prompts");
     const repoPrompts = path.join(options.repoRoot, ".coding-agent", "prompts");
     candidates.push(...(await markdownFilesIn(userPrompts, "user", path, diagnostics)));
     candidates.push(...(await markdownFilesIn(repoPrompts, "repo", path, diagnostics)));
+    candidates.push(...packageFiles(options.packagePrompts, "repository"));
+    candidates.push(...packageFiles(options.packagePrompts, "global"));
   }
   return candidates;
 }
@@ -340,13 +370,15 @@ export async function discoverPromptTemplates(
   // Resolved when the first repository-local candidate needs it.
   let canonicalRepoRoot: string | undefined;
 
-  for (const { source, filePath } of await candidateFiles(options, path, diagnostics)) {
+  for (const candidate of await candidateFiles(options, path, diagnostics)) {
+    const { source, filePath, packageResource } = candidate;
+    const confinedToRepoRoot = source === "repo" || packageResource?.origin.scope === "repository";
     const name = path.basename(filePath).slice(0, -".md".length);
     const validName = SLASH_COMMAND_NAME.test(name);
     // Records why this file failed to load and, when its name is valid and still free, makes it the
     // holder of that name.
     const recordFailure = (code: PromptTemplateDiagnosticCode, message: string): void => {
-      diagnostics.add(code, source, filePath, message);
+      diagnostics.add(code, source, filePath, message, undefined, packageResource?.origin);
       if (validName && !winners.has(name)) winners.set(name, { path: filePath, loaded: false });
     };
     const recordReadFailure = (error: unknown): void =>
@@ -355,7 +387,7 @@ export async function discoverPromptTemplates(
     let canonicalPath: string;
     try {
       canonicalPath = await realpath(filePath);
-      if (source === "repo") canonicalRepoRoot ??= await realpath(options.repoRoot);
+      if (confinedToRepoRoot) canonicalRepoRoot ??= await realpath(options.repoRoot);
     } catch (error) {
       recordReadFailure(error);
       continue;
@@ -364,8 +396,16 @@ export async function discoverPromptTemplates(
     // Only repository-local templates must stay inside the Repository Root (§4.2, control 4).
     // Checked before the duplicate check, so an escaping link is reported even when its file was
     // already loaded from another source.
+    const packageRoot = packageResource?.canonicalPackageRoot;
+    if (packageRoot !== undefined && !isPathWithin(packageRoot, canonicalPath, platform)) {
+      recordFailure(
+        "path_escape",
+        `Package Prompt Template resolves outside its Package: ${canonicalPath}`,
+      );
+      continue;
+    }
     if (
-      source === "repo" &&
+      confinedToRepoRoot &&
       canonicalRepoRoot !== undefined &&
       !isPathWithin(canonicalRepoRoot, canonicalPath, platform)
     ) {
@@ -382,6 +422,8 @@ export async function discoverPromptTemplates(
         source,
         filePath,
         `Slash Command name "${name}" must match ${SLASH_COMMAND_NAME.source}`,
+        undefined,
+        packageResource?.origin,
       );
       continue;
     }
@@ -401,6 +443,7 @@ export async function discoverPromptTemplates(
         filePath,
         `Prompt Template /${name} at ${filePath} is hidden by ${winner.path}${why}`,
         winner.path,
+        packageResource?.origin,
       );
       continue;
     }
@@ -425,7 +468,13 @@ export async function discoverPromptTemplates(
       continue;
     }
     winners.set(name, { path: filePath, loaded: true });
-    templates.push({ name, ...parsed, source, filePath });
+    templates.push({
+      name,
+      ...parsed,
+      source,
+      filePath,
+      ...(packageResource === undefined ? {} : { packageOrigin: packageResource.origin }),
+    });
   }
 
   return { templates, diagnostics: diagnostics.list };

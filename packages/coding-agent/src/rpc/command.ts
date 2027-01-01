@@ -49,6 +49,7 @@ export async function runRpc(
   }
 
   let refused = false;
+  let refusedExit: ExitCode = 2;
   try {
     const end = await serveRpc({
       input,
@@ -59,11 +60,13 @@ export async function runRpc(
       warn: (line) => stderr(`${line}\n`),
     });
     refused = end.outcome === "refused";
+    if (end.outcome === "refused" && end.refusal?.code === "package_failed") refusedExit = 1;
   } catch (error) {
     if (output.failure() === undefined) throw error;
   }
   const line = closedWorktreeLine(opened?.ok ? (await opened.close()).worktree : opened?.worktree);
   if (line !== undefined) stderr(`${line}\n`);
   if (options.signal.aborted) return 130;
-  return refused || output.failure() === "failed" ? 2 : 0;
+  if (refused) return refusedExit;
+  return output.failure() === "failed" ? 2 : 0;
 }

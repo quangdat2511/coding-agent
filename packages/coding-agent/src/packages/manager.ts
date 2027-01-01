@@ -28,6 +28,7 @@ import { type AcquireStoreLockOptions, withPackageStoreLock } from "./lock.ts";
 import {
   discoverPackageResources,
   type PackageOfferedResources,
+  type PackageOrigin,
   type PackageResourceEntry,
 } from "./manifest.ts";
 import { type PackageRunResult, removeStagingDirWithRetries, runBun, runGit } from "./runner.ts";
@@ -227,10 +228,7 @@ export interface PackageUpdateResult {
   readonly notices: readonly string[];
 }
 
-export interface PackageOrigin {
-  readonly scope: PackageScope;
-  readonly id: string;
-}
+export type { PackageOrigin };
 
 export interface ResolvedPackageResource extends PackageResourceEntry {
   readonly origin: PackageOrigin;

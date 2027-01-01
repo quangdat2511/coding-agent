@@ -175,6 +175,8 @@ export interface ResourcesDiscoverContribution {
   readonly extensionId: string;
   readonly source: ExtensionSource;
   readonly skillPaths: readonly string[];
+  // Set for an Extension of a Repository Package, whose Skills stay inside the repository.
+  readonly confinedToRepoRoot?: boolean;
 }
 
 export interface RenderedSystemPromptSection {

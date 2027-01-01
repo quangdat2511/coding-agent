@@ -148,6 +148,7 @@ interface Setup {
   // The working directory, the Repository Root's by default.
   readonly cwd?: string;
   readonly extensions?: readonly string[];
+  readonly packages?: readonly string[];
   readonly noExtensions?: true;
   readonly trustProject?: true;
   readonly noTrustProject?: true;
@@ -198,6 +199,7 @@ function start(setup: Setup = {}) {
       ...(setup.session === undefined ? {} : { session: setup.session }),
       ...(setup.extensions === undefined ? {} : { extensions: setup.extensions }),
       ...(setup.noExtensions === undefined ? {} : { noExtensions: setup.noExtensions }),
+      ...(setup.packages === undefined ? {} : { packages: setup.packages }),
       ...(setup.trustProject === undefined ? {} : { trustProject: setup.trustProject }),
       ...(setup.noTrustProject === undefined ? {} : { noTrustProject: setup.noTrustProject }),
       ...(setup.trustRepoExtensions === undefined
@@ -367,6 +369,15 @@ describe("Install Telemetry", () => {
     } finally {
       await finish(run);
     }
+  });
+});
+
+describe("--package (ADR 0030 §4.3)", () => {
+  it("exits 1 before the TUI when a source cannot be resolved", async () => {
+    const run = start({ packages: [join(repoRoot, "no-such-package")] });
+
+    expect(await run.exited).toBe(1);
+    expect(run.stderr.join("")).toContain("no-such-package");
   });
 });
 

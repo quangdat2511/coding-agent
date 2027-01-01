@@ -77,11 +77,11 @@ export type TuiSlashCommandSource =
   | { readonly kind: "extension"; readonly extensionId: string }
   | {
       readonly kind: "skill";
-      readonly origin: "cli" | "user" | "repo" | "extension";
+      readonly origin: "cli" | "user" | "repo" | "extension" | "package";
       // Set only when true: the model cannot load the Skill itself (ADR 0015 §4.4).
       readonly disableModelInvocation?: boolean;
     }
-  | { readonly kind: "prompt"; readonly origin: "cli" | "user" | "repo" };
+  | { readonly kind: "prompt"; readonly origin: "cli" | "user" | "repo" | "package" };
 
 export interface TuiSlashCommand {
   readonly name: string;

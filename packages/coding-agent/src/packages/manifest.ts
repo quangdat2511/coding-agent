@@ -20,6 +20,19 @@ export interface PackageResourceEntry {
   readonly relativePath: string;
 }
 
+export interface PackageOrigin {
+  readonly scope: PackageScope;
+  // The redacted Canonical Identity of the Package.
+  readonly id: string;
+}
+
+// What a resource subsystem reads of one resolved Package entry (ADR 0030 §4.1).
+export interface PackageResource {
+  readonly path: string;
+  readonly canonicalPackageRoot: string;
+  readonly origin: PackageOrigin;
+}
+
 export interface PackageOfferedResources {
   readonly extensions: readonly PackageResourceEntry[];
   readonly skills: readonly PackageResourceEntry[];
