@@ -1,4 +1,4 @@
-import type { JsonValue, PrunedToolResult } from "@coding-agent/agent-core";
+import type { ApprovalDecider, JsonValue, PrunedToolResult } from "@coding-agent/agent-core";
 import type { Message, ToolResultBlock } from "@coding-agent/ai";
 import { estimateMessage } from "./context-tokens.ts";
 import { findCutPoint } from "./cut-point.ts";
@@ -14,10 +14,17 @@ const PRUNING_GOAL_PERCENT = 80;
 // The Tool Results of `read_skill` hold the Skill instructions that the model follows.
 const READ_SKILL_TOOL_NAME = "read_skill";
 
-// The start of the content of a Tool Result that Agent Core writes for an Approval that the person
-// denied (`denialResult` in agent-core's agent-run.ts). Its reason is text that the person typed,
-// so it is never pruned (ADR 0013 §18.3).
-export const DENIED_APPROVAL_PREFIX = "approval denied by user";
+// The start of the content of a Tool Result that Agent Core writes for a denied Approval
+// (`denialResult` in agent-core's agent-run.ts), for each one who can decide. A reason that the
+// person typed or that a rule gives is never pruned (ADR 0013 §18.3). The Record makes a new
+// ApprovalDecider fail the typecheck until it has a prefix here.
+export const DENIED_APPROVAL_PREFIXES: Readonly<Record<ApprovalDecider, string>> = {
+  user: "approval denied by user",
+  policy: "approval denied by policy",
+};
+
+const isDeniedApproval = (content: string): boolean =>
+  Object.values(DENIED_APPROVAL_PREFIXES).some((prefix) => content.startsWith(prefix));
 
 /** The Pruning Goal (ADR 0013 §18.4): 80% of the Compaction Threshold, rounded down. */
 export const pruningGoalOf = (threshold: number): number =>
@@ -100,7 +107,7 @@ function exceedsMinimum(content: string, kind: PruneClass): boolean {
 
 function classOf(block: ToolResultBlock): PruneClass | undefined {
   if (block.isError) {
-    if (block.content.startsWith(DENIED_APPROVAL_PREFIX)) return undefined;
+    if (isDeniedApproval(block.content)) return undefined;
     return exceedsMinimum(block.content, "failed") ? "failed" : undefined;
   }
   return exceedsMinimum(block.content, "long") ? "long" : undefined;
