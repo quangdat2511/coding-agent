@@ -88,7 +88,7 @@ interface RequestHead<M extends RpcMethod> {
   readonly method: M;
 }
 
-type OptionalParamsAction =
+export type OptionalParamsAction =
   | "session.compact"
   | "session.export"
   | "run.cancel"

@@ -36,6 +36,7 @@ export interface SessionPickContext extends ResolveRunConfigContext {
   // CODING_AGENT_HOME.
   readonly home: string;
   readonly redact: Redact;
+  readonly parentId?: string;
 }
 
 export type PickedById =
@@ -187,7 +188,7 @@ async function pickFound(
   ref: SessionRef,
   given: string,
   here: WorkspaceSettings | undefined,
-  { home, env, redact }: SessionPickContext,
+  { home, env, redact, parentId }: SessionPickContext,
 ): Promise<PickedById> {
   const read = readRef(ref);
   const saved = read.ok ? read.saved : undefined;
@@ -210,7 +211,7 @@ async function pickFound(
           `${subject} cannot be opened: its Repository Root ${shownPath(root, homedir())}`,
         );
   if (!settings.ok) return refusal(await withWorktreeHint(settings.message, root, given, home));
-  const locks = createSessionLocks({ home, repoRoot: settings.value.repoRoot });
+  const locks = createSessionLocks({ home, repoRoot: settings.value.repoRoot, parentId });
   const holder = locks.holderOf(ref.id);
   if (holder !== undefined && holder !== "this_process") {
     return refusal(refusalMessage({ code: "held", ...holder }));

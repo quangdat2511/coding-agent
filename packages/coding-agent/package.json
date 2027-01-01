@@ -7,7 +7,8 @@
   "main": "src/index.ts",
   "exports": {
     ".": "./src/index.ts",
-    "./extensions": "./src/extensions/public.ts"
+    "./extensions": "./src/extensions/public.ts",
+    "./sdk": "./src/sdk/index.ts"
   },
   "bin": {
     "coding-agent": "./src/cli.ts"

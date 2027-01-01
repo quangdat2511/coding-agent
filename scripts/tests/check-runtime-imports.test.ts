@@ -32,7 +32,7 @@ afterEach(async () => {
 });
 
 describe("RUNTIME_IMPORT_ENTRIES", () => {
-  it("checks the leaf packages, the Ink-free TUI entries, the headless path, the auth path, the export path, openSession and the rpc path", () => {
+  it("checks the leaf packages, the Ink-free TUI entries, the headless path, the auth path, the export path, openSession, the rpc path and the SDK", () => {
     expect(RUNTIME_IMPORT_ENTRIES.map(({ name, path }) => [name, path])).toEqual([
       ["@coding-agent/ai", "packages/ai/src/index.ts"],
       ["@coding-agent/agent-core", "packages/agent-core/src/index.ts"],
@@ -48,6 +48,7 @@ describe("RUNTIME_IMPORT_ENTRIES", () => {
       ["coding-agent export path", "packages/coding-agent/src/export-command.ts"],
       ["coding-agent openSession", "packages/coding-agent/src/open-session.ts"],
       ["coding-agent rpc path", "packages/coding-agent/src/rpc/command.ts"],
+      ["@coding-agent/coding-agent/sdk", "packages/coding-agent/src/sdk/index.ts"],
       ["coding-agent bug-report path", "packages/coding-agent/src/bug-report.ts"],
     ]);
   });
@@ -122,6 +123,41 @@ describe("the export path", () => {
 
       expect(violations).toHaveLength(1);
       expect(violations[0]).toStartWith("coding-agent export path: forbidden runtime import: ");
+      expect(violations[0]).toContain(`"${specifier}"`);
+    },
+  );
+});
+
+describe("the SDK", () => {
+  const sdk = entryNamed("@coding-agent/coding-agent/sdk");
+
+  it("may import only node: modules, and types from anywhere", async () => {
+    const root = await repository({
+      "packages/coding-agent/src/sdk/index.ts": [
+        'import { spawn } from "node:child_process";',
+        'import type { Model } from "@coding-agent/ai";',
+        "export const start = spawn;",
+        "export type Chosen = Model;",
+      ].join("\n"),
+    });
+
+    expect(await findRuntimeImportViolations(root, sdk)).toEqual([]);
+  });
+
+  it.each(["@coding-agent/tools", "@coding-agent/tui", "typebox", "bun", "bun:ffi"])(
+    "rejects %s, even when another module imports it",
+    async (specifier) => {
+      const root = await repository({
+        "packages/coding-agent/src/sdk/index.ts": 'export * from "./start.ts";\n',
+        "packages/coding-agent/src/sdk/start.ts": `import { used } from "${specifier}";\nexport const start = used;\n`,
+      });
+
+      const violations = await findRuntimeImportViolations(root, sdk);
+
+      expect(violations).toHaveLength(1);
+      expect(violations[0]).toStartWith(
+        "@coding-agent/coding-agent/sdk: forbidden runtime import: ",
+      );
       expect(violations[0]).toContain(`"${specifier}"`);
     },
   );

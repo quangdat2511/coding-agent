@@ -48,8 +48,10 @@ headless path (`src/headless.ts`), `coding-agent auth` path (`src/terminal-login
 (`src/export-command.ts`), `openSession` (`src/open-session.ts`) and `coding-agent rpc` path
 (`src/rpc/command.ts`), and fails when one of them imports the main `@coding-agent/tui` entry,
 `ink` or `react`, or when the headless path imports any `@modelcontextprotocol/*` package, also with
-a dynamic `import()`. Type-only imports disappear from the bundles. Build or parse errors also fail
-the command; temporary output is removed.
+a dynamic `import()`. The SDK (`src/sdk/index.ts`) may import nothing but `node:` modules. It is
+bundled for the browser target, because the Bun target hides an import of `bun`. Type-only imports
+disappear from the bundles. Build or parse errors also fail the command; temporary output is
+removed.
 
 The standalone Bug Report path (`packages/coding-agent/src/bug-report.ts`) also rejects
 the TUI entry, Ink, React, child processes and network modules. Biome separately guards

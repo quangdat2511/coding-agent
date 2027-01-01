@@ -41,6 +41,7 @@ export interface LockRecord {
   readonly sessionId: string;
   // Epoch ms.
   readonly acquiredAt: number;
+  readonly parentId?: string;
 }
 
 // What `process.kill(pid, 0)` did: the process exists, it does not (`ESRCH`), it exists but
@@ -108,6 +109,7 @@ export function parseLockRecord(
     repoRoot: value.repoRoot,
     sessionId: value.sessionId,
     acquiredAt: value.acquiredAt,
+    ...(typeof value.parentId === "string" ? { parentId: value.parentId } : {}),
   };
 }
 
@@ -305,8 +307,8 @@ export interface SessionLocks {
   // Takes `<sessionId>.lock`: with `wx` when there is none, and under `<sessionId>.guard` when the
   // one there is stale. Creates the folder first.
   acquire(sessionId: string): Promise<AcquireResult>;
-  // The held locks in the folder on the same Repository Root, minus this process's, or undefined
-  // when there are none. Unreadable entries are passed over.
+  // The held locks in the folder on the same Repository Root, minus those of this process and its
+  // siblings, or undefined when there are none. Unreadable entries are passed over.
   otherHolders(): OtherHolders | undefined;
 }
 
@@ -320,6 +322,7 @@ export interface SessionLocksOptions {
   readonly probes?: HostProbes;
   // This process's instance id by default. Tests pass another to stand for a second process.
   readonly instanceId?: string;
+  readonly parentId?: string;
   readonly sleep?: (ms: number) => Promise<void>;
 }
 
@@ -342,6 +345,7 @@ export function createSessionLocks(options: SessionLocksOptions): SessionLocks {
   const files = options.files ?? nodeLockFiles;
   const host = options.probes ?? nodeHostProbes;
   const instanceId = options.instanceId ?? PROCESS_INSTANCE_ID;
+  const { parentId } = options;
   const sleep = options.sleep ?? ((ms: number) => Bun.sleep(ms));
   const folder = sessionsFolder(options.home, options.repoRoot, platform);
 
@@ -444,7 +448,10 @@ export function createSessionLocks(options: SessionLocksOptions): SessionLocks {
 
   async function acquire(sessionId: string): Promise<AcquireResult> {
     const path = pathOf(sessionId);
-    const record = ownerRecord({ repoRoot: options.repoRoot, sessionId, probes: host, instanceId });
+    const record: LockRecord = {
+      ...ownerRecord({ repoRoot: options.repoRoot, sessionId, probes: host, instanceId }),
+      parentId,
+    };
     const text = JSON.stringify(record);
     try {
       files.makeFolder(folder);
@@ -491,6 +498,7 @@ export function createSessionLocks(options: SessionLocksOptions): SessionLocks {
         if (judged.state !== "held" || judged.owner === undefined) continue;
         const { owner } = judged;
         if (owner.instanceId === instanceId) continue;
+        if (parentId && owner.parentId === parentId) continue;
         if (!sameRepoRoot(owner.repoRoot, options.repoRoot, platform)) continue;
         holders.push(owner);
       } catch {}

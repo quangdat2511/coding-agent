@@ -239,6 +239,7 @@ export interface OpenSessionOptions {
   // False where the Client keeps one Session for each process, as RPC mode does (ADR 0025 §1):
   // `/new` then reaches the Client as the Client Action `new_session`. Defaults to true.
   readonly switchesSessions?: boolean;
+  readonly parentId?: string;
   // Replace the browser and the sign-in flows of `/login`, for tests.
   readonly openBrowser?: ProviderLoginsOptions["openBrowser"];
   readonly loginRunners?: ProviderLoginsOptions["runners"];
@@ -471,7 +472,7 @@ export async function openSession(
   const takeLock = async (root: string) => {
     lock.taken?.lock?.release();
     lock.taken = await takeSessionLock(
-      createSessionLocks({ home, repoRoot: root }),
+      createSessionLocks({ home, repoRoot: root, parentId: options.parentId }),
       sessionId,
       redact,
     );
@@ -1236,7 +1237,11 @@ export async function openSession(
       ...(savedSelection === undefined ? {} : { savedSelection }),
       notices: [...startupNotices, ...baseNotices, ...unloadedNotices],
     };
-    const rootLocks = createSessionLocks({ home, repoRoot: settings.repoRoot });
+    const rootLocks = createSessionLocks({
+      home,
+      repoRoot: settings.repoRoot,
+      parentId: options.parentId,
+    });
     // Ctrl+N and Ctrl+R take the new Session's lock first, and the controller releases the
     // previous one once it has switched (§5.5). §5.8's notice is not repeated.
     switcher = createSessionSwitcher({
@@ -1695,7 +1700,7 @@ async function pickStart(
   if (!resolved.ok) return refusalOf("invalid_root", resolved.message);
   const settings = resolved.value;
   if (!args.continueLatest || args.worktree !== undefined) return { ok: true, settings };
-  const picked = await pickLatestIn(settings.repoRoot, home, redact);
+  const picked = await pickLatestIn(options, settings.repoRoot, home, redact);
   if (!picked.ok) return refusalOf("session_unavailable", picked.message);
   return picked.picked === undefined
     ? { ok: true, settings }
@@ -1706,8 +1711,13 @@ type PickedIn =
   | { readonly ok: true; readonly picked?: PickedSession }
   | { readonly ok: false; readonly message: string };
 
-async function pickLatestIn(root: string, home: string, redact: Redact): Promise<PickedIn> {
-  return await pickLatest(createSessionLocks({ home, repoRoot: root }), redact);
+async function pickLatestIn(
+  { parentId }: OpenSessionOptions,
+  root: string,
+  home: string,
+  redact: Redact,
+): Promise<PickedIn> {
+  return await pickLatest(createSessionLocks({ home, repoRoot: root, parentId }), redact);
 }
 
 // The saved Session that `--continue` or `--session` picks in the Worktree's root, which only
@@ -1719,7 +1729,7 @@ async function pickInWorktree(
   redact: Redact,
 ): Promise<PickedIn> {
   const { args } = options;
-  if (args.continueLatest === true) return await pickLatestIn(root, home, redact);
+  if (args.continueLatest === true) return await pickLatestIn(options, root, home, redact);
   if (args.session === undefined) return { ok: true };
   const found = await pickSessionById(
     { id: args.session.id, anyRoot: false },

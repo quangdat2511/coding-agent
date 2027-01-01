@@ -179,21 +179,28 @@ export async function allowTheCall(
 
 const inBash = (path: string) => `"${path.replaceAll("\\", "/")}"`;
 
-export async function openBusySession(fixture: RpcFixture, agent: RpcProcess) {
-  const pidFile = join(fixture.directory, "busy.pid");
-  fixture.model.willReply({
+export async function pidIn(path: string): Promise<number> {
+  const pid = async () =>
+    (await Bun.file(path).exists()) ? Number(await Bun.file(path).text()) : 0;
+  await eventually(async () => (await pid()) > 0, `process id in ${path}`);
+  return await pid();
+}
+
+export function willKeepBusy({ directory, model }: RpcFixture): string {
+  const pidFile = join(directory, "busy.pid");
+  model.willReply({
     tool: "bash",
     input: { command: [process.execPath, busyChild, pidFile].map(inBash).join(" ") },
   });
+  return pidFile;
+}
+
+export async function openBusySession(fixture: RpcFixture, agent: RpcProcess) {
+  const pidFile = willKeepBusy(fixture);
   const sessionId = await agent.open();
   expect(await agent.submit("Keep busy")).toHaveProperty("result.runId");
   await allowTheCall(fixture, agent, sessionId);
-  const pid = async () => Number(await Bun.file(pidFile).text());
-  await eventually(
-    async () => (await Bun.file(pidFile).exists()) && (await pid()) > 0,
-    "start of the command",
-  );
-  return { sessionId, commandPid: await pid() };
+  return { sessionId, commandPid: await pidIn(pidFile) };
 }
 
 export interface Ending {

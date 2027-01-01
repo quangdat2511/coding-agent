@@ -96,9 +96,11 @@ there accepts no empty device as `--config`. On Windows, run the `dist/coding-ag
     only
   - `tui` — the Full-screen TUI (Ink); depends on no sibling
   - `coding-agent` — composes the four into the executable, and owns Sessions and Extensions
-    (public API at `@coding-agent/coding-agent/extensions`). Its `docs/` holds the pages for people
-    who use it, such as `docs/rpc.md` for programs that drive `coding-agent rpc`, and `examples/` the
-    programs that those pages link to, which `tests/examples.test.ts` runs
+    (public API at `@coding-agent/coding-agent/extensions`) and the SDK (`startSession` at
+    `@coding-agent/coding-agent/sdk`), which drives one Session through a `coding-agent rpc` child.
+    Its `docs/` holds the pages for people who use it, such as `docs/rpc.md` for programs that drive
+    `coding-agent rpc`, and `examples/` the programs that those pages link to, which
+    `tests/examples.test.ts` runs
   ADR 0004 defines the package APIs and this dependency direction.
 - **Imports**: within a package, import its own files by relative path with the source extension
   (`./types.ts`, `../api/openai-responses.ts`, `./render.tsx`, `./anthropic.models.json`); import
