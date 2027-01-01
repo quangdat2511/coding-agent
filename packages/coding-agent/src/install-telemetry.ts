@@ -18,7 +18,7 @@ export function reportInstallTelemetry(
   reporter?: InstallTelemetryReporter,
 ): void {
   if (args.continueLatest || args.pickSession || args.session !== undefined) return;
-  if (isOfflineEnv(env)) return;
+  if (args.offline === true || isOfflineEnv(env)) return;
   if (!isInstallTelemetryEnabled(settings) || !reporter) return;
   void Promise.resolve()
     .then(reporter)

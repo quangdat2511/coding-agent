@@ -358,6 +358,63 @@ export class SettingsManager {
     return this.#change(scope, key, DELETE);
   }
 
+  // Atomically reads the latest raw value of `key` from disk under the storage lock, applies
+  // `mutate`, persists the updated file without altering unrelated keys or untouched malformed
+  // entries, and refreshes in-memory state.
+  updateKeyRaw(
+    key: string,
+    scope: SettingScope,
+    mutate: (current: unknown) => unknown,
+  ): Promise<SettingsWriteOutcome> {
+    this.#writable(key, scope);
+    return this.#enqueue(async () => {
+      const { label } = this.#files[scope];
+      const notSaved = (message: string): SettingsWriteOutcome => {
+        if (!this.#errors.some((error) => error.message === message)) {
+          this.#errors.push({ kind: "write", scope, message });
+        }
+        return { persisted: false };
+      };
+      if (scope === "repo" && this.#repoState.kind !== "trusted") {
+        return notSaved(
+          `Changes to ${label} are not saved: the Repository Settings File is not trusted.`,
+        );
+      }
+      const loadError = this.#loadErrors[scope];
+      if (loadError !== undefined) {
+        return notSaved(`Changes to ${label} are not saved while it ${loadError}.`);
+      }
+      const segments = keySegments(key);
+      let updated: SettingsObject | undefined;
+      try {
+        await this.#storage.update(scope, (current) => {
+          const parsed: Parsed =
+            current === undefined ? { ok: true, value: {} } : parseSettingsText(current);
+          if (!parsed.ok) throw new UnparsableFile(parsed.fault);
+          const currentValue = readPath(parsed.value, segments);
+          const nextValue = mutate(currentValue);
+          applyPatch(parsed.value, segments, nextValue);
+          updated = cloneSettings(parsed.value);
+          return serialize(parsed.value);
+        });
+      } catch (error) {
+        if (error instanceof SettingsWriteError) throw error;
+        if (!(error instanceof UnparsableFile)) {
+          return notSaved(`Could not save ${label}: it ${faultOf(error, "written")}.`);
+        }
+        this.#loadErrors[scope] = error.fault;
+        return notSaved(`Changes to ${label} are not saved while it ${error.fault}.`);
+      }
+      if (updated !== undefined) {
+        this.#restart(scope, updated, 0);
+        if (scope === "repo") this.#repoExists = true;
+        this.#resolve();
+        this.#notify();
+      }
+      return { persisted: true };
+    });
+  }
+
   async reload(): Promise<void> {
     const start = this.#sequence;
     await this.#enqueue(() => this.#readAll("reload", start));

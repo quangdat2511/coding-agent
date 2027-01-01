@@ -23,7 +23,11 @@ import {
   NO_SKILLS_FLAG,
   NO_TRUST_PROJECT_FLAG,
   noMcpFlagHelp,
+  OFFLINE_FLAG,
+  offlineFlagHelp,
+  PACKAGE_FLAG,
   PROMPT_TEMPLATE_FLAG,
+  packageFlagHelp,
   problem,
   projectTrustFlagHelp,
   promptTemplateFlagHelp,
@@ -41,6 +45,7 @@ import {
   WORKTREE_FLAG,
   worktreeFlagProblem,
 } from "./flags.ts";
+import { parsePackageSource } from "./packages/source.ts";
 import { sessionIdProblem } from "./session-id.ts";
 import { enablesPowerShell, POWERSHELL_CLI_REFUSAL, parseToolsFlag } from "./tools-settings.ts";
 
@@ -79,6 +84,8 @@ export type InteractiveArgs = Pick<AgentRunFlags, "repoRoot" | "thinking"> & {
   readonly noSkills?: true;
   readonly noMcp?: true;
   readonly tools?: readonly string[];
+  readonly packages?: readonly string[];
+  readonly offline?: true;
 };
 
 export type ParseInteractiveArgsResult =
@@ -111,6 +118,8 @@ const fieldOf = new Map([
     noSkills: NO_SKILLS_FLAG,
     noMcp: NO_MCP_FLAG,
     tools: TOOLS_FLAG,
+    packages: PACKAGE_FLAG,
+    offline: OFFLINE_FLAG,
   }),
   [CONTINUE_SHORT_FLAG, "continueLatest"] as const,
   [RESUME_SHORT_FLAG, "pickSession"] as const,
@@ -138,6 +147,7 @@ export function sessionFlagsUsage(command: string, { picker }: SessionFlagsOptio
     `[${PROMPT_TEMPLATE_FLAG} <path>]... [${NO_PROMPT_TEMPLATES_FLAG}]`,
     `[${SKILL_FLAG} <path>]... [${NO_SKILLS_FLAG}]`,
     `[${NO_MCP_FLAG}] [${TOOLS_FLAG} <list>]`,
+    `[${PACKAGE_FLAG} <source>]... [${OFFLINE_FLAG}]`,
   ];
   return `${start}${lines.join(`\n${" ".repeat(start.length)}`)}`;
 }
@@ -180,6 +190,8 @@ export const sessionFlagsTable = ({ picker }: SessionFlagsOptions): string =>
     skillFlagHelp.noSkills,
     noMcpFlagHelp,
     toolsFlagHelp,
+    packageFlagHelp,
+    offlineFlagHelp,
   ]);
 
 export const INTERACTIVE_USAGE = `${sessionFlagsUsage("coding-agent", { picker: true })}
@@ -209,8 +221,9 @@ export function parseInteractiveArgs(
       NO_PROMPT_TEMPLATES_FLAG,
       NO_SKILLS_FLAG,
       NO_MCP_FLAG,
+      OFFLINE_FLAG,
     ]),
-    repeatable: new Set([EXTENSION_FLAG, PROMPT_TEMPLATE_FLAG, SKILL_FLAG]),
+    repeatable: new Set([EXTENSION_FLAG, PROMPT_TEMPLATE_FLAG, SKILL_FLAG, PACKAGE_FLAG]),
   });
   if ("problem" in read) return fail(read.problem);
   const { raw, repeated } = read;
@@ -308,6 +321,20 @@ export function parseInteractiveArgs(
     }
     tools = parsedTools.value;
   }
+  const packages = repeated?.packages;
+  if (packages !== undefined) {
+    for (const source of packages) {
+      const parsedSource = parsePackageSource(source, {
+        scope: "temporary",
+        cwd,
+        platform,
+      });
+      if (!parsedSource.ok) {
+        return fail(problem(PACKAGE_FLAG, parsedSource.error.message));
+      }
+    }
+  }
+  const offline = raw.offline !== undefined;
 
   return {
     ok: true,
@@ -332,6 +359,8 @@ export function parseInteractiveArgs(
       ...(noSkills ? { noSkills } : {}),
       ...(noMcp ? { noMcp } : {}),
       ...(tools === undefined ? {} : { tools }),
+      ...(packages === undefined || packages.length === 0 ? {} : { packages }),
+      ...(offline ? { offline } : {}),
     },
   };
 }
