@@ -32,7 +32,7 @@ afterEach(async () => {
 });
 
 describe("RUNTIME_IMPORT_ENTRIES", () => {
-  it("checks the leaf packages, the Ink-free TUI entries, the headless path, the export path, openSession and the rpc path", () => {
+  it("checks the leaf packages, the Ink-free TUI entries, the headless path, the auth path, the export path, openSession and the rpc path", () => {
     expect(RUNTIME_IMPORT_ENTRIES.map(({ name, path }) => [name, path])).toEqual([
       ["@coding-agent/ai", "packages/ai/src/index.ts"],
       ["@coding-agent/agent-core", "packages/agent-core/src/index.ts"],
@@ -42,7 +42,9 @@ describe("RUNTIME_IMPORT_ENTRIES", () => {
       ["@coding-agent/ai/telemetry/testing", "packages/ai/src/telemetry/testing/index.ts"],
       ["@coding-agent/tui/format", "packages/tui/src/format.ts"],
       ["@coding-agent/tui/session-html", "packages/tui/src/session-html.ts"],
+      ["@coding-agent/tui/login-dialog", "packages/tui/src/login-dialog.ts"],
       ["coding-agent headless path", "packages/coding-agent/src/headless.ts"],
+      ["coding-agent auth path", "packages/coding-agent/src/terminal-login.ts"],
       ["coding-agent export path", "packages/coding-agent/src/export-command.ts"],
       ["coding-agent openSession", "packages/coding-agent/src/open-session.ts"],
       ["coding-agent rpc path", "packages/coding-agent/src/rpc/command.ts"],
