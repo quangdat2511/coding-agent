@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ChildProcess, ChildProcessLauncher } from "@coding-agent/tools";
+import { canonicalPathKey } from "../../src/extensions/path-key.ts";
 import { gitUpdateIncompleteMarker, PackageManager } from "../../src/packages/manager.ts";
 import { SettingsManager } from "../../src/settings/manager.ts";
 
@@ -167,7 +168,7 @@ describe("PackageManager update and resolve", () => {
     expect(byId.get("npm:pinned-pkg")?.status).toBe("pinned (skipped)");
     expect(byId.get("npm:unpinned-pkg")?.status).toBe("updated");
     expect(byId.get("npm:broken-pkg")?.status).toBe("failed");
-    expect(byId.get(`local:${localPkg}`)?.status).toBe("local (skipped)");
+    expect(byId.get(`local:${canonicalPathKey(localPkg)}`)?.status).toBe("local (skipped)");
 
     // Targeted pinned npm reports pinned (skipped) with install hint.
     const targeted = await manager.update({ source: "npm:pinned-pkg", scope: "global" });
