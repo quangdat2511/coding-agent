@@ -1,13 +1,16 @@
 import { stripVTControlCharacters } from "node:util";
 import type { Tone } from "./colors.ts";
 import {
+  assistantStatusLines,
+  assistantTextLines,
   compactionNotesLines,
   compactionNotesSummary,
   compactionStatusLines,
-  DEFAULT_VIEW,
   type DisplayView,
   hasCompactionNotes,
+  hasReasoning,
   type RowSpan,
+  reasoningLines,
   sessionViewRows,
   TASK_MARKER,
 } from "./rows.ts";
@@ -22,7 +25,8 @@ export interface SessionHtmlPage {
 }
 
 const UNWRAPPED = Number.MAX_SAFE_INTEGER;
-const PAGE_VIEW: DisplayView = { ...DEFAULT_VIEW, details: "expanded" };
+const PAGE_VIEW: DisplayView = { details: "expanded", thinking: "shown" };
+const COLLAPSED_THINKING_VIEW: DisplayView = { ...PAGE_VIEW, thinking: "collapsed" };
 
 const POLICY = "default-src 'none'; style-src 'unsafe-inline'";
 
@@ -84,8 +88,24 @@ summary { padding-left: 2ch; cursor: pointer; list-style: none; }
 summary::-webkit-details-marker { display: none; }
 summary::before { content: "▸ "; }
 details[open] > summary::before { content: "▾ "; }
+#thinking { position: absolute; opacity: 0; pointer-events: none; }
+.toggle { display: inline-block; margin: 8px 0 0; padding: 2px 1ch; background: var(--card);
+border: 1px solid var(--line); border-radius: 6px; cursor: pointer; user-select: none; }
+.toggle:hover { border-color: var(--accent); }
+#thinking:focus-visible ~ header .toggle { outline: 2px solid var(--accent); outline-offset: 2px; }
+#thinking:checked ~ header .collapse { display: none; }
+#thinking:not(:checked) ~ header .expand { display: none; }
+#thinking:checked ~ main .reasoning { display: none; }
+#thinking:not(:checked) ~ main .reasoning-collapsed { display: none; }
 ${toneRules((tone) => `.tone-${tone} { color: var(--${tone}); }`)}
 `;
+
+// Firefox keeps a checkbox checked across a reload, which autocomplete="off" stops.
+const THINKING_CHECKBOX =
+  '<input type="checkbox" id="thinking" autocomplete="off" aria-label="Collapse thinking">\n';
+const THINKING_BUTTON =
+  '<div><label class="toggle" for="thinking"><span class="collapse">Collapse thinking</span>' +
+  '<span class="expand">Expand thinking</span></label></div>';
 
 export function renderSessionViewHtml(page: SessionHtmlPage): string {
   const title = htmlText(page.title);
@@ -93,6 +113,9 @@ export function renderSessionViewHtml(page: SessionHtmlPage): string {
     .map(({ label, value }) => `<dt>${htmlText(label)}</dt><dd>${htmlText(value)}</dd>`)
     .join("");
   const note = page.note === undefined ? "" : `<p class="note">${htmlText(page.note)}</p>`;
+  const [checkbox, button] = page.sessionView.some(hasReasoning)
+    ? [THINKING_CHECKBOX, THINKING_BUTTON]
+    : ["", ""];
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -103,7 +126,7 @@ export function renderSessionViewHtml(page: SessionHtmlPage): string {
 <style>${STYLE}</style>
 </head>
 <body>
-<header><h1>${title}</h1><dl>${facts}</dl>${note}</header>
+${checkbox}<header><h1>${title}</h1><dl>${facts}</dl>${note}${button}</header>
 <main>${page.sessionView.map(entryHtml).join("\n")}</main>
 <footer>${htmlText(page.footer)}</footer>
 </body>
@@ -119,8 +142,9 @@ function entryBody(entry: SessionViewEntry): string {
   switch (entry.kind) {
     case "compaction":
       return compactionBody(entry);
-    case "user":
     case "assistant":
+      return assistantBody(entry);
+    case "user":
     case "tool_call":
     case "verification":
     case "notice":
@@ -132,6 +156,17 @@ function entryBody(entry: SessionViewEntry): string {
       throw new Error(`Unhandled Session view entry: ${JSON.stringify(unhandled)}`);
     }
   }
+}
+
+function assistantBody(entry: Extract<SessionViewEntry, { kind: "assistant" }>): string {
+  const status = rowsHtml(assistantStatusLines(entry, UNWRAPPED));
+  const text = rowsHtml(assistantTextLines(entry, UNWRAPPED));
+  if (!hasReasoning(entry)) {
+    return status + text;
+  }
+  const expanded = rowsHtml(reasoningLines(entry, UNWRAPPED, PAGE_VIEW));
+  const collapsed = rowsHtml(reasoningLines(entry, UNWRAPPED, COLLAPSED_THINKING_VIEW));
+  return `${status}<div class="reasoning">${expanded}</div><div class="reasoning-collapsed">${collapsed}</div>${text}`;
 }
 
 function compactionBody(entry: Extract<SessionViewEntry, { kind: "compaction" }>): string {

@@ -313,17 +313,43 @@ function extensionResultLines(lines: readonly ExtensionStyledLine[], columns: nu
 }
 
 // Reasoning comes before the text, indented under the header, so it reads as the model thinking
-// rather than as its answer. Collapsed, it is one summary row that names the key that shows it.
+// rather than as its answer.
 function assistantLines(entry: Entry<"assistant">, columns: number, view: DisplayView): Line[] {
-  const reasoning = (entry.reasoning ?? "").trimEnd();
-  const collapsed = view.thinking === "collapsed" && reasoning !== "";
-  const summary =
-    view.thinkingKey === undefined ? "▸ thinking" : `▸ thinking (${view.thinkingKey} shows)`;
   return [
-    ...plain(wrap(`assistant [${entry.status}]`, columns)),
-    ...(collapsed ? summaryRow(summary, columns) : plain(indented(reasoning, columns))),
-    ...plain(wrap(entry.text, columns)),
+    ...assistantStatusLines(entry, columns),
+    ...reasoningLines(entry, columns, view),
+    ...assistantTextLines(entry, columns),
   ];
+}
+
+export function assistantStatusLines(entry: Entry<"assistant">, columns: number): Line[] {
+  return plain(wrap(`assistant [${entry.status}]`, columns));
+}
+
+export function assistantTextLines(entry: Entry<"assistant">, columns: number): Line[] {
+  return plain(wrap(entry.text, columns));
+}
+
+// Collapsed, reasoning is one summary row that names the key that shows it.
+export function reasoningLines(
+  entry: Entry<"assistant">,
+  columns: number,
+  view: DisplayView,
+): Line[] {
+  if (view.thinking === "shown" || !hasReasoning(entry)) {
+    return plain(indented(shownReasoning(entry), columns));
+  }
+  const key = view.thinkingKey === undefined ? "" : ` (${view.thinkingKey} shows)`;
+  return summaryRow(`▸ thinking${key}`, columns);
+}
+
+function shownReasoning(entry: Entry<"assistant">): string {
+  return (entry.reasoning ?? "").trimEnd();
+}
+
+// Whether an entry has reasoning for `thinking.toggle` to collapse.
+export function hasReasoning(entry: SessionViewEntry): boolean {
+  return entry.kind === "assistant" && shownReasoning(entry) !== "";
 }
 
 // The last rows of an executing call's output, so a long command does not look stalled while the

@@ -46,6 +46,19 @@ function rows(html: string): string[] {
   );
 }
 
+function shownRows(html: string, { checked }: { checked: boolean }): string[] {
+  const state = checked ? ":checked" : ":not(:checked)";
+  let shown = html;
+  for (const [, when, name] of html.matchAll(
+    /#[\w-]+(:checked|:not\(:checked\)) ~ main \.([\w-]+) \{ display: none; \}/g,
+  )) {
+    if (when !== state) continue;
+    const block = new RegExp(`<div class="${name}">(?:<div class="row".*?</div>)*</div>`, "gs");
+    shown = shown.replace(block, "");
+  }
+  return rows(shown);
+}
+
 describe("the @coding-agent/tui/session-html entry", () => {
   it("resolves from a dependent package and exports only the renderer", () => {
     const dependent = join(packageRoot, "..", "coding-agent");
@@ -120,10 +133,9 @@ describe("an entry", () => {
         kind: "assistant",
         id: "a",
         status: "streaming",
-        reasoning: "The clock is fake.",
         text: "I will read it.",
       },
-      ["assistant [streaming]", "  The clock is fake.", "I will read it."],
+      ["assistant [streaming]", "I will read it."],
     ],
     [
       {
@@ -539,5 +551,70 @@ describe("a compaction", () => {
 
     expect(rows(html)).toEqual(expected);
     expect(html).not.toContain("<details>");
+  });
+});
+
+describe("reasoning", () => {
+  const assistant = (
+    fields: Partial<Extract<SessionViewEntry, { kind: "assistant" }>> = {},
+  ): SessionViewEntry => ({
+    kind: "assistant",
+    id: "a",
+    status: "completed",
+    reasoning: "The clock is fake.\n\nSo the date is too.",
+    text: "I will read it.",
+    ...fields,
+  });
+
+  it("is expanded at first, before the answer of its message", () => {
+    const html = render([assistant()]);
+
+    expect(html).toMatch(/<input type="checkbox"(?![^>]*\bchecked\b)[^>]*>/);
+    expect(shownRows(html, { checked: false })).toEqual([
+      "assistant [completed]",
+      "  The clock is fake.",
+      "  ",
+      "  So the date is too.",
+      "I will read it.",
+    ]);
+  });
+
+  it("collapses to one line in each message that has some", () => {
+    const html = render([
+      assistant(),
+      assistant({ id: "b", reasoning: undefined, text: "No thought." }),
+      assistant({ id: "c", status: "cancelled", text: "" }),
+    ]);
+
+    expect(shownRows(html, { checked: true })).toEqual([
+      "assistant [completed]",
+      "  ▸ thinking",
+      "I will read it.",
+      "assistant [completed]",
+      "No thought.",
+      "assistant [cancelled]",
+      "  ▸ thinking",
+    ]);
+  });
+
+  it("has one button for all of it, which needs no script", () => {
+    const html = render([assistant(), assistant({ id: "b" })]);
+    const [, id] = html.match(/<input type="checkbox" id="([\w-]+)"/) ?? [];
+
+    expect(html.match(/<input/g)).toHaveLength(1);
+    expect(html.match(/<label/g)).toHaveLength(1);
+    expect(html).toContain(`for="${id}"`);
+    expect(html).not.toMatch(/<script|\bon[a-z]+=/i);
+  });
+
+  it.each<[string, SessionViewEntry[]]>([
+    ["no message", []],
+    ["a message without any", [assistant({ reasoning: undefined })]],
+    ["a message whose reasoning is blank", [assistant({ reasoning: " \n" })]],
+  ])("has no button and no collapsed line on a page with %s", (_, sessionView) => {
+    const html = render(sessionView);
+
+    expect(html).not.toMatch(/<input|<label/);
+    expect(html).not.toContain("▸ thinking");
   });
 });
