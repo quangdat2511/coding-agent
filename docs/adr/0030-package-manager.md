@@ -227,7 +227,7 @@ Short store paths keep managed directories well below Windows `MAX_PATH` (260 ch
   `--ignore-scripts --linker=hoisted --config=<scopeStore>/npm/bunfig.toml --no-progress --silent --omit=peer`
   (adding `--omit=dev` when installing dependencies for a `git:` package), where `<scopeStore>` is
   `<CODING_AGENT_HOME>/packages` (`global`), `<repoRoot>/.coding-agent/packages` (`repository`), or
-  `<CODING_AGENT_HOME>/tmp/packages` (`temporary`, with `<scopeStore>/npm/<hash16>/bunfig.toml`).
+  `<CODING_AGENT_HOME>/tmp/packages` (`temporary`, with `<scopeStore>/{npm,git}/<hash16>/bunfig.toml`).
   `--linker=hoisted` avoids NTFS junctions, which `workspace.ts` rejects.
 - **Optional external `git` on `PATH`**: required only for `git:` packages. Missing `git` fails
   closed (`ENOENT` -> exit `1`) with an actionable message naming `git` on `PATH` (and Git for

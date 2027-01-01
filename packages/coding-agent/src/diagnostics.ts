@@ -173,7 +173,10 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function scrubLocalPath(pathText: string, options: RedactPackageIdentityOptions): string {
+export function scrubLocalPath(
+  pathText: string,
+  options: RedactPackageIdentityOptions = {},
+): string {
   const platform = options.platform ?? process.platform;
   const homeDir = options.homeDir ?? homedir();
   const replacements = [
@@ -194,7 +197,7 @@ function scrubLocalPath(pathText: string, options: RedactPackageIdentityOptions)
       `${trimmedPath
         .split(/[\\/]/)
         .map((part) => escapeRegExp(part))
-        .join("[\\\\/]")}(?=[\\\\/]|$)`,
+        .join("[\\\\/]")}(?=[\\\\/'":,;)}\\]\\s]|$)`,
       platform === "win32" ? "gi" : "g",
     );
     scrubbed = scrubbed.replace(pattern, label);

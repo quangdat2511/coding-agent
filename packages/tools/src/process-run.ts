@@ -1,5 +1,4 @@
 import { win32 } from "node:path";
-import type { RepoPath } from "@coding-agent/agent-core";
 import type { ChildProcess, ChildProcessLauncher } from "./child-process.ts";
 
 // Process supervision shared by bash and the Verification Runner (ADR 0004 §4): a timeout, the
@@ -32,7 +31,7 @@ export type ProcessKillFn = (pid: number, signal: "SIGTERM" | "SIGKILL" | 0) => 
 
 export interface SupervisedRun {
   readonly argv: readonly string[];
-  readonly cwd?: RepoPath;
+  readonly cwd?: string;
   /** Optional timeout in milliseconds; when omitted, no timeout timer is scheduled. */
   readonly timeoutMs?: number;
   readonly signal: AbortSignal;
@@ -46,6 +45,7 @@ export interface SupervisedRun {
    */
   readonly waitForTreeExit?: boolean;
   readonly defaultEnv?: Readonly<Record<string, string>>;
+  readonly overrideEnv?: Readonly<Record<string, string | undefined>>;
   /** Injectable process-group signaler (defaults to process.kill) so tests never signal real PIDs. */
   readonly killProcess?: ProcessKillFn;
 }
@@ -79,6 +79,7 @@ export async function runSupervised(
   const child = launcher.launch(run.argv, {
     cwd: run.cwd,
     defaultEnv: run.defaultEnv,
+    overrideEnv: run.overrideEnv,
     // On POSIX the command gets its own process group, so a timeout stops what it started too.
     // On Windows, taskkill /T stops the tree instead, and a detached child would open consoles.
     detached: posix,

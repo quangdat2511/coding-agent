@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync, statSync, unlinkSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync } from "node:fs";
 import { hostname, uptime } from "node:os";
 import { join } from "node:path";
 import { errnoOf } from "@coding-agent/tools";
@@ -111,12 +111,25 @@ export function parseLockRecord(
   };
 }
 
-// Held or stale (ADR 0009 §5.3). A lock is stale only when its hostname is this machine's and its
-// boot time differs from ours by more than 60 s, its PID is gone (`ESRCH`), or its PID is ours
-// under another instance id. An empty or unparsable lock is held while it is under 10 s old.
-// Every other lock is held: on EPERM, for another host, and with a higher schema version.
-export function judgeLock(text: string, probes: LockProbes): LockJudgement {
-  const parsed = parseLockRecord(text);
+export interface BaseLockRecord {
+  readonly schemaVersion: number;
+  readonly instanceId: string;
+  readonly pid: number;
+  readonly hostname: string;
+  readonly bootTime: number;
+  readonly acquiredAt: number;
+}
+
+export type GenericLockJudgement<T extends BaseLockRecord> =
+  | { readonly state: "held"; readonly owner?: T }
+  | { readonly state: "stale" };
+
+export function judgeLockRecord<T extends BaseLockRecord>(
+  text: string,
+  probes: LockProbes,
+  parse: (raw: string) => T | { readonly newerVersion: number } | undefined,
+): GenericLockJudgement<T> {
+  const parsed = parse(text);
   if (parsed === undefined) {
     return probes.now - probes.mtimeMs < UNWRITTEN_LOCK_GRACE_MS
       ? { state: "held" }
@@ -134,6 +147,14 @@ export function judgeLock(text: string, probes: LockProbes): LockJudgement {
   return probes.kill(parsed.pid) === "ESRCH" ? { state: "stale" } : held;
 }
 
+// Held or stale (ADR 0009 §5.3). A lock is stale only when its hostname is this machine's and its
+// boot time differs from ours by more than 60 s, its PID is gone (`ESRCH`), or its PID is ours
+// under another instance id. An empty or unparsable lock is held while it is under 10 s old.
+// Every other lock is held: on EPERM, for another host, and with a higher schema version.
+export function judgeLock(text: string, probes: LockProbes): LockJudgement {
+  return judgeLockRecord(text, probes, parseLockRecord);
+}
+
 // The file operations a lock needs, all synchronous so a release can run in `process.on("exit")`.
 export interface LockFiles {
   // Creates the folder, and any missing parent, with mode 0700.
@@ -147,6 +168,8 @@ export interface LockFiles {
   remove(path: string): void;
   // The names in the folder, or none when it does not exist.
   list(path: string): readonly string[];
+  // True when `path` itself is a symbolic link (or junction on Windows); false when absent.
+  isSymbolicLink?(path: string): boolean;
 }
 
 const ignoreMissing = (action: () => void): void => {
@@ -179,6 +202,14 @@ export const nodeLockFiles: LockFiles = {
       return readdirSync(path);
     } catch (error) {
       if (errnoOf(error) === "ENOENT") return [];
+      throw error;
+    }
+  },
+  isSymbolicLink(path) {
+    try {
+      return lstatSync(path).isSymbolicLink();
+    } catch (error) {
+      if (errnoOf(error) === "ENOENT") return false;
       throw error;
     }
   },
@@ -303,7 +334,7 @@ const LOCK_SUFFIX = ".lock";
 export const lockPathOf = (folder: string, sessionId: string): string =>
   join(folder, `${sessionId}${LOCK_SUFFIX}`);
 // How often `wx` is tried again when the lock it lost to is gone by the time it is read.
-const VANISHED_LOCK_ATTEMPTS = 5;
+export const VANISHED_LOCK_ATTEMPTS = 5;
 const GUARD_SUFFIX = ".guard";
 
 export function createSessionLocks(options: SessionLocksOptions): SessionLocks {
