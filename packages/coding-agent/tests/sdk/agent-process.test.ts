@@ -135,6 +135,16 @@ describe("the end of the child", () => {
     expect(performance.now() - at).toBeLessThan(10_000);
   });
 
+  it("is what a later call throws, even one that could not be sent", async () => {
+    const { agent } = await start([{ exit: 3 }]);
+    await agent.ended;
+
+    const text = "x".repeat(10 * 1024 * 1024);
+    expect(
+      await thrownBy(agent.request("session.submit", { text, kind: "followUp" })),
+    ).toMatchObject({ code: "ended", exitCode: 3 });
+  });
+
   it("answers what is asked once it closes with the same error", async () => {
     const { agent } = await start([{ afterInputEnds: true }]);
 
@@ -179,22 +189,61 @@ describe("a request", () => {
   });
 });
 
-it.each(["no-such-file", "not-a-program"])(
-  "throws `invalid` for the executable %s",
-  async (name) => {
-    await withTemporaryDirectory(async (directory) => {
-      await writeFile(join(directory, "not-a-program"), "text\n", { mode: 0o755 });
-      const executable = join(directory, name);
+it("throws `invalid` for a request that JSON cannot hold, and goes on", async () => {
+  const { agent } = await start([
+    { afterRequest: true },
+    { stdout: `${reply(3)}\n` },
+    { afterInputEnds: true },
+  ]);
+  const loop: Record<string, unknown> = {};
+  loop.loop = loop;
 
-      expect(
-        await thrownBy(
-          startAgentProcess({ command: [executable], env: process.env, onUpdate: () => undefined }),
-        ),
-      ).toMatchObject({
-        name: "CodingAgentError",
+  for (const params of [loop, { itemId: 1n }]) {
+    expect(await thrownBy(agent.request("queue.delete", params as never))).toMatchObject({
+      name: "CodingAgentError",
+      code: "invalid",
+      cause: expect.any(TypeError),
+    });
+  }
+  expect(await thrownBy(agent.request("model.list", {}))).toBeUndefined();
+  await agent.close();
+});
+
+describe("a child that cannot be started", () => {
+  const startMissing = (file: string, fromExecutable?: boolean) =>
+    thrownBy(
+      startAgentProcess({
+        command: [file],
+        fromExecutable,
+        env: process.env,
+        onUpdate: () => undefined,
+      }),
+    );
+
+  it.each(["no-such-file", "not-a-program"])(
+    "throws `invalid` for the executable %s",
+    async (name) => {
+      await withTemporaryDirectory(async (directory) => {
+        await writeFile(join(directory, "not-a-program"), "text\n", { mode: 0o755 });
+        const executable = join(directory, name);
+
+        expect(await startMissing(executable, true)).toMatchObject({
+          name: "CodingAgentError",
+          code: "invalid",
+          message: expect.stringContaining(`${executable}, which the option \`executable\` sets: `),
+        });
+      });
+    },
+  );
+
+  it("names the option only when the program gave it", async () => {
+    await withTemporaryDirectory(async (directory) => {
+      const bun = join(directory, "no-such-bun");
+
+      expect(await startMissing(bun)).toMatchObject({
         code: "invalid",
-        message: expect.stringContaining(`${executable}, which the option \`executable\` sets`),
+        message: expect.stringContaining(`cannot be started from ${bun}: `),
       });
     });
-  },
-);
+  });
+});

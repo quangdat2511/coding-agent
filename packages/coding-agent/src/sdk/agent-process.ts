@@ -22,6 +22,7 @@ import {
 
 export interface AgentProcessOptions {
   readonly command: readonly string[];
+  readonly fromExecutable?: boolean | undefined;
   readonly env: Environment;
   readonly onUpdate: (update: RpcUpdate) => void;
   readonly onStderr?: ((text: string) => void) | undefined;
@@ -77,6 +78,7 @@ const eventsOf = (child: ChildProcessWithoutNullStreams) => child as unknown as 
 
 async function spawnAgent({
   command,
+  fromExecutable = false,
   env,
 }: AgentProcessOptions): Promise<ChildProcessWithoutNullStreams> {
   const [file = "", ...args] = command;
@@ -90,9 +92,10 @@ async function spawnAgent({
     await once(eventsOf(child), "spawn");
     return child;
   } catch (cause) {
+    const source = fromExecutable ? ", which the option `executable` sets" : "";
     throw new CodingAgentError(
       "invalid",
-      `Coding Agent cannot be started from ${file}, which the option \`executable\` sets: ${cause}`,
+      `Coding Agent cannot be started from ${file}${source}: ${cause}`,
       { cause },
     );
   }
@@ -110,6 +113,22 @@ function readLines(output: Readable, take: (lines: readonly string[]) => void): 
     }
     take(lines);
   });
+}
+
+function lineOf(request: object): string {
+  let line: string;
+  try {
+    line = JSON.stringify(request);
+  } catch (cause) {
+    throw new CodingAgentError("invalid", `The request cannot be written as JSON: ${cause}`, {
+      cause,
+    });
+  }
+  if (Buffer.byteLength(line) > MAX_LINE_BYTES) {
+    const limit = `${MAX_LINE_BYTES / (1024 * 1024)} MiB`;
+    throw new CodingAgentError("invalid", `A request can have at most ${limit}.`);
+  }
+  return line;
 }
 
 export async function startAgentProcess(options: AgentProcessOptions): Promise<AgentProcess> {
@@ -211,14 +230,10 @@ export async function startAgentProcess(options: AgentProcessOptions): Promise<A
     method: M,
     params: RpcParams[M] | undefined,
   ): Promise<RpcResults[M]> {
+    if (failure !== undefined) throw failure;
     lastId += 1;
     const id = lastId;
-    const line = JSON.stringify({ jsonrpc: "2.0", id, method, params });
-    if (Buffer.byteLength(line) > MAX_LINE_BYTES) {
-      const limit = `${MAX_LINE_BYTES / (1024 * 1024)} MiB`;
-      throw new CodingAgentError("invalid", `A request can have at most ${limit}.`);
-    }
-    if (failure !== undefined) throw failure;
+    const line = lineOf({ jsonrpc: "2.0", id, method, params });
     const call = Promise.withResolvers<unknown>();
     calls.set(id, call);
     if (closing === undefined) child.stdin.write(`${line}\n`);

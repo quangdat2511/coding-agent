@@ -86,9 +86,14 @@ export async function startSession(options: StartSessionOptions = {}): Promise<S
       ...flag("session", session),
       ...args,
     ],
+    fromExecutable: executable !== undefined,
     env: childEnvironment(process.env, env),
     onUpdate(update) {
-      if (current !== undefined && update.type !== "appended") current = { ...current, ...update };
+      if (current !== undefined && update.type === "state") {
+        current = { ...current, state: update.state };
+      } else if (current !== undefined && update.type === "commands") {
+        current = { ...current, commands: update.commands };
+      }
       options.onUpdate?.(update);
     },
     onStderr: options.onStderr,

@@ -472,5 +472,13 @@ describe("taking and releasing a Session lock", () => {
       expect(mine.otherHolders()).toEqual({ count: 2, newest: orphan });
       expect(locks("33333333-3333-4333-8333-333333333333").otherHolders()?.count).toBe(3);
     });
+
+    it("takes an empty parent id for none", async () => {
+      const mine = locks(OURS, undefined, "");
+      await mine.acquire(sessionId);
+      await write("stranger", liveRecord({ parentId: "" }));
+
+      expect(mine.otherHolders()?.count).toBe(1);
+    });
   });
 });

@@ -498,7 +498,7 @@ export function createSessionLocks(options: SessionLocksOptions): SessionLocks {
         if (judged.state !== "held" || judged.owner === undefined) continue;
         const { owner } = judged;
         if (owner.instanceId === instanceId) continue;
-        if (parentId !== undefined && owner.parentId === parentId) continue;
+        if (parentId && owner.parentId === parentId) continue;
         if (!sameRepoRoot(owner.repoRoot, options.repoRoot, platform)) continue;
         holders.push(owner);
       } catch {}
