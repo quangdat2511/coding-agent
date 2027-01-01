@@ -346,4 +346,182 @@ describe("PackageManager install, remove, and list", () => {
     expect(commands.some((c) => c.argv.includes("missing-pkg@1.0.0"))).toBe(true);
     expect(result.notices.some((n) => n.toLowerCase().includes("not trusted"))).toBe(true);
   });
+
+  test("concurrent installs preserve both packages in Settings File", async () => {
+    const makeLauncher = () =>
+      createFakeLauncher(async (argv, cwd) => {
+        if (argv[1] === "add") {
+          const spec = argv[argv.length - 1] ?? "";
+          const name = spec.split("@")[0] ?? spec;
+          await Bun.sleep(15);
+          const pkgDir = join(cwd, "node_modules", name);
+          await mkdir(pkgDir, { recursive: true });
+          await writeFile(join(pkgDir, "package.json"), JSON.stringify({ name, version: "1.0.0" }));
+          return { exitCode: 0 };
+        }
+        return { exitCode: 0 };
+      }).launcher;
+
+    // Two separate managers loaded BEFORE either install runs (simulating two CLI processes).
+    const [settingsA, settingsB] = await Promise.all([
+      SettingsManager.create({ home, repoRoot }),
+      SettingsManager.create({ home, repoRoot }),
+    ]);
+    const managerA = new PackageManager({
+      codingAgentHome: home,
+      repoRoot,
+      launcher: makeLauncher(),
+      settings: settingsA,
+      isRepositoryTrusted: () => true,
+      env: {},
+    });
+    const managerB = new PackageManager({
+      codingAgentHome: home,
+      repoRoot,
+      launcher: makeLauncher(),
+      settings: settingsB,
+      isRepositoryTrusted: () => true,
+      env: {},
+    });
+
+    const [resA, resB] = await Promise.all([
+      managerA.install("npm:foo@1.0.0", { scope: "global" }),
+      managerB.install("npm:bar", { scope: "global" }),
+    ]);
+    expect(resA.ok).toBe(true);
+    expect(resB.ok).toBe(true);
+
+    const raw = JSON.parse(await readFile(join(home, "settings.json"), "utf8")) as {
+      packages: Array<{ source: string } | string>;
+    };
+    const sources = raw.packages.map((p) => (typeof p === "string" ? p : p.source));
+    expect(sources).toContain("npm:foo@1.0.0");
+    expect(sources).toContain("npm:bar");
+  });
+
+  test("install preserves unrelated malformed entries in Settings File", async () => {
+    await writeFile(
+      join(home, "settings.json"),
+      JSON.stringify({
+        packages: ["npm:bar", { source: "npm:baz", extensions: "oops" }, "my-typo"],
+      }),
+    );
+
+    const { launcher } = createFakeLauncher(async (argv, cwd) => {
+      if (argv[1] === "add") {
+        const pkgDir = join(cwd, "node_modules", "foo");
+        await mkdir(pkgDir, { recursive: true });
+        await writeFile(join(pkgDir, "package.json"), JSON.stringify({ name: "foo" }));
+      }
+      return { exitCode: 0 };
+    });
+
+    const settings = await SettingsManager.create({ home, repoRoot });
+    const manager = new PackageManager({
+      codingAgentHome: home,
+      repoRoot,
+      launcher,
+      settings,
+      isRepositoryTrusted: () => true,
+      env: {},
+    });
+
+    const installed = await manager.install("npm:foo@1.0.0", { scope: "global" });
+    expect(installed.ok).toBe(true);
+
+    const raw = JSON.parse(await readFile(join(home, "settings.json"), "utf8")) as {
+      packages: unknown[];
+    };
+    expect(raw.packages).toEqual([
+      "npm:bar",
+      { source: "npm:baz", extensions: "oops" },
+      "my-typo",
+      { source: "npm:foo@1.0.0" },
+    ]);
+  });
+
+  test("overwrite install rolls back npm and git to previous version when Settings write fails", async () => {
+    // 1. Existing npm package v1.0.0
+    const npmStore = join(home, "packages", "npm");
+    const npmPkgDir = join(npmStore, "node_modules", "upg");
+    await mkdir(npmPkgDir, { recursive: true });
+    await writeFile(
+      join(npmStore, "package.json"),
+      JSON.stringify({
+        name: "coding-agent-packages",
+        private: true,
+        dependencies: { upg: "1.0.0" },
+      }),
+    );
+    await writeFile(
+      join(npmPkgDir, "package.json"),
+      JSON.stringify({ name: "upg", version: "1.0.0" }),
+    );
+
+    // 2. Existing git package v1
+    const gitPkgDir = join(home, "packages", "git", "github.com", "acme", "upg-git");
+    await mkdir(join(gitPkgDir, ".git"), { recursive: true });
+    await writeFile(join(gitPkgDir, "version.txt"), "v1");
+
+    let npmReinstalledFromRestoredManifest = false;
+    const { launcher } = createFakeLauncher(async (argv, cwd) => {
+      if (argv[1] === "add") {
+        await writeFile(
+          join(cwd, "package.json"),
+          JSON.stringify({
+            name: "coding-agent-packages",
+            private: true,
+            dependencies: { upg: "2.0.0" },
+          }),
+        );
+        await writeFile(
+          join(cwd, "node_modules", "upg", "package.json"),
+          JSON.stringify({ name: "upg", version: "2.0.0" }),
+        );
+        return { exitCode: 0 };
+      }
+      if (argv[1] === "install") {
+        const manifest = JSON.parse(await readFile(join(cwd, "package.json"), "utf8")) as {
+          dependencies?: Record<string, string>;
+        };
+        if (manifest.dependencies?.upg === "1.0.0") {
+          npmReinstalledFromRestoredManifest = true;
+          await writeFile(
+            join(cwd, "node_modules", "upg", "package.json"),
+            JSON.stringify({ name: "upg", version: "1.0.0" }),
+          );
+        }
+        return { exitCode: 0 };
+      }
+      if (argv.includes("clone")) {
+        const dest = argv[argv.length - 1] ?? "";
+        await mkdir(join(dest, ".git"), { recursive: true });
+        await writeFile(join(dest, "version.txt"), "v2");
+        return { exitCode: 0 };
+      }
+      return { exitCode: 0 };
+    });
+
+    const settings = await SettingsManager.createReadOnly({ home });
+    const manager = new PackageManager({
+      codingAgentHome: home,
+      repoRoot,
+      launcher,
+      settings,
+      isRepositoryTrusted: () => true,
+      env: {},
+    });
+
+    const npmRes = await manager.install("npm:upg@2.0.0", { scope: "global" });
+    expect(npmRes.ok).toBe(false);
+    expect(npmReinstalledFromRestoredManifest).toBe(true);
+    const restoredNpmPkg = JSON.parse(await readFile(join(npmPkgDir, "package.json"), "utf8")) as {
+      version: string;
+    };
+    expect(restoredNpmPkg.version).toBe("1.0.0");
+
+    const gitRes = await manager.install("git:github.com/acme/upg-git", { scope: "global" });
+    expect(gitRes.ok).toBe(false);
+    expect(await readFile(join(gitPkgDir, "version.txt"), "utf8")).toBe("v1");
+  });
 });

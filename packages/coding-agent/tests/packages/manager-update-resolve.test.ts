@@ -137,15 +137,15 @@ describe("PackageManager update and resolve", () => {
       }),
     );
 
-    const { launcher } = createFakeLauncher(async (argv, cwd) => {
-      if (argv[1] === "update" && argv.includes("unpinned-pkg")) {
+    const { launcher, commands } = createFakeLauncher(async (argv, cwd) => {
+      if (argv[1] === "add" && argv.includes("unpinned-pkg@^1.0.0")) {
         await writeFile(
           join(cwd, "node_modules", "unpinned-pkg", "package.json"),
           JSON.stringify({ name: "unpinned-pkg", version: "1.1.0" }),
         );
         return { exitCode: 0 };
       }
-      if (argv[1] === "update" && argv.includes("broken-pkg")) {
+      if (argv[1] === "add" && argv.includes("broken-pkg@latest")) {
         return { exitCode: 1, stderr: "error: registry unreachable" };
       }
       return { exitCode: 0 };
@@ -169,6 +169,13 @@ describe("PackageManager update and resolve", () => {
     expect(byId.get("npm:unpinned-pkg")?.status).toBe("updated");
     expect(byId.get("npm:broken-pkg")?.status).toBe("failed");
     expect(byId.get(`local:${canonicalPathKey(localPkg)}`)?.status).toBe("local (skipped)");
+    // Unversioned npm package updates via `bun add <name>@latest`, ranged via `bun add <name>@<range>`.
+    expect(
+      commands.some((c) => c.argv[1] === "add" && c.argv.includes("unpinned-pkg@^1.0.0")),
+    ).toBe(true);
+    expect(commands.some((c) => c.argv[1] === "add" && c.argv.includes("broken-pkg@latest"))).toBe(
+      true,
+    );
 
     // Targeted pinned npm reports pinned (skipped) with install hint.
     const targeted = await manager.update({ source: "npm:pinned-pkg", scope: "global" });
@@ -195,7 +202,10 @@ describe("PackageManager update and resolve", () => {
     let maxActiveGitFetches = 0;
     let markerSeenDuringReset = false;
 
-    const { launcher } = createFakeLauncher(async (argv, cwd) => {
+    const { launcher, commands } = createFakeLauncher(async (argv, cwd) => {
+      if (argv.includes("rev-parse") && argv.includes("--show-toplevel")) {
+        return { exitCode: 0, stdout: `${cwd}\n` };
+      }
       if (argv.includes("rev-parse") && argv.includes("HEAD")) {
         return { exitCode: 0, stdout: "1111111111111111111111111111111111111111\n" };
       }
@@ -238,6 +248,140 @@ describe("PackageManager update and resolve", () => {
     // Markers removed after completion.
     for (const r of repos) {
       expect(existsSync(gitUpdateIncompleteMarker(join(gitBase, r)))).toBe(false);
+    }
+    // Unpinned git fetch explicitly targets remote `HEAD`.
+    expect(commands.some((c) => c.argv.includes("fetch") && c.argv.includes("HEAD"))).toBe(true);
+  });
+
+  test("git update reinstalls instead of resetting parent repo when package .git is missing", async () => {
+    // Package directory exists under repoRoot/.coding-agent/packages/git/... but has no `.git`.
+    const targetDir = join(
+      repoRoot,
+      ".coding-agent",
+      "packages",
+      "git",
+      "github.com",
+      "acme",
+      "lost-git",
+    );
+    await mkdir(targetDir, { recursive: true });
+    await writeFile(join(targetDir, "stale.txt"), "stale");
+    await mkdir(join(repoRoot, ".coding-agent"), { recursive: true });
+    await writeFile(
+      join(repoRoot, ".coding-agent", "settings.json"),
+      JSON.stringify({ packages: ["git:github.com/acme/lost-git"] }),
+    );
+
+    const { launcher, commands } = createFakeLauncher(async (argv) => {
+      if (argv.includes("clone")) {
+        const dest = argv[argv.length - 1] ?? "";
+        await mkdir(join(dest, ".git"), { recursive: true });
+        await writeFile(join(dest, "fresh.txt"), "fresh");
+        return { exitCode: 0 };
+      }
+      return { exitCode: 0 };
+    });
+
+    const settings = await SettingsManager.create({
+      home,
+      repoRoot,
+      trustGate: { evaluate: () => ({ allowed: true }) },
+    });
+    const manager = new PackageManager({
+      codingAgentHome: home,
+      repoRoot,
+      launcher,
+      settings,
+      isRepositoryTrusted: () => true,
+      env: {},
+    });
+
+    const result = await manager.update({ scope: "repository" });
+    expect(result.ok).toBe(true);
+    expect(commands.some((c) => c.argv.includes("reset"))).toBe(false);
+    expect(commands.some((c) => c.argv.includes("clone"))).toBe(true);
+    expect(existsSync(join(targetDir, "fresh.txt"))).toBe(true);
+  });
+
+  test("unpinned git update fetches remote HEAD (main) rather than an alphabetically earlier branch", async () => {
+    // Real git integration check: a bare repo with `aaa-feature` and default `HEAD -> main`.
+    const bare = join(root, "bare.git");
+    const work = join(root, "work");
+    const clone = join(root, "clone");
+    const run = (cmd: string[], cwd: string) => {
+      const res = Bun.spawnSync(cmd, {
+        cwd,
+        env: {
+          ...process.env,
+          GIT_AUTHOR_NAME: "Test",
+          GIT_AUTHOR_EMAIL: "test@example.com",
+          GIT_COMMITTER_NAME: "Test",
+          GIT_COMMITTER_EMAIL: "test@example.com",
+        },
+      });
+      if (!res.success) {
+        throw new Error(`${cmd.join(" ")} failed: ${res.stderr.toString()}`);
+      }
+      return res.stdout.toString().trim();
+    };
+
+    await mkdir(bare, { recursive: true });
+    await mkdir(work, { recursive: true });
+    await mkdir(clone, { recursive: true });
+    run(["git", "init", "--bare", "--initial-branch=main"], bare);
+    run(["git", "init", "--initial-branch=main"], work);
+    run(["git", "remote", "add", "origin", bare], work);
+    await writeFile(join(work, "branch.txt"), "main-v1");
+    run(["git", "add", "."], work);
+    run(["git", "commit", "-m", "v1"], work);
+    run(["git", "tag", "v1"], work);
+    run(["git", "push", "origin", "main", "v1"], work);
+
+    run(["git", "checkout", "-b", "aaa-feature"], work);
+    await writeFile(join(work, "branch.txt"), "aaa-feature");
+    run(["git", "commit", "-am", "aaa"], work);
+    run(["git", "push", "origin", "aaa-feature"], work);
+
+    run(["git", "checkout", "main"], work);
+    await writeFile(join(work, "branch.txt"), "main-v2");
+    run(["git", "commit", "-am", "main-v2"], work);
+    run(["git", "push", "origin", "main"], work);
+
+    // Simulate a repo originally created via `git init` + pinned fetch of `v1`.
+    run(["git", "init"], clone);
+    run(["git", "remote", "add", "origin", bare], clone);
+    run(["git", "fetch", "--depth", "1", "--no-tags", "origin", "v1"], clone);
+    run(["git", "checkout", "--detach", "FETCH_HEAD"], clone);
+
+    // Fetching explicit `origin HEAD` selects `main-v2`, not `aaa-feature`.
+    run(["git", "fetch", "--depth", "1", "--no-tags", "origin", "HEAD"], clone);
+    run(["git", "reset", "--hard", "FETCH_HEAD^{commit}"], clone);
+    expect(await Bun.file(join(clone, "branch.txt")).text()).toBe("main-v2");
+  });
+
+  test("update and remove not-found errors never leak query tokens from raw source", async () => {
+    const { launcher } = createFakeLauncher(() => ({ exitCode: 0 }));
+    const settings = await SettingsManager.create({ home, repoRoot });
+    const manager = new PackageManager({
+      codingAgentHome: home,
+      repoRoot,
+      launcher,
+      settings,
+      isRepositoryTrusted: () => true,
+      env: {},
+    });
+
+    const secretUrl = "https://git.corp/org/repo?private_token=SECRET123";
+    const updated = await manager.update({ source: secretUrl, scope: "global" });
+    expect(updated.ok).toBe(false);
+    expect(updated.message).not.toContain("SECRET123");
+    expect(updated.message).toContain("git:git.corp/org/repo");
+
+    const removed = await manager.remove(secretUrl, { scope: "global" });
+    expect(removed.ok).toBe(false);
+    if (!removed.ok) {
+      expect(removed.message).not.toContain("SECRET123");
+      expect(removed.message).toContain("git:git.corp/org/repo");
     }
   });
 

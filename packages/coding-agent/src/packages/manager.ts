@@ -13,9 +13,15 @@ import {
 } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { type ChildProcessLauncher, errnoOf, isOfflineEnv } from "@coding-agent/tools";
-import { messageOf, type Redact, redactPackageIdentity, withoutControls } from "../diagnostics.ts";
+import {
+  messageOf,
+  type Redact,
+  redactPackageIdentity,
+  sanitizeStage3,
+  withoutControls,
+} from "../diagnostics.ts";
 import { canonicalPathKey, isPathWithin } from "../extensions/path-key.ts";
-import type { SettingsManager } from "../settings/manager.ts";
+import { type SettingsManager, SettingsWriteError } from "../settings/manager.ts";
 import { repositoryPackagePaths } from "./detect.ts";
 import { applyPackageDeltaFilter, applyPackageFilter } from "./filter.ts";
 import { type AcquireStoreLockOptions, withPackageStoreLock } from "./lock.ts";
@@ -378,7 +384,7 @@ export class PackageManager {
     const redactedId = this.#redactedIdentity(source.canonicalIdentity);
 
     if (source.kind === "local") {
-      return await this.#installLocal(source, scope);
+      return await this.#installLocal(source, scope, options.signal);
     }
 
     if (offline && source.kind === "git") {
@@ -403,16 +409,21 @@ export class PackageManager {
         const existedBefore = this.#isInstalledSync(source, layout);
         let installedPath: string;
         let rollback: (() => Promise<void>) | undefined;
+        let commitCleanup: (() => Promise<void>) | undefined;
 
         if (source.kind === "npm") {
+          const lockfilePath = join(layout.npmDir, "bun.lock");
+          const prevPkgJson = await readFile(layout.packageJsonPath, "utf8").catch(() => undefined);
+          const prevLockfile = await readFile(lockfilePath, "utf8").catch(() => undefined);
+
           const result = await this.#installNpmToDisk(source, layout, {
             offline,
             signal: options.signal,
           });
           if (!result.ok) return result;
           installedPath = result.installedPath;
-          if (!existedBefore) {
-            rollback = async () => {
+          rollback = async () => {
+            if (!existedBefore) {
               await runBun({
                 launcher: this.#launcher,
                 subcommand: "remove",
@@ -425,24 +436,74 @@ export class PackageManager {
                 repoRoot: this.#repoRoot,
                 codingAgentHome: this.#codingAgentHome,
               });
-            };
-          }
+              return;
+            }
+            // Restore previous store manifest and lockfile, then reinstall the previous version.
+            if (prevPkgJson !== undefined) {
+              await writeFile(layout.packageJsonPath, prevPkgJson, "utf8");
+            }
+            if (prevLockfile !== undefined) {
+              await writeFile(lockfilePath, prevLockfile, "utf8");
+            } else {
+              await unlink(lockfilePath).catch(() => {});
+            }
+            const offlineRestore = await runBun({
+              launcher: this.#launcher,
+              subcommand: "install",
+              args: [],
+              cwd: layout.npmDir,
+              bunfigPath: layout.bunfigPath,
+              cacheDir: bunCacheDir(this.#codingAgentHome, this.#env),
+              offline: true,
+              platform: this.#platform,
+              redact: this.#redact,
+              repoRoot: this.#repoRoot,
+              codingAgentHome: this.#codingAgentHome,
+            });
+            if (!offlineRestore.ok && !offline) {
+              await runBun({
+                launcher: this.#launcher,
+                subcommand: "install",
+                args: [],
+                cwd: layout.npmDir,
+                bunfigPath: layout.bunfigPath,
+                cacheDir: bunCacheDir(this.#codingAgentHome, this.#env),
+                offline: false,
+                platform: this.#platform,
+                redact: this.#redact,
+                repoRoot: this.#repoRoot,
+                codingAgentHome: this.#codingAgentHome,
+              });
+            }
+          };
         } else {
           const result = await this.#installGitToDisk(source, layout, {
             offline,
             signal: options.signal,
+            deferBackupCleanup: true,
           });
           if (!result.ok) return result;
           installedPath = result.installedPath;
-          if (!existedBefore) {
-            rollback = async () => {
-              await removeDirWithRetries(installedPath, {
-                label: "git package directory",
+          const { backupDir } = result;
+          if (backupDir !== undefined) {
+            commitCleanup = async () => {
+              await removeDirWithRetries(backupDir, {
+                label: "previous git package directory",
                 platform: this.#platform,
               });
-              await this.#pruneEmptyParents(dirname(installedPath), layout.gitDir);
             };
           }
+          rollback = async () => {
+            await removeDirWithRetries(installedPath, {
+              label: "git package directory",
+              platform: this.#platform,
+            });
+            if (backupDir !== undefined && existsSync(backupDir)) {
+              await rename(backupDir, installedPath);
+            } else {
+              await this.#pruneEmptyParents(dirname(installedPath), layout.gitDir);
+            }
+          };
         }
 
         // Persist verbatim source to target Settings File only after disk install succeeds.
@@ -456,6 +517,10 @@ export class PackageManager {
             code: "settings_write_failed" as const,
             message: saved.message,
           };
+        }
+
+        if (commitCleanup !== undefined) {
+          await commitCleanup().catch(() => {});
         }
 
         return {
@@ -695,58 +760,37 @@ export class PackageManager {
     if (parsedCli.ok) candidateIdentities.add(parsedCli.source.canonicalIdentity);
     if (parsedScope.ok) candidateIdentities.add(parsedScope.source.canonicalIdentity);
 
-    const entries = this.#entriesFor(scope);
-    let matchedIndex = -1;
-    let matchedParsed: ParsedPackageSource | undefined;
-
-    for (const [index, entry] of entries.entries()) {
-      const parsedEntry = this.#parseSettingsEntry(entry.source, scope);
-      if (parsedEntry.ok && candidateIdentities.has(parsedEntry.source.canonicalIdentity)) {
-        matchedIndex = index;
-        matchedParsed = parsedEntry.source;
-        break;
-      }
-    }
-
-    if (matchedIndex === -1 || matchedParsed === undefined) {
-      const id = parsedCli.ok
-        ? this.#redactedIdentity(parsedCli.source.canonicalIdentity)
-        : rawSource;
-      return {
-        ok: false,
-        code: "not_found",
-        message: `Package ${id} is not configured in ${scope} scope.`,
-      };
-    }
-
-    const matchedEntry = entries[matchedIndex];
-    const isDelta = scope === "repository" && matchedEntry?.autoload === false;
-    const nextEntries = entries.filter((_, idx) => idx !== matchedIndex);
-
-    // Local packages and repository delta entries never touch managed disk stores.
-    if (matchedParsed.kind === "local" || isDelta) {
-      const saved = await this.#writeSettingsEntries(scope, nextEntries);
-      if (!saved.ok) {
-        return { ok: false, code: "settings_write_failed", message: saved.message };
-      }
-      return {
-        ok: true,
-        scope,
-        canonicalIdentity: matchedParsed.canonicalIdentity,
-      };
-    }
+    const redactedTarget = parsedCli.ok
+      ? this.#redactedIdentity(parsedCli.source.canonicalIdentity)
+      : parsedScope.ok
+        ? this.#redactedIdentity(parsedScope.source.canonicalIdentity)
+        : this.#redactedIdentity(sanitizeStage3(rawSource));
 
     const layout = this.#managedLayout(scope);
     const locked = await withPackageStoreLock(
       layout.lockDir,
       async () => {
-        // Settings-first removal (ADR 0030 §2.3).
-        const saved = await this.#writeSettingsEntries(scope, nextEntries);
-        if (!saved.ok) {
+        // Settings-first removal under both store lock and Settings lock (ADR 0030 §2.3),
+        // reading the fresh raw file from disk so concurrent writers and untouched entries are preserved.
+        const removedEntry = await this.#removeSettingsEntry(scope, candidateIdentities);
+        if (!removedEntry.ok) {
           return {
             ok: false as const,
-            code: "settings_write_failed" as const,
-            message: saved.message,
+            code: removedEntry.code,
+            message:
+              removedEntry.code === "not_found"
+                ? `Package ${redactedTarget} is not configured in ${scope} scope.`
+                : removedEntry.message,
+          };
+        }
+
+        const { matchedParsed, isDelta } = removedEntry;
+        // Local packages and repository delta entries never touch managed disk stores.
+        if (matchedParsed.kind === "local" || isDelta) {
+          return {
+            ok: true as const,
+            scope,
+            canonicalIdentity: matchedParsed.canonicalIdentity,
           };
         }
 
@@ -871,16 +915,23 @@ export class PackageManager {
     }
 
     let targetIdentities: ReadonlySet<string> | undefined;
+    let redactedTarget: string | undefined;
     if (options.source !== undefined) {
       const ids = new Set<string>();
       const cliParsed = this.#parseCliSource(
         options.source,
         scope === "repository" ? "repository" : "global",
       );
-      if (cliParsed.ok) ids.add(cliParsed.source.canonicalIdentity);
+      if (cliParsed.ok) {
+        ids.add(cliParsed.source.canonicalIdentity);
+        redactedTarget = this.#redactedIdentity(cliParsed.source.canonicalIdentity);
+      }
       for (const s of ["global", "repository"] as const) {
         const p = this.#parseSettingsEntry(options.source, s);
-        if (p.ok) ids.add(p.source.canonicalIdentity);
+        if (p.ok) {
+          ids.add(p.source.canonicalIdentity);
+          redactedTarget ??= this.#redactedIdentity(p.source.canonicalIdentity);
+        }
       }
       if (ids.size === 0) {
         return {
@@ -1068,12 +1119,13 @@ export class PackageManager {
     }
 
     if (options.source !== undefined && !matchedTarget && !aborted) {
+      const targetLabel = redactedTarget ?? this.#redactedIdentity(sanitizeStage3(options.source));
       return {
         ok: false,
         skippedOffline: false,
         aborted: false,
         code: "not_found",
-        message: `Package ${options.source} is not configured in ${scope} scope.`,
+        message: `Package ${targetLabel} is not configured in ${scope} scope.`,
         items,
         notices,
       };
@@ -1727,12 +1779,16 @@ export class PackageManager {
 
     const beforeVersion = await readVersion();
     const isInstalled = existsSync(npmPackageDir(layout.npmDir, source.name));
-    const spec = source.version !== undefined ? `${source.name}@${source.version}` : source.name;
+    // Always run `bun add <spec>` (defaulting unversioned specs to `@latest`) so updated ranges,
+    // moved dist-tags, and new majors declared in Settings are honored instead of sticking to the
+    // store's previous `package.json` range.
+    const spec =
+      source.version !== undefined ? `${source.name}@${source.version}` : `${source.name}@latest`;
 
     const run = await runBun({
       launcher: this.#launcher,
-      subcommand: isInstalled ? "update" : "add",
-      args: [isInstalled ? source.name : spec],
+      subcommand: "add",
+      args: [spec],
       cwd: layout.npmDir,
       bunfigPath: layout.bunfigPath,
       cacheDir: bunCacheDir(this.#codingAgentHome, this.#env),
@@ -1807,6 +1863,44 @@ export class PackageManager {
       codingAgentHome: this.#codingAgentHome,
     };
 
+    // Guard against a damaged package directory missing `.git`: without this check, git would walk
+    // up to an enclosing repository (such as the user's own repo) and `reset --hard` it.
+    let toplevelMatches = false;
+    if (existsSync(join(targetDir, ".git"))) {
+      const toplevel = await runGit({ ...gitCommon, args: ["rev-parse", "--show-toplevel"] });
+      if (toplevel.ok && toplevel.stdout.trim().length > 0) {
+        const [realTop, realTarget] = await Promise.all([
+          realpath(toplevel.stdout.trim()).catch(() => resolve(toplevel.stdout.trim())),
+          realpath(targetDir).catch(() => resolve(targetDir)),
+        ]);
+        toplevelMatches =
+          canonicalPathKey(realTop, this.#platform) ===
+          canonicalPathKey(realTarget, this.#platform);
+      }
+    }
+    if (!toplevelMatches) {
+      const res = await this.#installGitToDisk(source, layout, {
+        offline: false,
+        signal,
+        skipEnsureStore: true,
+      });
+      if (!res.ok) {
+        return {
+          scope,
+          canonicalIdentity: source.canonicalIdentity,
+          redactedIdentity: redactedId,
+          status: "failed",
+          message: res.message,
+        };
+      }
+      return {
+        scope,
+        canonicalIdentity: source.canonicalIdentity,
+        redactedIdentity: redactedId,
+        status: "updated",
+      };
+    }
+
     const headBefore = await runGit({ ...gitCommon, args: ["rev-parse", "HEAD"] });
     if (!headBefore.ok) {
       return {
@@ -1818,10 +1912,12 @@ export class PackageManager {
       };
     }
 
+    // Fetch explicit `HEAD` when unpinned so repos originally created via `git init` + pinned fetch
+    // still track the remote's default branch rather than the first branch alphabetically.
     const fetchArgs =
       source.ref !== undefined
         ? ["fetch", "--depth", "1", "--no-tags", "origin", source.ref]
-        : ["fetch", "--depth", "1", "--no-tags", "origin"];
+        : ["fetch", "--depth", "1", "--no-tags", "origin", "HEAD"];
     let fetched = await runGit({ ...gitCommon, args: fetchArgs });
     if (
       !fetched.ok &&
@@ -1989,22 +2085,52 @@ export class PackageManager {
   async #installLocal(
     source: ParsedLocalSource,
     scope: ManagedScope,
+    signal?: AbortSignal,
   ): Promise<PackageInstallResult> {
     const valid = await this.#validateLocalPath(source, scope);
     if (!valid.ok) return valid;
 
-    const persistedSource = this.#formatLocalSourceForScope(valid.resolvedPath, scope);
-    const saved = await this.#upsertSettingsEntry(scope, source.canonicalIdentity, persistedSource);
-    if (!saved.ok) {
-      return { ok: false, code: "settings_write_failed", message: saved.message };
+    const layout = this.#managedLayout(scope);
+    const locked = await withPackageStoreLock(
+      layout.lockDir,
+      async () => {
+        const persistedSource = this.#formatLocalSourceForScope(valid.resolvedPath, scope);
+        const saved = await this.#upsertSettingsEntry(
+          scope,
+          source.canonicalIdentity,
+          persistedSource,
+        );
+        if (!saved.ok) {
+          return {
+            ok: false as const,
+            code: "settings_write_failed" as const,
+            message: saved.message,
+          };
+        }
+        return {
+          ok: true as const,
+          scope,
+          source: persistedSource,
+          canonicalIdentity: source.canonicalIdentity,
+          installedPath: valid.realPath,
+        };
+      },
+      { ...this.#lockOptions, signal, platform: this.#platform },
+    );
+
+    if (!locked.ok) {
+      return {
+        ok: false,
+        code:
+          locked.code === "aborted"
+            ? "aborted"
+            : locked.code === "held"
+              ? "lock_held"
+              : "operation_failed",
+        message: locked.message,
+      };
     }
-    return {
-      ok: true,
-      scope,
-      source: persistedSource,
-      canonicalIdentity: source.canonicalIdentity,
-      installedPath: valid.realPath,
-    };
+    return locked.value;
   }
 
   async #validateLocalPath(
@@ -2095,9 +2221,10 @@ export class PackageManager {
       readonly offline: boolean;
       readonly signal?: AbortSignal;
       readonly skipEnsureStore?: boolean;
+      readonly deferBackupCleanup?: boolean;
     },
   ): Promise<
-    | { readonly ok: true; readonly installedPath: string }
+    | { readonly ok: true; readonly installedPath: string; readonly backupDir?: string }
     | { readonly ok: false; readonly code: PackageErrorCode; readonly message: string }
   > {
     try {
@@ -2229,14 +2356,18 @@ export class PackageManager {
         return { ok: false, code: "operation_failed", message: messageOf(error) };
       }
 
-      if (backupDir !== undefined) {
+      if (backupDir !== undefined && !options.deferBackupCleanup) {
         await removeDirWithRetries(backupDir, {
           label: "previous git package directory",
           platform: this.#platform,
         });
       }
       await unlink(gitUpdateIncompleteMarker(targetDir)).catch(() => {});
-      return { ok: true, installedPath: targetDir };
+      return {
+        ok: true,
+        installedPath: targetDir,
+        ...(backupDir !== undefined && options.deferBackupCleanup ? { backupDir } : {}),
+      };
     } catch (error) {
       await removeStagingDirWithRetries(stagingDir, { platform: this.#platform });
       return { ok: false, code: "operation_failed", message: messageOf(error) };
@@ -2273,29 +2404,41 @@ export class PackageManager {
     canonicalIdentity: string,
     persistedSource: string,
   ): Promise<{ readonly ok: true } | { readonly ok: false; readonly message: string }> {
-    const entries = this.#entriesFor(scope);
-    let found = false;
-    const nextEntries: PackageEntry[] = entries.map((entry) => {
-      const parsed = this.#parseSettingsEntry(entry.source, scope);
-      if (parsed.ok && parsed.source.canonicalIdentity === canonicalIdentity) {
-        found = true;
-        return { ...entry, source: persistedSource };
-      }
-      return entry;
-    });
-    if (!found) {
-      nextEntries.push({ source: persistedSource });
-    }
-    return await this.#writeSettingsEntries(scope, nextEntries);
-  }
-
-  async #writeSettingsEntries(
-    scope: ManagedScope,
-    entries: readonly PackageEntry[],
-  ): Promise<{ readonly ok: true } | { readonly ok: false; readonly message: string }> {
     const settingsScope = scope === "repository" ? "repo" : "global";
     try {
-      const outcome = await this.#settings.set("packages", entries, settingsScope);
+      const outcome = await this.#settings.updateKeyRaw("packages", settingsScope, (current) => {
+        if (current !== undefined && !Array.isArray(current)) {
+          throw new SettingsWriteError(
+            "invalid_value",
+            "packages must be an array in the Settings File.",
+          );
+        }
+        const rawList: unknown[] = current === undefined ? [] : [...current];
+        let found = false;
+        const nextList = rawList.map((rawEntry) => {
+          const rawSource =
+            typeof rawEntry === "string"
+              ? rawEntry
+              : rawEntry !== null &&
+                  typeof rawEntry === "object" &&
+                  !Array.isArray(rawEntry) &&
+                  typeof (rawEntry as Record<string, unknown>).source === "string"
+                ? ((rawEntry as Record<string, unknown>).source as string)
+                : undefined;
+          if (rawSource === undefined) return rawEntry;
+          const parsed = this.#parseSettingsEntry(rawSource, scope);
+          if (parsed.ok && parsed.source.canonicalIdentity === canonicalIdentity) {
+            found = true;
+            if (typeof rawEntry === "string") return persistedSource;
+            return { ...(rawEntry as Record<string, unknown>), source: persistedSource };
+          }
+          return rawEntry;
+        });
+        if (!found) {
+          nextList.push({ source: persistedSource });
+        }
+        return nextList;
+      });
       if (!outcome.persisted) {
         const errors = this.#settings.drainErrors();
         const latest = errors[errors.length - 1]?.message;
@@ -2307,6 +2450,81 @@ export class PackageManager {
       return { ok: true };
     } catch (error) {
       return { ok: false, message: messageOf(error) };
+    }
+  }
+
+  async #removeSettingsEntry(
+    scope: ManagedScope,
+    candidateIdentities: ReadonlySet<string>,
+  ): Promise<
+    | {
+        readonly ok: true;
+        readonly matchedParsed: ParsedPackageSource;
+        readonly isDelta: boolean;
+      }
+    | {
+        readonly ok: false;
+        readonly code: "not_found" | "settings_write_failed";
+        readonly message: string;
+      }
+  > {
+    const settingsScope = scope === "repository" ? "repo" : "global";
+    let matchedParsed: ParsedPackageSource | undefined;
+    let isDelta = false;
+    try {
+      const outcome = await this.#settings.updateKeyRaw("packages", settingsScope, (current) => {
+        if (current !== undefined && !Array.isArray(current)) {
+          throw new SettingsWriteError(
+            "invalid_value",
+            "packages must be an array in the Settings File.",
+          );
+        }
+        const rawList: unknown[] = current === undefined ? [] : [...current];
+        let matchedIndex = -1;
+        for (const [index, rawEntry] of rawList.entries()) {
+          const rawSource =
+            typeof rawEntry === "string"
+              ? rawEntry
+              : rawEntry !== null &&
+                  typeof rawEntry === "object" &&
+                  !Array.isArray(rawEntry) &&
+                  typeof (rawEntry as Record<string, unknown>).source === "string"
+                ? ((rawEntry as Record<string, unknown>).source as string)
+                : undefined;
+          if (rawSource === undefined) continue;
+          const parsed = this.#parseSettingsEntry(rawSource, scope);
+          if (parsed.ok && candidateIdentities.has(parsed.source.canonicalIdentity)) {
+            matchedIndex = index;
+            matchedParsed = parsed.source;
+            isDelta =
+              scope === "repository" &&
+              rawEntry !== null &&
+              typeof rawEntry === "object" &&
+              !Array.isArray(rawEntry) &&
+              (rawEntry as Record<string, unknown>).autoload === false;
+            break;
+          }
+        }
+        if (matchedIndex === -1) {
+          throw new SettingsWriteError("invalid_value", "package_not_found");
+        }
+        return rawList.filter((_, index) => index !== matchedIndex);
+      });
+      if (!outcome.persisted || matchedParsed === undefined) {
+        const errors = this.#settings.drainErrors();
+        const latest = errors[errors.length - 1]?.message;
+        return {
+          ok: false,
+          code: "settings_write_failed",
+          message: latest ?? `Failed to persist packages to ${scope} settings.`,
+        };
+      }
+      return { ok: true, matchedParsed, isDelta };
+    } catch (error) {
+      if (error instanceof SettingsWriteError && error.message === "package_not_found") {
+        return { ok: false, code: "not_found", message: "Package not found." };
+      }
+      return { ok: false, code: "settings_write_failed", message: messageOf(error) };
     }
   }
 
