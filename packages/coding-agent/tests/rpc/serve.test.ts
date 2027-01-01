@@ -548,6 +548,53 @@ describe("the end", () => {
     expect(await program.replyTo(last)).toMatchObject(stopping);
   });
 
+  it("comes with /quit, whose reply is sent first", async () => {
+    let endings = 0;
+    const program = await openedProgram({}, { onEnding: () => endings++ });
+    const quit = program.send("session.submit", submit("/quit"));
+    expect(await program.ended).toMatchObject({ outcome: "closed" });
+    expect(await program.replyTo(quit)).toHaveProperty("result");
+    expect(program.calls).toContain("closed");
+    expect(endings).toBe(1);
+  });
+
+  it("comes with an abort, which cancels the run while the input stays open", async () => {
+    const stop = new AbortController();
+    const program = await openedProgram({}, { signal: stop.signal });
+    await program.request("session.submit", submit("Fix it"));
+    await openApproval(program);
+    stop.abort("SIGTERM");
+    expect(await program.ended).toMatchObject({ outcome: "closed" });
+    expect(program.calls).toContain("dispatch:cancel");
+  });
+
+  it("comes at once with an abort before the opening", async () => {
+    const program = startProgram({
+      open: async () => sessionWith().session,
+      signal: AbortSignal.abort("SIGTERM"),
+    });
+    expect(await program.ended).toEqual({ outcome: "never_opened" });
+  });
+
+  it("is told as soon as the input ends, while the Session still opens", async () => {
+    let endings = 0;
+    const { session } = sessionWith();
+    const gate = Promise.withResolvers<void>();
+    const program = startProgram({
+      open: async () => {
+        await gate.promise;
+        return session;
+      },
+      onEnding: () => endings++,
+    });
+    program.send("initialize", INITIALIZE);
+    const ended = program.end();
+    await waitFor(() => endings === 1, "the ending to be told");
+    gate.resolve();
+    expect(await ended).toMatchObject({ outcome: "closed" });
+    expect(endings).toBe(1);
+  });
+
   it("closes the Session when the output fails, and fails with the same error", async () => {
     const { session, calls } = sessionWith();
     const broken = new Error("EPIPE");

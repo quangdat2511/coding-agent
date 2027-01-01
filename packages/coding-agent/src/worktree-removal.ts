@@ -1,4 +1,5 @@
 import { realpath, stat } from "node:fs/promises";
+import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { errnoOf } from "@coding-agent/tools";
 import { messageOf } from "./diagnostics.ts";
@@ -13,6 +14,7 @@ import {
   nodeHostProbes,
   nodeLockFiles,
   PROCESS_INSTANCE_ID,
+  shownPath,
 } from "./session-lock.ts";
 import { repoRootKey } from "./sessions-folder.ts";
 import type { Git } from "./worktree.ts";
@@ -90,6 +92,13 @@ export type CleanupResult =
     }
   | { readonly removed: false; readonly reason: KeepReason };
 
+export interface ClosedWorktree {
+  readonly name: string;
+  readonly path: string;
+  // What cleanup did (ADR 0009 §6.8). Left out when the Worktree was kept without a look.
+  readonly cleanup?: CleanupResult;
+}
+
 // The line printed after the TUI closes, in place of the resume line (§6.8, §9.7).
 export function cleanupLine(
   result: CleanupResult,
@@ -108,6 +117,13 @@ export function cleanupLine(
     `${keepReasonText(result.reason)}. Resume: coding-agent --worktree ${name} --continue`
   );
 }
+
+export const closedWorktreeLine = (worktree: ClosedWorktree | undefined): string | undefined =>
+  worktree?.cleanup &&
+  cleanupLine(worktree.cleanup, {
+    name: worktree.name,
+    shownPath: shownPath(worktree.path, homedir()),
+  });
 
 // The guard of the Worktree at `path`, beside it in its `<folder>`.
 export const removalGuardPath = (worktreePath: string): string =>

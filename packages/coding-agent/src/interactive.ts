@@ -1,14 +1,8 @@
-import { homedir } from "node:os";
 import { renderTui } from "@coding-agent/tui";
 import { diagnostic } from "./diagnostics.ts";
 import type { ExitCode } from "./exit-codes.ts";
 import { type ReadKeybindingsText, readKeybindingsFile } from "./keybindings-file.ts";
-import {
-  type ClosedWorktree,
-  type ComposedSession,
-  type OpenSessionOptions,
-  openSession,
-} from "./open-session.ts";
+import { type ComposedSession, type OpenSessionOptions, openSession } from "./open-session.ts";
 import { prefetchManagedBinaries } from "./prefetch.ts";
 import type { ProviderDirectoryStartup } from "./provider-directory.ts";
 import {
@@ -18,10 +12,9 @@ import {
   type ResourceDiagnosticInput,
 } from "./resource-diagnostics.ts";
 import { resumeLine } from "./session-by-id.ts";
-import { shownPath } from "./session-lock.ts";
 import { codingAgentHome } from "./sessions-folder.ts";
 import { type AttachOptions, attachTui, type RenderTui } from "./tui-adapter.ts";
-import { cleanupLine } from "./worktree-removal.ts";
+import { closedWorktreeLine } from "./worktree-removal.ts";
 
 // The interactive path (ADR 0009 §7): the Full-screen TUI as the Client of the Session that
 // `openSession` builds. What belongs to the terminal is here: the check that there is one, the
@@ -89,7 +82,8 @@ export async function runInteractiveWithDirectory(
   if (!session.ok) {
     if (session.code === "cancelled") return 130;
     stderr(diagnostic(session.message));
-    if (session.worktree !== undefined) stderr(diagnostic(worktreeLine(session.worktree)));
+    const line = closedWorktreeLine(session.worktree);
+    if (line !== undefined) stderr(diagnostic(line));
     return 2;
   }
 
@@ -108,10 +102,8 @@ export async function runInteractiveWithDirectory(
     const line = resumeLine(home, current.folder, current);
     if (line !== undefined) options.stdout(`${line}\n`);
   }
-  const { worktree } = await session.close();
-  if (worktree?.cleanup !== undefined) {
-    options.stdout(`${worktreeLine({ ...worktree, cleanup: worktree.cleanup })}\n`);
-  }
+  const line = closedWorktreeLine((await session.close()).worktree);
+  if (line !== undefined) options.stdout(`${line}\n`);
   return code;
 }
 
@@ -137,9 +129,6 @@ function createKeyTableDiagnostics() {
     },
   };
 }
-
-const worktreeLine = ({ name, path, cleanup }: Required<ClosedWorktree>): string =>
-  cleanupLine(cleanup, { name, shownPath: shownPath(path, homedir()) });
 
 async function runTui(
   session: ComposedSession,

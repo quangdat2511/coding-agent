@@ -46,11 +46,16 @@ export async function withTemporaryDirectory<T>(
   // Canonicalize via realpath so macOS (/var -> /private/var) and Windows short TEMP paths
   // match realpath() / require.cache keys consistently across tests.
   const directory = await realpath(await mkdtemp(join(tmpdir(), "coding-agent-test-")));
+  let result: T;
   try {
-    return await body(directory);
-  } finally {
-    await removeDirectory(directory);
+    result = await body(directory);
+  } catch (error) {
+    // A process that a failed test left can hold the directory on Windows, and would hide the error.
+    await removeDirectory(directory).catch(() => undefined);
+    throw error;
   }
+  await removeDirectory(directory);
+  return result;
 }
 
 interface ChildEnv {
