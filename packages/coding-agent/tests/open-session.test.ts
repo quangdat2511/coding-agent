@@ -489,6 +489,42 @@ describe("a Session in a Worktree of its own", () => {
   });
 });
 
+describe("another Coding Agent on the same Repository Root", () => {
+  it.each<{ how: string; args: NonNullable<Overrides["args"]> }>([
+    { how: "a new Session", args: {} },
+    { how: "--continue", args: { continueLatest: true } },
+    { how: "--session", args: { session: { id: SESSION_ID, anyRoot: true } } },
+  ])("is told of with $how, unless it has the same parent", async ({ args }) => {
+    const folder = sessionsFolder(agentHome, repoRoot);
+    await writeSessionLines(folder, SESSION_ID, [
+      headerLine(SESSION_ID, repoRoot),
+      promptLine(),
+      ...runLines("run-1", "fix login redirect", "11:00"),
+    ]);
+    await writeLockOf(folder, repoRoot, "sibling", { parentId: "parent-1" });
+    const noticesWith = async (parentId?: string) => {
+      const session = await opened({
+        args,
+        newSessionId: () => NEW_ID,
+        ...(parentId === undefined ? {} : { parentId }),
+      });
+      const notices: string[] = [];
+      session.controller.subscribe((update) => {
+        if (update.type !== "opened") return;
+        for (const entry of update.log) {
+          if (entry.type === "session_notice") notices.push(entry.text);
+        }
+      });
+      await session.close();
+      return notices.filter((notice) => notice.startsWith("Another Coding Agent is running"));
+    };
+
+    expect(await noticesWith("parent-1")).toEqual([]);
+    expect(await noticesWith("parent-2")).toHaveLength(1);
+    expect(await noticesWith()).toHaveLength(1);
+  });
+});
+
 describe("a refusal", () => {
   it("comes from the Client before anything is locked or created", async () => {
     await initRepository(repoRoot);

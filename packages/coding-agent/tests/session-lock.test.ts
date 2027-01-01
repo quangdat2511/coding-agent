@@ -14,6 +14,7 @@ import {
   nodeHostProbes,
   nodeLockFiles,
   otherHoldersNotice,
+  parseLockRecord,
   shownPath,
   UNWRITTEN_LOCK_GRACE_MS,
   unsavedSessionsNotice,
@@ -170,12 +171,13 @@ describe("taking and releasing a Session lock", () => {
 
   const folder = () => sessionsFolder(home, root);
   const lockPath = (id: string) => join(folder(), `${id}.lock`);
-  const locks = (instanceId = OURS, files?: LockFiles) =>
+  const locks = (instanceId = OURS, files?: LockFiles, parentId?: string) =>
     createSessionLocks({
       home,
       repoRoot: root,
       instanceId,
       ...(files === undefined ? {} : { files }),
+      ...(parentId === undefined ? {} : { parentId }),
     });
   const sessionId = "0b8f7a2e-4c1d-4e5f-9a6b-7c8d9e0f1a2b";
   const bootTime = nodeHostProbes.bootTime();
@@ -201,6 +203,14 @@ describe("taking and releasing a Session lock", () => {
       acquiredAt: expect.any(Number),
     });
     expect(Math.abs(written.bootTime - nodeHostProbes.bootTime())).toBeLessThan(5_000);
+  });
+
+  it("adds the id of the parent to the record, whose schema version stays 1", async () => {
+    await locks(OURS, undefined, "parent-1").acquire(sessionId);
+
+    const written = await Bun.file(lockPath(sessionId)).text();
+    expect(JSON.parse(written)).toMatchObject({ schemaVersion: 1, parentId: "parent-1" });
+    expect(parseLockRecord(written)).toMatchObject({ parentId: "parent-1" });
   });
 
   it.skipIf(noModeBits)("creates the folder 0700 and the lock 0600", async () => {
@@ -448,6 +458,19 @@ describe("taking and releasing a Session lock", () => {
         count: 3,
         newest: liveRecord({ instanceId: "b", acquiredAt: 30 }),
       });
+    });
+
+    it("passes over the children of its own parent, and nobody else", async () => {
+      const mine = locks(OURS, undefined, "parent-1");
+      await mine.acquire(sessionId);
+      await write("sibling", liveRecord({ parentId: "parent-1", acquiredAt: 30 }));
+      expect(mine.otherHolders()).toBeUndefined();
+
+      const orphan = liveRecord({ instanceId: "b", acquiredAt: 20 });
+      await write("orphan", orphan);
+      await write("cousin", liveRecord({ parentId: "parent-2", acquiredAt: 10 }));
+      expect(mine.otherHolders()).toEqual({ count: 2, newest: orphan });
+      expect(locks("33333333-3333-4333-8333-333333333333").otherHolders()?.count).toBe(3);
     });
   });
 });

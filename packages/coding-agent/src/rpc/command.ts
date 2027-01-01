@@ -33,7 +33,7 @@ export async function runRpc(
   if (isTerminal) stderr(EXPECTS_PROGRAM);
   let opened: ComposedSession | SessionRefusal | undefined;
 
-  async function open({ dialogs }: InitializeParams) {
+  async function open({ dialogs, parentId }: InitializeParams) {
     opened = await openSession(
       {
         ...options,
@@ -42,6 +42,7 @@ export async function runRpc(
         switchesSessions: false,
         onProgress: (message) => stderr(`${message}\n`),
         waitForMcp: { signIn: true },
+        ...(parentId === undefined ? {} : { parentId }),
       },
       startup,
     );

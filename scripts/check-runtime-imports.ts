@@ -18,6 +18,7 @@ const SIBLING_PACKAGE = /^@coding-agent\//;
 const RENDERER = /^(?:ink|react)(?:\/|$)/;
 const TUI_MAIN_ENTRY = /^@coding-agent\/tui$/;
 const MCP_CLIENT = /^@modelcontextprotocol\//;
+const NOT_A_NODE_MODULE = /^(?!node:)/;
 
 const leafPackage = (name: string): RuntimeImportEntry => ({
   name: `@coding-agent/${name}`,
@@ -80,6 +81,13 @@ export const RUNTIME_IMPORT_ENTRIES: readonly RuntimeImportEntry[] = [
     name: "coding-agent rpc path",
     path: "packages/coding-agent/src/rpc/command.ts",
     forbidden: [TUI_MAIN_ENTRY, RENDERER],
+  },
+  {
+    name: "@coding-agent/coding-agent/sdk",
+    path: "packages/coding-agent/src/sdk/index.ts",
+    // The Bun target turns an import of "bun" into a read of `globalThis.Bun`.
+    target: "browser",
+    forbidden: [NOT_A_NODE_MODULE],
   },
   // ADR 0022 §9: standalone bug-report path loads no TUI, child process, or network modules.
   {
