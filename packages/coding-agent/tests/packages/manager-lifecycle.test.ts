@@ -124,6 +124,7 @@ describe("PackageManager install, remove, and list", () => {
       launcher,
       settings,
       isRepositoryTrusted: () => true,
+      env: {},
     });
 
     const installed = await manager.install("npm:@org/tool@1.2.3", { scope: "global" });
@@ -173,6 +174,7 @@ describe("PackageManager install, remove, and list", () => {
       launcher,
       settings,
       isRepositoryTrusted: () => false,
+      env: {},
     });
 
     const result = await manager.install("npm:rollback-pkg@1.0.0", { scope: "global" });
@@ -199,6 +201,7 @@ describe("PackageManager install, remove, and list", () => {
       launcher,
       settings,
       isRepositoryTrusted: () => true,
+      env: {},
     });
 
     const installed = await manager.install("./tools/my-ext", { scope: "repository" });
@@ -241,6 +244,7 @@ describe("PackageManager install, remove, and list", () => {
       launcher,
       settings,
       isRepositoryTrusted: () => true,
+      env: {},
     });
 
     const removed = await manager.remove("npm:shared-pkg", { scope: "repository" });
@@ -276,6 +280,7 @@ describe("PackageManager install, remove, and list", () => {
       launcher,
       settings,
       isRepositoryTrusted: () => true,
+      env: {},
     });
 
     const installed = await manager.install("git:github.com/acme/plugin", { scope: "global" });
@@ -333,6 +338,7 @@ describe("PackageManager install, remove, and list", () => {
       launcher,
       settings,
       isRepositoryTrusted: () => false,
+      env: {},
     });
 
     const result = await manager.installDeclared({ scope: "all" });

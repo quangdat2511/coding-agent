@@ -157,6 +157,7 @@ describe("PackageManager update and resolve", () => {
       launcher,
       settings,
       isRepositoryTrusted: () => true,
+      env: {},
     });
 
     // Bulk update continues past broken-pkg and reports partial failure.
@@ -223,6 +224,7 @@ describe("PackageManager update and resolve", () => {
       launcher,
       settings,
       isRepositoryTrusted: () => true,
+      env: {},
     });
 
     const result = await manager.update({ scope: "global" });
@@ -273,6 +275,7 @@ describe("PackageManager update and resolve", () => {
       launcher,
       settings,
       isRepositoryTrusted: () => true,
+      env: {},
     });
 
     const resolved = await manager.resolve({ mode: "startup" });
@@ -308,6 +311,7 @@ describe("PackageManager update and resolve", () => {
       launcher,
       settings,
       isRepositoryTrusted: () => true,
+      env: {},
     });
 
     const resolved = await manager.resolve({ mode: "startup" });
