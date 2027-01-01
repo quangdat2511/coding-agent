@@ -5212,6 +5212,7 @@
         "cancelled",
         "client_refused",
         "invalid_root",
+        "invalid_mcp",
         "session_unavailable",
         "worktree_failed",
         "model_unavailable",

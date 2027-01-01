@@ -61,7 +61,13 @@ python3 packages/coding-agent/examples/rpc.py "say what this repository does" di
   that `--session` can reopen.
 - One process holds one Session. For several Sessions, start several processes.
 - **Every Session starts its own MCP Servers**, and a run waits until each has connected or failed.
-  `--no-mcp` leaves them out.
+  `--no-mcp` leaves them out. `initialize` also accepts optional `mcpServers` with literal values
+  (no `${VAR}` expansion): on an equal name the program's entry replaces the whole entry from the
+  MCP Configuration Files, starts without Project Trust, lasts across `/reload`, is never saved, and
+  cannot be toggled by `/mcp enable` or `/mcp disable`. With `--no-mcp` or a replaced `builtin:mcp`,
+  those servers are ignored with one notice. Values of `env` and `headers` are never saved, logged,
+  or put on a command line, and secret-looking `env` values and non-harmless header values of 8
+  characters or more are redacted.
 - From Node.js or Bun on Windows, start it with `detached: true`. Otherwise it ends together with
   your program and saves nothing.
 

@@ -5,6 +5,7 @@ import {
   type OptionalParamsAction,
   RPC_PROTOCOL_VERSION,
   type RpcAction,
+  type RpcMcpServers,
   type RpcParams,
   type RpcResults,
   type RpcState,
@@ -29,6 +30,8 @@ export interface StartSessionOptions {
   readonly args?: readonly string[];
   /** Sends the saved entries of a resumed Session to `onUpdate` before `startSession` returns. */
   readonly history?: boolean;
+  /** MCP Servers passed to the Session with literal values (no `${VAR}` expansion). */
+  readonly mcpServers?: RpcMcpServers;
   /** Stops the start. It does nothing once `startSession` has returned. */
   readonly signal?: AbortSignal;
   readonly onUpdate?: (update: RpcUpdate) => void;
@@ -73,7 +76,17 @@ async function unlessAborted<T>(work: Promise<T>, signal: AbortSignal | undefine
 }
 
 export async function startSession(options: StartSessionOptions = {}): Promise<Session> {
-  const { repoRoot, model, session, env, executable, args = [], history = false, signal } = options;
+  const {
+    repoRoot,
+    model,
+    session,
+    env,
+    executable,
+    args = [],
+    history = false,
+    mcpServers,
+    signal,
+  } = options;
   if (signal?.aborted) throw startCancelled(signal);
 
   let current: InitializeResult | undefined;
@@ -108,6 +121,7 @@ export async function startSession(options: StartSessionOptions = {}): Promise<S
         dialogs: false,
         history,
         parentId: PARENT_ID,
+        ...(mcpServers === undefined ? {} : { mcpServers }),
       }),
       signal,
     );

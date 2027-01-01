@@ -40,6 +40,47 @@ export type RpcAction = keyof ExposedActions;
 export type RpcMethod = "initialize" | RpcAction;
 export type RpcId = string | number;
 
+export type RpcMcpProtocolPreference = "auto" | "2026-07-28";
+export type RpcMcpOAuthClientRegistration = "auto" | "dcr" | "cimd";
+
+export interface RpcMcpOAuthConfig {
+  readonly clientId?: string;
+  readonly clientSecret?: string;
+  readonly scopes?: readonly string[];
+  /** @asType integer */
+  readonly callbackPort?: number;
+  readonly callbackUrl?: string;
+  readonly clientMetadataUrl?: string;
+  readonly authServerMetadataUrl?: string;
+  readonly clientRegistration?: RpcMcpOAuthClientRegistration;
+}
+
+interface RpcMcpServerShared {
+  readonly enabled?: boolean;
+  readonly timeout?: number;
+  readonly connectTimeout?: number;
+  readonly protocol?: RpcMcpProtocolPreference;
+  readonly description?: string;
+}
+
+export interface RpcMcpStdioServerConfig extends RpcMcpServerShared {
+  readonly type?: "stdio";
+  readonly command: string;
+  readonly args?: readonly string[];
+  readonly env?: Readonly<Record<string, string>>;
+  readonly cwd?: string;
+}
+
+export interface RpcMcpHttpServerConfig extends RpcMcpServerShared {
+  readonly type?: "http" | "streamable-http";
+  readonly url: string;
+  readonly headers?: Readonly<Record<string, string>>;
+  readonly oauth?: RpcMcpOAuthConfig;
+}
+
+export type RpcMcpServerConfig = RpcMcpStdioServerConfig | RpcMcpHttpServerConfig;
+export type RpcMcpServers = Readonly<Record<string, RpcMcpServerConfig>>;
+
 export interface InitializeParams {
   /** @asType integer */
   readonly protocolVersion: number;
@@ -47,6 +88,7 @@ export interface InitializeParams {
   readonly dialogs: boolean;
   readonly history?: boolean;
   readonly parentId?: string;
+  readonly mcpServers?: RpcMcpServers;
 }
 
 export interface InitializeResult {

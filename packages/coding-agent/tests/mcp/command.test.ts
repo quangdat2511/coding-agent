@@ -9,6 +9,7 @@ import {
   type McpLoginPrompts,
   type McpServerView,
 } from "../../src/mcp/command.ts";
+import { finalizeClientMcpServers, parseClientMcpServers } from "../../src/mcp/config.ts";
 import type { McpOAuthLoginResult } from "../../src/mcp/oauth-callback.ts";
 import { noticeCodeOf } from "../../src/notice-codes.ts";
 import {
@@ -625,5 +626,51 @@ describe("/mcp login where the Client cannot show a text field", () => {
 
     expect(given[0]?.promptForRedirectUrl).toBeUndefined();
     expect(inputs()).toBe(0);
+  });
+});
+
+describe("client MCP servers in /mcp", () => {
+  it("refuses /mcp enable and /mcp disable and hides them from the hub and completions", async () => {
+    const parsed = parseClientMcpServers({
+      shared: { command: "fake-mcp", enabled: true },
+      off_client: { command: "fake-mcp", enabled: false },
+    });
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    const clientServers = finalizeClientMcpServers(parsed.entries);
+
+    const mcp = await open({
+      servers: { shared: fakeServer({ tools: [tool("t")] }), off_client: fakeServer() },
+      globalConfig: { shared: stdio({ enabled: true }) },
+      extension: { clientServers },
+    });
+
+    await mcp.run("disable shared");
+    await mcp.run("disable shared --global");
+    await mcp.run("enable off_client");
+    await mcp.run("reconnect off_client");
+    expect(mcp.notices).toEqual([
+      'warning: MCP server "shared" came from the editor or program, so it cannot be disabled.',
+      'warning: MCP server "shared" came from the editor or program, so it cannot be disabled.',
+      'warning: MCP server "off_client" came from the editor or program, so it cannot be enabled.',
+      'warning: MCP server "off_client" is disabled and came from the editor or program, so it cannot be enabled.',
+    ]);
+    // The Global file with the same name must stay untouched.
+    expect(await serversIn(mcp.globalPath)).toEqual({
+      shared: { command: "fake-mcp", enabled: true },
+    });
+
+    expect(await mcp.complete("disable ")).toEqual([]);
+    expect(await mcp.complete("enable ")).toEqual([]);
+
+    const done = mcp.run("");
+    await mcp.answer("shared");
+    const dialog = await mcp.dialog();
+    await mcp.answer(null);
+    await done;
+    expect(dialog.kind === "select" ? dialog.options.map(({ label }) => label) : []).toEqual([
+      "Inspect",
+      "Reconnect",
+    ]);
   });
 });

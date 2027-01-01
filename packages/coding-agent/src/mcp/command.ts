@@ -75,6 +75,10 @@ type Subcommand = "list" | ServerSubcommand;
 
 const LIST_DESCRIPTION = "Show every MCP server and its actions";
 
+export function clientManagedServerMessage(name: string, action: "enable" | "disable"): string {
+  return `MCP server "${name}" came from the editor or program, so it cannot be ${action}d.`;
+}
+
 // In the order that the hub and the completions show them.
 const SERVER_SUBCOMMANDS: Readonly<Record<ServerSubcommand, ServerSubcommandInfo>> = {
   status: {
@@ -94,14 +98,14 @@ const SERVER_SUBCOMMANDS: Readonly<Record<ServerSubcommand, ServerSubcommandInfo
     label: "Enable",
     verb: "enable",
     takesScope: true,
-    applies: ({ enabled }) => !enabled,
+    applies: ({ enabled, source }) => !enabled && source.winning !== "client",
   },
   disable: {
     description: "Disable and disconnect a server",
     label: "Disable",
     verb: "disable",
     takesScope: true,
-    applies: ({ enabled }) => enabled,
+    applies: ({ enabled, source }) => enabled && source.winning !== "client",
   },
   login: {
     description: "Sign in to a server with OAuth",
@@ -205,8 +209,17 @@ export function createMcpCommand(port: McpCommandPort): ExtensionCommandOptions 
 
   // Why a server that the person named cannot take the subcommand.
   function refusal(subcommand: ServerSubcommand, server: McpServerView): string | undefined {
+    if (
+      (subcommand === "enable" || subcommand === "disable") &&
+      server.source.winning === "client"
+    ) {
+      return clientManagedServerMessage(server.name, subcommand);
+    }
     if (SERVER_SUBCOMMANDS[subcommand].applies(server)) return undefined;
     if (subcommand === "reconnect") {
+      if (server.source.winning === "client") {
+        return `MCP server "${server.name}" is disabled and came from the editor or program, so it cannot be enabled.`;
+      }
       return `MCP server "${server.name}" is disabled. Run /mcp enable ${server.name} first.`;
     }
     if (subcommand === "login" || subcommand === "logout") {

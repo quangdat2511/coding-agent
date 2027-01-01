@@ -529,10 +529,152 @@
         },
         "parentId": {
           "type": "string"
+        },
+        "mcpServers": {
+          "$ref": "#/definitions/RpcMcpServers"
         }
       },
       "required": ["protocolVersion", "client", "dialogs"],
       "additionalProperties": false
+    },
+    "RpcMcpServers": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/definitions/RpcMcpServerConfig"
+      }
+    },
+    "RpcMcpServerConfig": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/RpcMcpStdioServerConfig"
+        },
+        {
+          "$ref": "#/definitions/RpcMcpHttpServerConfig"
+        }
+      ]
+    },
+    "RpcMcpStdioServerConfig": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "timeout": {
+          "type": "number"
+        },
+        "connectTimeout": {
+          "type": "number"
+        },
+        "protocol": {
+          "$ref": "#/definitions/RpcMcpProtocolPreference"
+        },
+        "description": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "stdio"
+        },
+        "command": {
+          "type": "string"
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "cwd": {
+          "type": "string"
+        }
+      },
+      "required": ["command"],
+      "additionalProperties": false
+    },
+    "RpcMcpProtocolPreference": {
+      "type": "string",
+      "enum": ["auto", "2026-07-28"]
+    },
+    "RpcMcpHttpServerConfig": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "timeout": {
+          "type": "number"
+        },
+        "connectTimeout": {
+          "type": "number"
+        },
+        "protocol": {
+          "$ref": "#/definitions/RpcMcpProtocolPreference"
+        },
+        "description": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "enum": ["http", "streamable-http"]
+        },
+        "url": {
+          "type": "string"
+        },
+        "headers": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "oauth": {
+          "$ref": "#/definitions/RpcMcpOAuthConfig"
+        }
+      },
+      "required": ["url"],
+      "additionalProperties": false
+    },
+    "RpcMcpOAuthConfig": {
+      "type": "object",
+      "properties": {
+        "clientId": {
+          "type": "string"
+        },
+        "clientSecret": {
+          "type": "string"
+        },
+        "scopes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "callbackPort": {
+          "type": "integer"
+        },
+        "callbackUrl": {
+          "type": "string"
+        },
+        "clientMetadataUrl": {
+          "type": "string"
+        },
+        "authServerMetadataUrl": {
+          "type": "string"
+        },
+        "clientRegistration": {
+          "$ref": "#/definitions/RpcMcpOAuthClientRegistration"
+        }
+      },
+      "additionalProperties": false
+    },
+    "RpcMcpOAuthClientRegistration": {
+      "type": "string",
+      "enum": ["auto", "dcr", "cimd"]
     },
     "RpcId": {
       "type": ["string", "number"]

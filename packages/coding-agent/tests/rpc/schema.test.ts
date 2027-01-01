@@ -340,6 +340,21 @@ describe("what the program sends", () => {
     expect(withVersion(1.5)).toBe(false);
     expect(withVersion("1")).toBe(false);
   });
+
+  it("checks optional mcpServers on initialize strictly", () => {
+    const { params } = REQUESTS.initialize;
+    const withServers = (mcpServers: unknown) =>
+      isRequest({ ...REQUESTS.initialize, params: { ...params, mcpServers } });
+    expect(
+      withServers({
+        local: { command: "mcp-server", args: ["--flag"], env: { KEY: "val" }, cwd: "." },
+        remote: { type: "streamable-http", url: "https://mcp.example.com", headers: { X: "1" } },
+      }),
+    ).toBe(true);
+    expect(withServers({ bad: { type: "sse", url: "https://mcp.example.com" } })).toBe(false);
+    expect(withServers({ bad: { command: "x", url: "https://mcp.example.com" } })).toBe(false);
+    expect(withServers({ bad: { command: "x", extra: true } })).toBe(false);
+  });
 });
 
 const STATE: RpcState = {

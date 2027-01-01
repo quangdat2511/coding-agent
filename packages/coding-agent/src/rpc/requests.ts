@@ -66,7 +66,19 @@ export function readRequest(line: InputLine): RpcRequest | RpcFailure {
   }
   // The fields of another version are not ours to check.
   if (asksForAnotherVersion(message)) return message as RpcRequest;
-  const error = Errors(expected, message)[1].find(({ keyword }) => !FALSE_SCHEMAS.has(keyword));
+  const errors = Errors(expected, message)[1].filter(({ keyword }) => !FALSE_SCHEMAS.has(keyword));
+  const anyOfError = errors.find(({ keyword }) => keyword === "anyOf");
+  const first = errors[0];
+  // Reporting the first failed branch of an `anyOf` can blame the wrong field (e.g. missing
+  // `command` on an HTTP entry with `type: "sse"`), so report the union field itself when the
+  // first error sits inside that branch.
+  const error =
+    anyOfError !== undefined &&
+    first !== undefined &&
+    (first.instancePath === anyOfError.instancePath ||
+      first.instancePath.startsWith(`${anyOfError.instancePath}/`))
+      ? anyOfError
+      : first;
   if (error === undefined) return message as RpcRequest;
   const path = error.instancePath.split("/").slice(1);
   switch (error.keyword) {
