@@ -37,7 +37,7 @@ const DESCRIPTIONS: Readonly<Record<BuiltinBinding, string>> = {
   "model.select": "select the model",
   "model.toggleAll": "toggle Available Models and all models",
   "run.cancel":
-    "cancel the run, a Manual Compaction or an Extension Command, or quit when pressed twice",
+    "cancel the run, a Manual Compaction, a Virtual Model picking a model or an Extension Command, or quit when pressed twice",
   "details.toggle": "show or hide Tool Call outputs and Compaction notes",
   "thinking.toggle": "show or collapse the reasoning",
   "queue.sendNow": "send the item now",
