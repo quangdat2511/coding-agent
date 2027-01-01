@@ -12,8 +12,8 @@ import {
 } from "../rpc/protocol.ts";
 import type { SlashCommandEntry } from "../slash-commands.ts";
 import { agentCommand, childEnvironment, type Environment } from "./agent-command.ts";
-import { type SessionEnd, startAgentProcess } from "./agent-process.ts";
-import { CodingAgentError } from "./coding-agent-error.ts";
+import { startAgentProcess } from "./agent-process.ts";
+import { CodingAgentError, type SessionEnd } from "./coding-agent-error.ts";
 
 export interface StartSessionOptions {
   /** Defaults to the working directory, or with `session` to the Repository Root of that Session. */
@@ -61,6 +61,7 @@ const startCancelled = ({ reason }: AbortSignal): CodingAgentError =>
 
 async function unlessAborted<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
   if (signal === undefined) return await work;
+  if (signal.aborted) throw startCancelled(signal);
   const aborted = Promise.withResolvers<never>();
   const abort = () => aborted.reject(startCancelled(signal));
   signal.addEventListener("abort", abort, { once: true });
@@ -76,7 +77,7 @@ export async function startSession(options: StartSessionOptions = {}): Promise<S
   if (signal?.aborted) throw startCancelled(signal);
 
   let current: InitializeResult | undefined;
-  const agent = startAgentProcess({
+  const agent = await startAgentProcess({
     command: [
       ...agentCommand(executable),
       "rpc",

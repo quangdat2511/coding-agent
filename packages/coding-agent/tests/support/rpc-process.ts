@@ -186,7 +186,6 @@ export async function pidIn(path: string): Promise<number> {
   return await pid();
 }
 
-/** Makes the model run a command that stays busy, and gives the file for its process id. */
 export function willKeepBusy({ directory, model }: RpcFixture): string {
   const pidFile = join(directory, "busy.pid");
   model.willReply({

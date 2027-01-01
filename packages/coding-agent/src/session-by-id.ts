@@ -211,11 +211,7 @@ async function pickFound(
           `${subject} cannot be opened: its Repository Root ${shownPath(root, homedir())}`,
         );
   if (!settings.ok) return refusal(await withWorktreeHint(settings.message, root, given, home));
-  const locks = createSessionLocks({
-    home,
-    repoRoot: settings.value.repoRoot,
-    ...(parentId === undefined ? {} : { parentId }),
-  });
+  const locks = createSessionLocks({ home, repoRoot: settings.value.repoRoot, parentId });
   const holder = locks.holderOf(ref.id);
   if (holder !== undefined && holder !== "this_process") {
     return refusal(refusalMessage({ code: "held", ...holder }));

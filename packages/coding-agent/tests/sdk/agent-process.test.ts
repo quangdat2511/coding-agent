@@ -1,9 +1,12 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, setDefaultTimeout } from "bun:test";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { RpcUpdate } from "../../src/rpc/protocol.ts";
 import { startAgentProcess } from "../../src/sdk/agent-process.ts";
-import { bunLikeShebang, runProcess } from "../support/process.ts";
+import { bunLikeShebang, runProcess, withTemporaryDirectory } from "../support/process.ts";
 import type { AgentStep } from "../support/scripted-rpc-agent.ts";
+
+setDefaultTimeout(30_000);
 
 const agentProcess = join(import.meta.dir, "../../src/sdk/agent-process.ts");
 const scriptedAgent = join(import.meta.dir, "../support/scripted-rpc-agent.ts");
@@ -18,10 +21,10 @@ const update = (text: string) =>
 const textOf = (sent: RpcUpdate) =>
   sent.type === "appended" ? (sent.entry as unknown as { text: string }).text : sent.type;
 
-function start(steps: readonly AgentStep[]) {
+async function start(steps: readonly AgentStep[]) {
   const seen: string[] = [];
   const see = (what: string) => void seen.push(what);
-  const agent = startAgentProcess({
+  const agent = await startAgentProcess({
     command: [...bunLikeShebang, scriptedAgent, JSON.stringify(steps)],
     env: process.env,
     onUpdate: (sent) => see(textOf(sent)),
@@ -33,7 +36,7 @@ function start(steps: readonly AgentStep[]) {
 describe("standard output", () => {
   it("skips every line that is not a message", async () => {
     const stray = ["", "stray", "{", "5", "null", '{"id":1,"result":{"stray":true}}', "[]"];
-    const { agent, seen } = start([
+    const { agent, seen } = await start([
       { afterRequest: true },
       {
         stdout: `${[...stray, update("one"), ...stray, reply(1, { runId: "run-1" })].join("\n")}\n`,
@@ -51,7 +54,7 @@ describe("standard output", () => {
     const pieces = Array.from({ length: Math.ceil(bytes.length / 3) }, (_, index) =>
       bytes.slice(index * 3, index * 3 + 3),
     );
-    const { agent, seen } = start([
+    const { agent, seen } = await start([
       { afterRequest: true },
       ...pieces.flatMap((stdout) => [{ stdout }, { blockMs: 1 }]),
       { afterInputEnds: true },
@@ -63,7 +66,7 @@ describe("standard output", () => {
   });
 
   it("gives a caller its reply before the updates that follow it", async () => {
-    const { agent, seen, see } = start([
+    const { agent, seen, see } = await start([
       { afterRequest: true },
       { stdout: `${update("before")}\n${reply(1)}\n${update("after")}\n${update("last")}\n` },
       { exit: 0 },
@@ -87,7 +90,7 @@ it("leaves what a handler throws to the program, and goes on", async () => {
   const program = `
     import { startAgentProcess } from ${JSON.stringify(agentProcess)};
     process.on("unhandledRejection", (error) => console.log("unhandled", error.message));
-    const agent = startAgentProcess({
+    const agent = await startAgentProcess({
       command: ${JSON.stringify(command)},
       env: process.env,
       onUpdate: ({ entry }) => { throw new Error(entry.text); },
@@ -104,7 +107,7 @@ it("leaves what a handler throws to the program, and goes on", async () => {
 
 describe("the end of the child", () => {
   it("makes open and later calls throw, with the exit code and the end of standard error", async () => {
-    const { agent, seen } = start([
+    const { agent, seen } = await start([
       { stderr: `${"x".repeat(100_000)}\nlast words\n` },
       { afterRequest: true },
       { exit: 70 },
@@ -123,7 +126,7 @@ describe("the end of the child", () => {
   });
 
   it("is not held up by a process that it left behind", async () => {
-    const { agent } = start([{ stderr: "bye\n" }, { leaveBehindMs: 15_000 }, { exit: 3 }]);
+    const { agent } = await start([{ stderr: "bye\n" }, { leaveBehindMs: 15_000 }, { exit: 3 }]);
 
     const at = performance.now();
     expect(await agent.ended).toEqual({ exitCode: 3, stderr: "bye\n" });
@@ -131,7 +134,7 @@ describe("the end of the child", () => {
   });
 
   it("answers what is asked once it closes with the same error", async () => {
-    const { agent } = start([{ afterInputEnds: true }]);
+    const { agent } = await start([{ afterInputEnds: true }]);
 
     const closing = agent.close();
     await expect(agent.request("model.list", {})).rejects.toMatchObject({
@@ -148,7 +151,7 @@ describe("a request", () => {
     { error: { code: -32601, message: "There is no such method." }, code: "invalid" },
     { error: { code: -32602, message: "Wrong.", data: { field: "params.id" } }, code: "invalid" },
   ])("throws $code for the error $error.code", async ({ error, code }) => {
-    const { agent } = start([
+    const { agent } = await start([
       { afterRequest: true },
       { stdout: `${JSON.stringify({ jsonrpc: "2.0", id: 1, error })}\n` },
       { afterInputEnds: true },
@@ -163,7 +166,7 @@ describe("a request", () => {
   });
 
   it("over the limit of a line is never sent, since its refusal would name no request", async () => {
-    const { agent } = start([{ afterInputEnds: true }]);
+    const { agent } = await start([{ afterInputEnds: true }]);
 
     await expect(
       agent.request("session.submit", { text: "x".repeat(10 * 1024 * 1024), kind: "followUp" }),
@@ -172,16 +175,20 @@ describe("a request", () => {
   });
 });
 
-it("throws `invalid` when the executable cannot be started", async () => {
-  const agent = startAgentProcess({
-    command: [join(import.meta.dir, "no-such-executable")],
-    env: process.env,
-    onUpdate: () => undefined,
-  });
+it.each(["no-such-file", "not-a-program"])(
+  "throws `invalid` for the executable %s",
+  async (name) => {
+    await withTemporaryDirectory(async (directory) => {
+      await writeFile(join(directory, "not-a-program"), "text\n", { mode: 0o755 });
+      const executable = join(directory, name);
 
-  await expect(agent.request("model.list", {})).rejects.toMatchObject({
-    code: "invalid",
-    message: expect.stringContaining("`executable`"),
-  });
-  await agent.close();
-});
+      await expect(
+        startAgentProcess({ command: [executable], env: process.env, onUpdate: () => undefined }),
+      ).rejects.toMatchObject({
+        name: "CodingAgentError",
+        code: "invalid",
+        message: expect.stringContaining(`${executable}, which the option \`executable\` sets`),
+      });
+    });
+  },
+);

@@ -41,7 +41,6 @@ export interface LockRecord {
   readonly sessionId: string;
   // Epoch ms.
   readonly acquiredAt: number;
-  // The id that the program which started this process gives to all its children.
   readonly parentId?: string;
 }
 
@@ -308,9 +307,8 @@ export interface SessionLocks {
   // Takes `<sessionId>.lock`: with `wx` when there is none, and under `<sessionId>.guard` when the
   // one there is stale. Creates the folder first.
   acquire(sessionId: string): Promise<AcquireResult>;
-  // The held locks in the folder on the same Repository Root, minus those of this process and of
-  // the other children of its parent, or undefined when there are none. Unreadable entries are
-  // passed over.
+  // The held locks in the folder on the same Repository Root, minus those of this process and its
+  // siblings, or undefined when there are none. Unreadable entries are passed over.
   otherHolders(): OtherHolders | undefined;
 }
 
@@ -452,7 +450,7 @@ export function createSessionLocks(options: SessionLocksOptions): SessionLocks {
     const path = pathOf(sessionId);
     const record: LockRecord = {
       ...ownerRecord({ repoRoot: options.repoRoot, sessionId, probes: host, instanceId }),
-      ...(parentId === undefined ? {} : { parentId }),
+      parentId,
     };
     const text = JSON.stringify(record);
     try {

@@ -42,7 +42,7 @@ export async function runRpc(
         switchesSessions: false,
         onProgress: (message) => stderr(`${message}\n`),
         waitForMcp: { signIn: true },
-        ...(parentId === undefined ? {} : { parentId }),
+        parentId,
       },
       startup,
     );

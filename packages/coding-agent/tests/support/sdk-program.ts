@@ -1,5 +1,3 @@
-// A program that uses the SDK as any other would: it starts a Session, allows the command that the
-// model asks for, and prints the Session id. Then it forgets to close, or stays until it is killed.
 import { existsSync } from "node:fs";
 import { type StartSessionOptions, startSession } from "@coding-agent/coding-agent/sdk";
 

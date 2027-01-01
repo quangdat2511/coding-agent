@@ -33,7 +33,6 @@ export function agentCommand(
   return [process.execPath, "--no-env-file", `--config=${config}`, "--no-install", cli];
 }
 
-/** The program's own environment with `added` on top, where `undefined` removes a variable. */
 export function childEnvironment(
   own: Environment,
   added: Environment = {},

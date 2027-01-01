@@ -1,5 +1,3 @@
-// Stands in for `coding-agent rpc`: it runs the steps of its first argument, each after the request
-// before it came in.
 import { writeSync } from "node:fs";
 
 export type AgentStep =
@@ -8,7 +6,6 @@ export type AgentStep =
   | { readonly exit: number }
   | { readonly afterRequest: true }
   | { readonly afterInputEnds: true }
-  // A process that outlives this one and holds its output open.
   | { readonly leaveBehindMs: number }
   | { readonly blockMs: number };
 

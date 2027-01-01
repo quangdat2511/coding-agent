@@ -1,6 +1,7 @@
-import { spawn } from "node:child_process";
-import type { EventEmitter } from "node:events";
-import { setTimeout as sleep, setImmediate as turn } from "node:timers/promises";
+import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
+import { type EventEmitter, once } from "node:events";
+import type { Readable } from "node:stream";
+import { setImmediate as nextTurn, setTimeout as sleep } from "node:timers/promises";
 import { MAX_LINE_BYTES } from "../rpc/lines.ts";
 import type {
   RpcAgentMessage,
@@ -9,17 +10,15 @@ import type {
   RpcMethod,
   RpcParams,
   RpcResults,
+  RpcSuccess,
   RpcUpdate,
 } from "../rpc/protocol.ts";
 import type { Environment } from "./agent-command.ts";
-import { CodingAgentError, type CodingAgentErrorDetails } from "./coding-agent-error.ts";
-
-export interface SessionEnd {
-  /** Null when a signal killed the child. */
-  readonly exitCode: number | null;
-  /** The last lines of its standard error. */
-  readonly stderr: string;
-}
+import {
+  CodingAgentError,
+  type CodingAgentErrorDetails,
+  type SessionEnd,
+} from "./coding-agent-error.ts";
 
 export interface AgentProcessOptions {
   readonly command: readonly string[];
@@ -40,7 +39,7 @@ const KEPT_STDERR_LENGTH = 16 * 1024;
 const LONGEST_INTERVAL_MS = 2 ** 31 - 1;
 
 // What a handler of the program throws is the program's own unhandled error.
-function tell<T>(handler: ((value: T) => void) | undefined, value: T): void {
+function callHandler<T>(handler: ((value: T) => void) | undefined, value: T): void {
   try {
     handler?.(value);
   } catch (error) {
@@ -73,18 +72,48 @@ const endedError = (end: SessionEnd): CodingAgentError =>
     end,
   );
 
-/**
- * One `coding-agent rpc` child. The program stays alive for it only while a call is pending, so one
- * that forgets to close can still exit, which closes the child's standard input.
- */
-export function startAgentProcess(options: AgentProcessOptions): AgentProcess {
-  const [file = "", ...args] = options.command;
-  const child = spawn(file, args, {
-    env: { ...options.env },
-    stdio: "pipe",
-    detached: true,
-    windowsHide: true,
+// The two versions of @types/node in this repository hide the events from the type of a child.
+const eventsOf = (child: ChildProcessWithoutNullStreams) => child as unknown as EventEmitter;
+
+async function spawnAgent({
+  command,
+  env,
+}: AgentProcessOptions): Promise<ChildProcessWithoutNullStreams> {
+  const [file = "", ...args] = command;
+  try {
+    const child = spawn(file, args, {
+      env: { ...env },
+      stdio: "pipe",
+      detached: true,
+      windowsHide: true,
+    });
+    await once(eventsOf(child), "spawn");
+    return child;
+  } catch (cause) {
+    throw new CodingAgentError(
+      "invalid",
+      `Coding Agent cannot be started from ${file}, which the option \`executable\` sets: ${cause}`,
+      { cause },
+    );
+  }
+}
+
+function readLines(output: Readable, take: (lines: readonly string[]) => void): void {
+  let partial = "";
+  output.setEncoding("utf8").on("data", (chunk: string) => {
+    const [end = "", ...rest] = chunk.split("\n");
+    partial += end;
+    const lines: string[] = [];
+    for (const next of rest) {
+      lines.push(partial);
+      partial = next;
+    }
+    take(lines);
   });
+}
+
+export async function startAgentProcess(options: AgentProcessOptions): Promise<AgentProcess> {
+  const child = await spawnAgent(options);
   // Once, and never `ref()` again: switching it around each call hangs on Bun.
   child.unref();
   for (const pipe of [child.stdin, child.stdout, child.stderr]) {
@@ -113,37 +142,28 @@ export function startAgentProcess(options: AgentProcessOptions): AgentProcess {
     }
   }
 
-  function finish(error: CodingAgentError, end: SessionEnd): void {
-    failure ??= error;
-    for (const call of calls.values()) call.reject(failure);
-    calls.clear();
-    ended.resolve(end);
-  }
-
   const lines: string[] = [];
-  let partial = "";
   let resting = false;
 
-  function takesReply(line: string): boolean {
-    const message = messageIn(line);
-    if (message === undefined) return false;
-    if ("method" in message) {
-      if (message.method === "session.update") tell(options.onUpdate, message.params);
-      return false;
-    }
-    if (message.id === null) return false;
-    const call = calls.get(message.id);
-    if (call === undefined) return false;
-    calls.delete(message.id);
-    if ("error" in message) call.reject(errorOf(message));
-    else call.resolve(message.result);
+  function settleCall(reply: RpcSuccess | RpcFailure): boolean {
+    const call = reply.id === null ? undefined : calls.get(reply.id);
+    if (reply.id === null || call === undefined) return false;
+    calls.delete(reply.id);
+    if ("error" in reply) call.reject(errorOf(reply));
+    else call.resolve(reply.result);
     return true;
   }
 
   // What follows a reply waits for the next turn, so the caller has its answer before that.
   function takeLines(): void {
     while (!resting && lines.length > 0) {
-      if (!takesReply(lines.shift() ?? "")) continue;
+      const message = messageIn(lines.shift() ?? "");
+      if (message === undefined) continue;
+      if ("method" in message) {
+        if (message.method === "session.update") callHandler(options.onUpdate, message.params);
+        continue;
+      }
+      if (!settleCall(message)) continue;
       resting = true;
       setImmediate(() => {
         resting = false;
@@ -152,46 +172,40 @@ export function startAgentProcess(options: AgentProcessOptions): AgentProcess {
     }
   }
 
-  child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
-    const [end = "", ...rest] = chunk.split("\n");
-    partial += end;
-    for (const next of rest) {
-      lines.push(partial);
-      partial = next;
-    }
+  readLines(child.stdout, (read) => {
+    lines.push(...read);
     takeLines();
   });
 
   let stderr = "";
   child.stderr.setEncoding("utf8").on("data", (text: string) => {
     stderr = (stderr + text).slice(-KEPT_STDERR_LENGTH);
-    tell(options.onStderr, text);
+    callHandler(options.onStderr, text);
   });
 
   // A write to a child that is gone fails here, and its end already rejects the call.
   child.stdin.on("error", () => undefined);
 
-  // The two versions of @types/node in this repository hide these events from the type of `child`.
-  const events = child as unknown as EventEmitter;
+  const events = eventsOf(child);
   const outputClosed = new Promise<void>((resolve) => events.once("close", () => resolve()));
   async function readLastOutput(): Promise<void> {
     // A process that the child left behind can hold its output open.
     await Promise.race([outputClosed, sleep(LAST_OUTPUT_MS, undefined, { ref: false })]);
     child.stdout.destroy();
     child.stderr.destroy();
-    while (lines.length > 0) await turn();
+    while (lines.length > 0) await nextTurn();
   }
 
   events.once("exit", async (exitCode: number | null) => {
     await readLastOutput();
     const end = { exitCode, stderr };
-    finish(endedError(end), end);
+    failure = endedError(end);
+    for (const call of calls.values()) call.reject(failure);
+    calls.clear();
+    ended.resolve(end);
   });
-  events.on("error", (cause: Error) => {
-    if (child.pid !== undefined) return;
-    const message = `Coding Agent cannot be started, check the option \`executable\`: ${cause.message}`;
-    finish(new CodingAgentError("invalid", message, { cause }), { exitCode: null, stderr });
-  });
+  // A kill that fails comes here, and the child still ends with its own exit.
+  events.on("error", () => undefined);
 
   async function request<M extends RpcMethod>(
     method: M,

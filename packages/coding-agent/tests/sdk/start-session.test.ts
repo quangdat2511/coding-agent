@@ -28,7 +28,6 @@ import {
 const sdkProgram = join(import.meta.dir, "../support/sdk-program.ts");
 const MODEL = "anthropic/claude-haiku-4-5";
 
-// Nothing of the developer's own environment reaches the child.
 const isolatedEnv = (fixture: RpcFixture): Record<string, string | undefined> => ({
   ...Object.fromEntries(Object.keys(process.env).map((name) => [name, undefined])),
   PATH: process.env.PATH ?? "",
@@ -236,6 +235,21 @@ describe("a start that fails", () => {
           cause: "changed my mind",
         });
         expect(isAlive(agentPid)).toBe(false);
+        await expectNothingLeftBehind(fixture, { pids: [] });
+      });
+    },
+    TEST_MS,
+  );
+
+  it(
+    "throws `cancelled` when its signal aborts while the child is being started",
+    async () => {
+      await withRpcFixture(async (fixture) => {
+        const controller = new AbortController();
+        const opening = startIn(fixture, { signal: controller.signal });
+        controller.abort();
+
+        await expect(opening).rejects.toMatchObject({ code: "cancelled" });
         await expectNothingLeftBehind(fixture, { pids: [] });
       });
     },
