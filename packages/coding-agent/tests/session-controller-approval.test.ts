@@ -1,6 +1,6 @@
 import { describe, expect, it, onTestFinished } from "bun:test";
 import type { ProposedChange, RunEvent, RunLimits } from "@coding-agent/agent-core";
-import { DENIED_APPROVAL_PREFIX } from "../src/compaction/tool-result-pruning.ts";
+import { DENIED_APPROVAL_PREFIXES } from "../src/compaction/tool-result-pruning.ts";
 import { RUN_LIMITS_BY_PROFILE } from "../src/run-config.ts";
 import {
   type ControllerUpdate,
@@ -218,6 +218,8 @@ describe("who decided an Approval", () => {
       content: "approval denied by policy: no commands",
       metadata: { approval: { status: "denied", decidedBy: "policy", reason: "no commands" } },
     });
+    // A prune keeps a denial by a rule by this text (ADR 0013 §18.3).
+    expect(completed?.result.content.startsWith(`${DENIED_APPROVAL_PREFIXES.policy}: `)).toBe(true);
   });
 
   it("records the person as the one who decided by default", async () => {
@@ -235,6 +237,6 @@ describe("who decided an Approval", () => {
     const content = ofType(log(), "tool_call_completed")[0]?.data.result.content;
     expect(content).toBe("approval denied by user");
     // A prune keeps a denied Approval by this text (ADR 0013 §18.3).
-    expect(content?.startsWith(DENIED_APPROVAL_PREFIX)).toBe(true);
+    expect(content).toBe(DENIED_APPROVAL_PREFIXES.user);
   });
 });

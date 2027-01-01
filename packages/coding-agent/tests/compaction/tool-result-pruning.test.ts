@@ -2,7 +2,6 @@ import { describe, expect, it } from "bun:test";
 import type { Message } from "@coding-agent/ai";
 import { estimateMessage } from "../../src/compaction/context-tokens.ts";
 import {
-  DENIED_APPROVAL_PREFIX,
   failedReplacement,
   longReplacement,
   planPrune,
@@ -153,12 +152,24 @@ describe("what a prune never changes", () => {
     );
   });
 
-  it("never prunes a denied Approval, whatever its reason", () => {
-    const denied = `${DENIED_APPROVAL_PREFIX}: ${"please do not touch the database ".repeat(50)}`;
+  // The texts of `denialResult` in agent-core; session-controller-approval.test.ts checks them.
+  for (const decidedBy of ["user", "policy"]) {
+    it(`never prunes an Approval denied by the ${decidedBy}, whatever its reason`, () => {
+      const denied = `approval denied by ${decidedBy}: ${"please do not touch the database ".repeat(50)}`;
 
-    expect(plan([user("Go"), ...turn("c1", "bash", denied, true), ...tail()], 100_000, 0)).toBe(
-      undefined,
-    );
+      // The goal is reachable, so only the denial keeps the Tool Result.
+      expect(
+        plan([user("Go"), ...turn("c1", "bash", denied, true), ...tail()], 100_000, 99_999),
+      ).toBe(undefined);
+    });
+  }
+
+  it("still prunes a long tool error that only looks like a denial", () => {
+    const failed = `approval denied by someone else: ${"x".repeat(1_000)}`;
+
+    expect(
+      plan([user("Go"), ...turn("c1", "bash", failed, true), ...tail()], 100_000, 99_999),
+    ).toMatchObject({ prunedToolResults: [{ providerToolCallId: "c1" }] });
   });
 
   it("never prunes a Pruned Tool Result again", () => {

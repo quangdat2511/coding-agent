@@ -884,6 +884,11 @@ On 2026-12-29, [CDA-560](https://datn-fit-hcmus.atlassian.net/browse/CDA-560) am
 - **The Session file and headless runs** (§11, §12): a prune is stored as a Run Event, as an
   Automatic Compaction is. The TUI and headless runs show and count it (§18.7, §18.11).
 
+On 2027-01-01, [CDA-609](https://datn-fit-hcmus.atlassian.net/browse/CDA-609) amended this record.
+Since [CDA-577](https://datn-fit-hcmus.atlassian.net/browse/CDA-577), Agent Core records who
+denied an Approval, the person or a rule, in the text of its Tool Result. §18.3 now keeps the Tool
+Result of a denial by a rule as well as a denial by the person, so a prune never changes either.
+
 ### 18. Tool Result Pruning
 
 The advisor meeting of 2026-12-28 asked Coding Agent to clean the middle of the Transcript by its
@@ -938,12 +943,13 @@ changed:
   Agent finds them from the Tool Call with the same `toolCallId` in the Assistant Message before
   them, never from the result's text.
 - The Tool Result of a denied Approval. Agent Core writes it with `isError: true` and the content
-  `approval denied by user: {reason}` (`denialResult` in `agent-run.ts`). The reason is text that
-  the person typed, like a Person Message, and a long one would fall in the Failed class of §18.4.
+  `approval denied by user: {reason}` or `approval denied by policy: {reason}` (`denialResult` in
+  `agent-run.ts`). The reason is text that the person typed or that a rule gives, and the model
+  must keep it, as it keeps a Person Message. A long one would fall in the Failed class of §18.4.
   A `tool_result` block has no field that marks a denial. So the port keeps every `isError: true`
-  Tool Result whose content starts with `approval denied by user`, and a test holds that text equal
-  to the text of `denialResult`. A tool error that starts with the same text is kept too, which only
-  leaves it unpruned.
+  Tool Result whose content starts with `approval denied by user` or `approval denied by policy`.
+  A test holds both prefixes equal to the text of `denialResult`. A tool error that starts with the
+  same text is kept too, which only leaves it unpruned. **Amendment (CDA-609).**
 - The Protected Messages: every message from the Protected Start on. The Protected Start is the
   smaller of two indexes:
   1. the Cut Point that §8 would choose for this Transcript. So the Kept Messages of a summary
