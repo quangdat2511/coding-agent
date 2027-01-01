@@ -1812,8 +1812,9 @@ export class PackageManager {
 
     // When an already-installed package uses a semver range (e.g. `^1.0.0`), `bun add <spec>`
     // keeps the existing version if it already satisfies the range. Follow with `bun update <name>`
-    // so newer versions within the range are fetched from the registry.
-    if (isInstalled && source.version !== undefined) {
+    // only for semver ranges — never for dist-tags like `@next`, where `bun update` would
+    // overshoot the tagged version to a newer semver release.
+    if (isInstalled && source.version !== undefined && isNpmSemverRange(source.version)) {
       const updateRun = await runBun({
         launcher: this.#launcher,
         subcommand: "update",
@@ -2651,6 +2652,15 @@ export class PackageManager {
       current = dirname(current);
     }
   }
+}
+
+// Distinguishes npm semver ranges (`^1.0.0`, `~1.2`, `>=1`, `1.x`, `*`) from dist-tags (`next`,
+// `beta`, `latest`) so `update` only follows `bun add` with `bun update` for ranges.
+function isNpmSemverRange(version: string): boolean {
+  const trimmed = version.trim();
+  if (trimmed.length === 0) return false;
+  if (trimmed === "*" || trimmed === "x" || trimmed === "X") return true;
+  return /^[~^<>=0-9*]/.test(trimmed) || /^v\d/.test(trimmed) || /\s|\|\|/.test(trimmed);
 }
 
 // Bounded concurrency helper for git updates (ADR 0030 §2.3: cap at 4).

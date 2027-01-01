@@ -513,14 +513,15 @@ describe("PackageManager update and resolve", () => {
       expect(await readInstalledVersion("demo-tag")).toBe("1.0.0");
       expect(await readInstalledVersion("demo-latest")).toBe("1.0.0");
 
-      // Publish 1.1.0 and 2.0.0; move `next` and `latest` tags to 2.0.0.
+      // Publish 1.1.0, 2.0.0, and 2.1.0; move `next` to 2.0.0 (with newer 2.1.0 also published)
+      // and `latest` to 2.0.0.
       versionsByPkg["demo-range"] = {
         distTags: { latest: "2.0.0" },
         versions: ["1.0.0", "1.1.0", "2.0.0"],
       };
       versionsByPkg["demo-tag"] = {
         distTags: { latest: "1.0.0", next: "2.0.0" },
-        versions: ["1.0.0", "2.0.0"],
+        versions: ["1.0.0", "2.0.0", "2.1.0"],
       };
       versionsByPkg["demo-latest"] = {
         distTags: { latest: "2.0.0" },
@@ -530,6 +531,7 @@ describe("PackageManager update and resolve", () => {
       const updated = await manager.update({ scope: "global" });
       expect(updated.ok).toBe(true);
       expect(await readInstalledVersion("demo-range")).toBe("1.1.0");
+      // Must stay at the exact version `next` points to (2.0.0), not overshoot to 2.1.0.
       expect(await readInstalledVersion("demo-tag")).toBe("2.0.0");
       expect(await readInstalledVersion("demo-latest")).toBe("2.0.0");
 
