@@ -233,6 +233,9 @@ export interface OpenSessionOptions {
   // Whether the Client shows the dialogs of `/login` and `/logout`. Only the TUI does. Without them,
   // both commands are refused with a sentence that names `coding-agent auth login` (ADR 0025 §9).
   readonly loginDialogs?: boolean;
+  // False where the Client keeps one Session for each process, as RPC mode does (ADR 0025 §1):
+  // `/new` then reaches the Client as the Client Action `new_session`. Defaults to true.
+  readonly switchesSessions?: boolean;
   // Replace the browser and the sign-in flows of `/login`, for tests.
   readonly openBrowser?: ProviderLoginsOptions["openBrowser"];
   readonly loginRunners?: ProviderLoginsOptions["runners"];
@@ -1323,6 +1326,7 @@ export async function openSession(
         : {}),
       redact,
       sessions: switcher,
+      ...(options.switchesSessions === false ? { switchesSessions: false } : {}),
       exportSession: createSessionExporter({
         folder: rootLocks.folder,
         cwd: options.cwd,

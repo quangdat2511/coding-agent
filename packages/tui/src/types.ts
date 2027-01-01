@@ -99,6 +99,8 @@ export interface TuiArgumentCompletionItem {
 // /hotkeys, or /new or /quit when waiting Follow-ups require confirmation (ADR 0014 §2.3, §5.6).
 export type TuiClientAction =
   | { readonly type: "open_picker" }
+  // Only for a Client that keeps one Session for each process; the TUI's /new switches instead.
+  | { readonly type: "new_session" }
   | { readonly type: "open_settings" }
   | { readonly type: "open_trust" }
   | { readonly type: "open_model_selector"; readonly query: string }

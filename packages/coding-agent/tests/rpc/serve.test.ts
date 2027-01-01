@@ -249,7 +249,7 @@ describe("a line", () => {
     expect(await program.replyTo(null)).toMatchObject({ error: { code: -32700 } });
     program.line("");
     expect(await program.request("queue.dequeue")).toHaveProperty("result");
-    expect(program.received).toHaveLength(3);
+    expect(program.replies()).toHaveLength(3);
     await program.end();
   });
 
@@ -269,7 +269,7 @@ describe("a line", () => {
     const program = await openedProgram();
     program.bytes(encoder.encode('{"jsonrpc":"2.0","id":7,"method":"queue.dequeue"}'));
     await program.end();
-    expect(program.received.at(-1)).toMatchObject({ id: null, error: { code: -32700 } });
+    expect(program.replies().at(-1)).toMatchObject({ id: null, error: { code: -32700 } });
   });
 });
 
@@ -411,11 +411,6 @@ describe("a request", () => {
 
 const submit = (text: string) => ({ text, kind: "followUp" as const });
 
-type Update = Extract<RpcAgentMessage, { readonly method: string }>["params"];
-
-const updatesOf: ServeRpcOptions["updatesOf"] = (update) =>
-  update.type === "opened" ? [] : ([update] as unknown as readonly Update[]);
-
 const shown = (message: RpcAgentMessage): string => {
   if ("error" in message) return `error ${message.id}`;
   if ("result" in message) return `reply ${message.id}`;
@@ -445,7 +440,7 @@ describe("the order", () => {
     expect(await program.replyTo(first)).toMatchObject({ result: { runId: "run-1" } });
     expect(await program.replyTo(second)).toHaveProperty("result.itemId");
     expect(hooked).toEqual(["first", "second"]);
-    expect(program.received.map(shown)).toEqual(["reply 1", "reply 4", "reply 2", "reply 3"]);
+    expect(program.replies().map(shown)).toEqual(["reply 1", "reply 4", "reply 2", "reply 3"]);
     await program.end();
   });
 
@@ -475,7 +470,7 @@ describe("the order", () => {
   });
 
   it("sends the reply that names a run before the updates of that run", async () => {
-    const program = await openedProgram({}, { updatesOf });
+    const program = await openedProgram();
     const id = program.send("session.submit", submit("Fix it"));
     await openApproval(program);
     await waitFor(() => program.received.map(shown).includes("approval_requested"), "the updates");
@@ -488,7 +483,7 @@ describe("the order", () => {
 
   it("sends the updates of a run that no waiting prompt names", async () => {
     const { extensions, finishHook } = slowInputHook("slow");
-    const program = await openedProgram({ extensions }, { updatesOf });
+    const program = await openedProgram({ extensions });
     await program.request("session.submit", submit("Fix it"));
     await program.request("session.submit", submit("Then this"));
     const { runId } = await openApproval(program);
@@ -717,7 +712,7 @@ describe("a Session from openSession", () => {
         const first = program.send("session.submit", submit("first"));
         const second = program.send("session.submit", submit("second"));
         expect(await program.replyTo(second)).toMatchObject({ result: { handled: true } });
-        expect(program.received.map(shown)).toEqual([
+        expect(program.replies().map(shown)).toEqual([
           "reply 1",
           `reply ${first}`,
           `reply ${second}`,
