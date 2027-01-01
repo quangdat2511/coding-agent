@@ -384,7 +384,8 @@ _Avoid_: Plugin SDK, host API
 **Extension Runner**:
 The runtime component inside Coding Agent that loads Extensions, enforces transactional
 registration and failure isolation, dispatches Extension Hooks in load order, and invalidates stale
-handles and removes the old runner's Model Provider registrations on Extension Reload.
+handles and removes the old runner's Model Provider and Virtual Model registrations on Extension
+Reload.
 _Avoid_: Plugin manager, host, loader
 
 **Extension Trust Gate**:

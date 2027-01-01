@@ -212,6 +212,9 @@ export interface ControllerState {
   // From the start of a Manual Compaction until its `compaction` entry is published, with
   // `startedAt` in epoch ms. Automatic Compaction adds no field.
   readonly compaction?: { readonly id: string; readonly startedAt: number };
+  // While a Virtual Model picks the model of an accepted Coding Task, before its Agent Run opens.
+  // `run.cancel` without a run id ends it.
+  readonly routing?: { readonly submissionId: string };
   // From the run's start until it settles.
   readonly run?: {
     readonly id: string;
@@ -344,6 +347,8 @@ type FollowUpsWaiting = { readonly code: "follow_ups_waiting"; readonly count: n
 type Current = { readonly code: "current" };
 type EmptyText = { readonly code: "empty_text" };
 type Compacting = { readonly code: "compacting" };
+// A Virtual Model is picking the model of an accepted Coding Task (ADR 0011 §7.2).
+type RoutingActive = { readonly code: "routing_active" };
 // No model is selected yet, so nothing can call one (ADR 0009 §9.5).
 type NoModel = { readonly code: "no_model" };
 type Reloading = { readonly code: "reloading" };
@@ -372,7 +377,7 @@ type NothingToCompact = { readonly code: "nothing_to_compact" };
 type TrustWriteFailed = { readonly code: "write_failed"; readonly message: string };
 type ExtensionsReloadReply = Reply<
   ExtensionReloadSummary,
-  RunActive | Compacting | Stopping | Failed
+  RunActive | RoutingActive | Compacting | Stopping | Failed
 >;
 export type ExportRefusal =
   | { readonly code: "nothing_to_export" }
@@ -495,6 +500,7 @@ export interface ControllerActions {
         SubmitOutcome,
         | EmptyText
         | RunActive
+        | RoutingActive
         | Compacting
         | NoModel
         | Reloading
@@ -971,13 +977,17 @@ export const NO_PROJECT_TRUST = "Project Trust is not available here";
 
 // The warning when the choice of `trust.decide` is made but the reload after it did not finish, so
 // the Gated Resources still load or skip as before the choice.
-export function reloadAfterTrustNotice(reason: RunActive | Compacting | Failed): string {
+export function reloadAfterTrustNotice(
+  reason: RunActive | RoutingActive | Compacting | Failed,
+): string {
   const why =
     reason.code === "failed"
       ? reason.message
       : reason.code === "run_active"
         ? "a Coding Task is running"
-        : "a compaction is running";
+        : reason.code === "routing_active"
+          ? "a Virtual Model is picking a model"
+          : "a compaction is running";
   return `The trust choice is made, but the reload after it did not finish: ${why}. Run /reload to apply it.`;
 }
 
@@ -991,6 +1001,11 @@ export const MCP_WAIT_UNDER_WAY =
   "an Agent Run is waiting for MCP servers to connect; try again once it starts";
 // Why a Coding Task opened no Agent Run when the controller stopped during that wait.
 export const MCP_WAIT_CANCELLED = "the wait for MCP servers ended before an Agent Run started";
+
+// The Built-in Slash Commands that `session.submit` takes while a Coding Task waits for the MCP
+// Servers, and while a Virtual Model picks a model.
+const DURING_MCP_WAIT: ReadonlySet<string> = new Set(["quit", "export"]);
+const DURING_ROUTING: ReadonlySet<string> = new Set(["quit", "export", "new", "resume", "reload"]);
 
 // The most Unicode code points of trimmed focus text that `session.compact` takes.
 const FOCUS_LIMIT = 2_000;
@@ -1166,6 +1181,16 @@ type Started = { readonly ok: true } | { readonly ok: false; readonly message: s
 type Opening =
   | { readonly ok: true; readonly current: ActiveRun }
   | { readonly ok: false; readonly message: string };
+
+interface Routing {
+  readonly kind: "routing";
+  readonly submissionId: string;
+  // How many Follow-ups the Coding Task was made of. They go back to the queue if none starts.
+  readonly followUps: number;
+  readonly abort: AbortController;
+  // Resolves once it is no longer the start under way.
+  readonly ended: PromiseWithResolvers<void>;
+}
 
 // A Coding Task accepted for starting, and what its Agent Run is opened for.
 interface AcceptedTask {
@@ -1345,13 +1370,14 @@ export function createSessionController(options: SessionControllerOptions): Sess
   // The Manual Compaction under way. No Agent Run opens and the Session does not change meanwhile.
   let compaction: RunningCompaction | undefined;
   // The start under way of an accepted Coding Task: it waits for the MCP Servers (`mcp`), or a
-  // Virtual Model picks its model (`routing`), until `abort` ends it. No Agent Run is active yet,
-  // none opens and the Session does not change meanwhile.
-  let pendingStart:
-    | { readonly kind: "mcp" | "routing"; readonly abort: AbortController }
-    | undefined;
+  // Virtual Model picks its model (`routing`), until `abort` ends it. No other Agent Run opens and
+  // the Session does not change meanwhile. A routing lasts until the Agent Run is open, or until the
+  // Coding Task is recorded as not started and its Follow-ups are back.
+  let pendingStart: { readonly kind: "mcp"; readonly abort: AbortController } | Routing | undefined;
   const startUnderWay = (): string =>
     pendingStart?.kind === "mcp" ? MCP_WAIT_UNDER_WAY : ROUTING_UNDER_WAY;
+  const routingNow = (): Routing | undefined =>
+    pendingStart?.kind === "routing" ? pendingStart : undefined;
   // Set by a `run.cancel` without a run id that aborts the start under way or the preparation
   // of a Follow-up's run, so the Follow-ups go back to wait as after a cancelled run.
   let startCancelled = false;
@@ -1406,6 +1432,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
   // `/quit` count them before they discard anything (ADR 0009 §3.10, §7.4).
   let openingFollowUps = 0;
   const waitingFollowUps = (): number => queue.followUps() + openingFollowUps;
+  // A switch cancels the routing first, which puts its Follow-ups back in the queue.
+  const switchedFollowUps = (): number => waitingFollowUps() + (routingNow()?.followUps ?? 0);
   const MAX_SYSTEM_PROMPT_SYNC_ATTEMPTS = 8;
   let keybindings = options.keybindings;
   let keyTableRevision = 0;
@@ -1557,6 +1585,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   }
 
   function state(): ControllerState {
+    const routing = routingNow();
     const shownWaiting =
       active === undefined && pendingStart === undefined && queue.followUps() > 0
         ? waiting
@@ -1605,6 +1634,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
       ...(compaction === undefined
         ? {}
         : { compaction: { id: compaction.id, startedAt: compaction.startedAt } }),
+      ...(routing === undefined ? {} : { routing: { submissionId: routing.submissionId } }),
       ...(active === undefined
         ? {}
         : {
@@ -2270,8 +2300,14 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (models?.virtual === undefined) {
       return { ok: false, message: "Virtual Models are not available here" };
     }
-    const started = new AbortController();
-    const current = { kind: "routing", abort: started } as const;
+    const current: Routing = {
+      kind: "routing",
+      submissionId: task.submissionId,
+      followUps: task.followUps?.length ?? 0,
+      abort: new AbortController(),
+      ended: Promise.withResolvers<void>(),
+    };
+    const { signal } = current.abort;
     pendingStart = current;
     idle ??= Promise.withResolvers<void>();
     publishState();
@@ -2288,30 +2324,45 @@ export function createSessionController(options: SessionControllerOptions): Sess
         ...(selection.thinkingLevel === undefined
           ? {}
           : { thinkingLevel: selection.thinkingLevel }),
-        signal: started.signal,
+        signal,
         calls: {
           started: (call) => trySave((file) => file.saveRoutingCallStarted(call)),
           completed: recordRoutingCall,
         },
       });
-      if (stopping || started.signal.aborted) return { ok: false, message: ROUTING_CANCELLED };
+      if (signal.aborted) return { ok: false, message: ROUTING_CANCELLED };
       if (!routed.ok) return { ok: false, message: routed.message };
       // The tools can change while the Virtual Model picks a model.
       const synced = await syncSystemPromptForRun();
-      if (stopping || started.signal.aborted) return { ok: false, message: ROUTING_CANCELLED };
+      if (signal.aborted) return { ok: false, message: ROUTING_CANCELLED };
       if (!synced.ok) return synced;
       const picked = sessionRunModelOf(models.prepare(routed.model));
       if (routed.notice !== undefined) notify(routed.notice, "warning");
+      // A listener can cancel while it receives the notice.
+      if (signal.aborted) return { ok: false, message: ROUTING_CANCELLED };
       routed.acceptState();
-      // The routing ends before the run opens, so that a cancel from a listener of the open's state
-      // cancels the run and leaves no `startCancelled` behind.
-      if (pendingStart === current) pendingStart = undefined;
       return open(task, picked, selection);
     } catch (error) {
-      return { ok: false, message: messageOf(error) };
-    } finally {
-      if (pendingStart === current) pendingStart = undefined;
+      return { ok: false, message: signal.aborted ? ROUTING_CANCELLED : messageOf(error) };
     }
+  }
+
+  // Ends the routing of `submissionId`, if it is the start under way, and gives it back, so that the
+  // caller resolves its `ended` when the rest is done.
+  function takeRouting(submissionId: string): Routing | undefined {
+    const routing = routingNow();
+    if (routing?.submissionId !== submissionId) return undefined;
+    pendingStart = undefined;
+    return routing;
+  }
+
+  // Resolves once the cancelled routing has recorded its model calls and its Coding Task as not
+  // started. The Cancellation Grace Period bounds the wait for a model call.
+  async function cancelRoutingAndWait(): Promise<void> {
+    const current = routingNow();
+    if (current === undefined) return;
+    current.abort.abort();
+    await current.ended.promise;
   }
 
   // An accepted Coding Task opened no Agent Run.
@@ -2332,8 +2383,11 @@ export function createSessionController(options: SessionControllerOptions): Sess
       // An edit that ended while the Virtual Model was picking a model moved nothing on.
       waiting ??= "failed";
     }
+    const refused = takeRouting(submissionId);
     settleIdle();
     publishState();
+    // Last, so a waiting Session switch goes on from a settled controller.
+    refused?.ended.resolve();
   }
 
   // Opens an Agent Run on `runModel` over the Session's Transcript and makes it the active one,
@@ -2416,6 +2470,9 @@ export function createSessionController(options: SessionControllerOptions): Sess
     };
     currentRef = current;
     active = current;
+    // The routing ends before the state with the run is published, so that a cancel from a listener
+    // cancels the run and leaves no `startCancelled` behind. A refused open leaves it to refuseTask.
+    takeRouting(submissionId)?.ended.resolve();
     idle ??= Promise.withResolvers<void>();
     void track(current, follow(current));
     publishState();
@@ -2711,8 +2768,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
   }
 
   // `text` is given while it can still be a Slash Command. Only `/export` runs during a compaction.
-  // While a Virtual Model picks a model, `/quit` ends the routing as `app.quit` does (ADR 0014 §1.2),
-  // and `session.export` gives the refusal of `/export`.
+  // While a Virtual Model picks a model, the commands of DURING_ROUTING go on to their Actions, which
+  // end the routing or give their own refusal (ADR 0014 §1.2).
   function submitGuard(text?: string) {
     if (stopping) return refused("stopping");
     if (transitioning) return failed(SWITCH_UNDER_WAY);
@@ -2721,8 +2778,9 @@ export function createSessionController(options: SessionControllerOptions): Sess
     const command = found?.kind === "builtin" ? found.name : undefined;
     if (compaction !== undefined && command !== "export") return refused("compacting");
     if (signingIn()) return refused("signing_in");
-    if (pendingStart !== undefined && command !== "quit" && command !== "export") {
-      return failed(startUnderWay());
+    if (pendingStart !== undefined) {
+      const taken = pendingStart.kind === "routing" ? DURING_ROUTING : DURING_MCP_WAIT;
+      if (command === undefined || !taken.has(command)) return failed(startUnderWay());
     }
     return undefined;
   }
@@ -2741,11 +2799,11 @@ export function createSessionController(options: SessionControllerOptions): Sess
   // wait, or returns the matching `ClientAction` with the waiting count (ADR 0014 §1.2, §2.3).
   async function confirmOrRun(
     confirmType: "confirm_new" | "confirm_quit",
+    count: number,
     run: () =>
       | Reply<object, RunActive | Compacting | FollowUpsWaiting | Failed | Stopping>
       | Promise<Reply<object, RunActive | Compacting | FollowUpsWaiting | Failed | Stopping>>,
   ): HandlerReply<"session.submit"> {
-    const count = waitingFollowUps();
     if (count > 0) {
       return { ok: true, handled: true, clientAction: { type: confirmType, count } };
     }
@@ -2797,7 +2855,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     switch (name) {
       case "new": {
         if (options.switchesSessions !== false) {
-          return confirmOrRun("confirm_new", () => newSession({ discard: 0 }));
+          return confirmOrRun("confirm_new", switchedFollowUps(), () => newSession({ discard: 0 }));
         }
         // Refused as the TUI's `/new` is. Nothing in this process is discarded, so waiting
         // Follow-ups do not count.
@@ -2871,7 +2929,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
         }
         return { ok: true, handled: true };
       case "quit":
-        return confirmOrRun("confirm_quit", () => quitApp({ discard: 0 }));
+        return confirmOrRun("confirm_quit", waitingFollowUps(), () => quitApp({ discard: 0 }));
       default: {
         const unhandled: never = name;
         throw new Error(`Unhandled Built-in Slash Command: ${String(unhandled)}`);
@@ -3270,16 +3328,16 @@ export function createSessionController(options: SessionControllerOptions): Sess
   // Why a switch cannot happen now, checked before the new lock is taken and again after it: a run
   // can start, or Follow-ups be queued, while the lock is taken. Switching Session while a run is
   // active is out of scope, and waiting Follow-ups are discarded only with their count (ADR 0009
-  // §3.10, §7.4).
+  // §3.10, §7.4). Routing refuses no switch here, because switchTo cancels it.
   function switchRefusal(
     discard: number,
   ): RunActive | Compacting | FollowUpsWaiting | Failed | Stopping | undefined {
     if (stopping) return { code: "stopping" };
-    if (pendingStart !== undefined) return { code: "failed", message: startUnderWay() };
+    if (pendingStart?.kind === "mcp") return { code: "failed", message: startUnderWay() };
     if (active !== undefined) return { code: "run_active" };
     if (compaction !== undefined) return { code: "compacting" };
     // With no run active, the Prompt Queue holds only Follow-ups (ADR 0009 §3.4).
-    const count = waitingFollowUps();
+    const count = switchedFollowUps();
     if (count > 0 && discard !== count) return { code: "follow_ups_waiting", count };
     return undefined;
   }
@@ -3518,7 +3576,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
     next.commit();
   }
 
-  // Takes the new Session's lock and reads it through the switcher, then switches if nothing
+  // Cancels the routing under way and waits for its end, so its records go to the Session it belongs
+  // to. Then takes the new Session's lock and reads it through the switcher, and switches if nothing
   // changed meanwhile. A switch the controller does not make releases the new lock.
   async function switchTo<Refusal extends { readonly code: string }>(
     discard: number,
@@ -3533,6 +3592,14 @@ export function createSessionController(options: SessionControllerOptions): Sess
     switching = true;
     let switched: Switched<Refusal | Failed>;
     try {
+      if (routingNow() !== undefined) {
+        await cancelRoutingAndWait();
+        const refusal = switchRefusal(discard);
+        if (refusal !== undefined) {
+          moveOn();
+          return { ok: false, reason: refusal };
+        }
+      }
       switched = await open(options.sessions);
     } catch (error) {
       switched = failed(messageOf(error));
@@ -3547,7 +3614,11 @@ export function createSessionController(options: SessionControllerOptions): Sess
       moveOn();
       return switched;
     }
-    const after = switchRefusal(discard);
+    // A Coding Task submitted while the lock was taken goes on, routing or running.
+    const after =
+      pendingStart === undefined
+        ? switchRefusal(discard)
+        : ({ code: "failed", message: startUnderWay() } as const);
     if (after !== undefined) {
       switched.opened.abandon();
       moveOn();
@@ -3611,7 +3682,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   }: ControllerActions["session.resume"]["args"]): HandlerReply<"session.resume"> {
     if (
       !stopping &&
-      pendingStart === undefined &&
+      pendingStart?.kind !== "mcp" &&
       active === undefined &&
       compaction === undefined &&
       sessionId === session.id
@@ -3640,6 +3711,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (stopping) return refused("stopping");
     if (active !== undefined) return refused("run_active");
     if (compaction !== undefined) return refused("compacting");
+    if (pendingStart?.kind === "routing") return refused("routing_active");
     if (switching || transitioning || reloading) return failed(RELOAD_UNDER_WAY);
     if (signingIn()) return failed(SIGN_IN_UNDER_WAY);
     if (pendingStart !== undefined) return failed(startUnderWay());
@@ -4184,7 +4256,9 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (signal.aborted) throw new Error(COMMAND_ABORTED_MESSAGE);
   }
 
-  function commandOperationalGuard(): ExtensionCommandActionResult | undefined {
+  function commandOperationalGuard(
+    whileRouting?: "allowed",
+  ): ExtensionCommandActionResult | undefined {
     if (stopping) return { ok: false, code: "stopping" };
     if (reloading) return { ok: false, code: "reloading", message: RELOAD_UNDER_WAY };
     if (switching || transitioning) {
@@ -4192,12 +4266,16 @@ export function createSessionController(options: SessionControllerOptions): Sess
     }
     if (compaction !== undefined) return { ok: false, code: "compacting" };
     if (signingIn()) return { ok: false, code: "failed", message: SIGN_IN_UNDER_WAY };
-    if (pendingStart !== undefined) return { ok: false, code: "failed", message: startUnderWay() };
+    const allowed = whileRouting === "allowed" && pendingStart?.kind === "routing";
+    if (pendingStart !== undefined && !allowed) {
+      return { ok: false, code: "failed", message: startUnderWay() };
+    }
     return undefined;
   }
 
-  function commandIdleGuard(): ExtensionCommandActionResult | undefined {
-    const blocked = commandOperationalGuard();
+  // `whileRouting` is for an Action that decides by itself what it does during routing.
+  function commandIdleGuard(whileRouting?: "allowed"): ExtensionCommandActionResult | undefined {
+    const blocked = commandOperationalGuard(whileRouting);
     if (blocked !== undefined) return blocked;
     if (active !== undefined) return { ok: false, code: "run_active" };
     return undefined;
@@ -4214,7 +4292,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   async function commandNewSession(opts?: {
     readonly discardFollowUps?: boolean;
   }): Promise<ExtensionCommandActionResult> {
-    const blocked = commandIdleGuard();
+    const blocked = commandIdleGuard("allowed");
     if (blocked !== undefined) return blocked;
     if (options.switchesSessions === false) {
       return {
@@ -4223,7 +4301,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
         message: "This Client keeps one Session for each process, so it cannot start a new one.",
       };
     }
-    const followUps = waitingFollowUps();
+    const followUps = switchedFollowUps();
     if (followUps > 0 && opts?.discardFollowUps !== true) {
       return pendingFollowUpsResult(followUps);
     }
@@ -4244,7 +4322,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   }
 
   async function commandReload(): Promise<ExtensionCommandActionResult> {
-    const blocked = commandIdleGuard();
+    const blocked = commandIdleGuard("allowed");
     if (blocked !== undefined) return blocked;
     const reply = await reloadExtensions();
     if (reply.ok) return { ok: true };

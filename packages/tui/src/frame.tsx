@@ -197,17 +197,21 @@ export function sessionTitle(session: TuiSession, home: string): string {
 }
 
 // During an Agent Run, show a spinner, a working message or "running", and the Model Turn once it
-// starts. With no run and no Manual Compaction shown, a running Extension Command shows the spinner
-// and the name of the first one, with the count of the others (ADR 0017 §4, CDA-627). `columns`
-// sets the message budget and `now` turns the spinner.
+// starts. With no run, no Manual Compaction and no routing shown, a running Extension Command shows
+// the spinner and the name of the first one, with the count of the others (ADR 0017 §4, CDA-627).
+// `columns` sets the message budget and `now` turns the spinner.
 export function runState(
   {
     run,
     queue,
     compaction,
+    routing,
     extensionCommands,
     workingMessage,
-  }: Pick<TuiModel, "run" | "queue" | "compaction" | "extensionCommands" | "workingMessage">,
+  }: Pick<
+    TuiModel,
+    "run" | "queue" | "compaction" | "routing" | "extensionCommands" | "workingMessage"
+  >,
   columns: number,
   now: number,
 ): { readonly text: string; readonly color: string } {
@@ -217,6 +221,9 @@ export function runState(
   if (run === undefined) {
     if (compaction !== undefined) {
       return { text: `${spinner} compacting`, color: BLUE };
+    }
+    if (routing !== undefined) {
+      return { text: `${spinner} picking a model`, color: BLUE };
     }
     const [command, ...others] = extensionCommands ?? [];
     if (command !== undefined) {

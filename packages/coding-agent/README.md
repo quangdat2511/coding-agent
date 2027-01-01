@@ -1179,7 +1179,9 @@ export default defineExtension((api) => {
   it. Leave `state` out of the result to keep it.
 - `callModel` sends one prompt without tools. Await every call before `route` returns. Its tokens and
   cost count in Session Usage. A model call made any other way, such as with `fetch`, is not counted.
-- Routing has no time limit. Pass `signal` on to slow work.
+- Routing has no time limit. Pass `signal` on to slow work. `Esc` or `Ctrl+C` cancels it, and so does
+  a new or resumed Session: the Coding Task then does not start, even if `route` still returns a model.
+- `/reload` is refused while `route` runs. Cancel it first.
 - `coding-agent run` prints `coding-agent: routing usage: …` for the routing calls. `costUsd` covers
   them, while the `usage:` line covers the Agent Run only. When no model is picked, it exits 2 and
   writes no files.

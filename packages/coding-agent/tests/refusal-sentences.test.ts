@@ -97,6 +97,7 @@ const EVERY_REFUSAL: EveryRefusal = {
     unknown_skill: { code: "unknown_skill", name: "ghost", message: 'Unknown Skill "ghost".' },
     focus_too_long: { code: "focus_too_long", limit: 2000 },
     nothing_to_compact: { code: "nothing_to_compact" },
+    routing_active: { code: "routing_active" },
     ...exportRefusals,
     failed,
     stopping: { code: "stopping" },
@@ -122,6 +123,7 @@ const EVERY_REFUSAL: EveryRefusal = {
   "run.resolveApproval": { settled: { code: "settled" }, failed, stopping: { code: "stopping" } },
   "extensions.reload": {
     run_active: { code: "run_active" },
+    routing_active: { code: "routing_active" },
     compacting: { code: "compacting" },
     failed,
     stopping: { code: "stopping" },

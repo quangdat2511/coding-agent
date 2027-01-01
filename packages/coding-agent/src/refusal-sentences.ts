@@ -37,6 +37,8 @@ export const NO_MODEL_SENTENCE =
 
 const STOPPING = "Coding Agent is stopping.";
 const COMPACTING = "A compaction is running; try again once it ends.";
+const ROUTING_ACTIVE =
+  "A Virtual Model is picking a model for a Coding Task; try again once it ends.";
 const RELOADING = "Extensions are reloading; try again once the reload ends.";
 const SIGNING_IN = "A sign-in is under way; try again once it ends.";
 const STALE = "The model selection changed; try again.";
@@ -138,6 +140,8 @@ function submitSentence(reason: RefusalOf<"session.submit">): string {
       return "There is no text to send.";
     case "run_active":
       return "A Coding Task is running; send this again once it ends.";
+    case "routing_active":
+      return ROUTING_ACTIVE;
     case "compacting":
       return COMPACTING;
     case "no_model":
@@ -344,6 +348,8 @@ const SENTENCES: { readonly [K in ActionId]: (reason: RefusalOf<K>) => string } 
     switch (reason.code) {
       case "run_active":
         return "A Coding Task is running; reload the Extensions once it ends.";
+      case "routing_active":
+        return ROUTING_ACTIVE;
       case "compacting":
         return COMPACTING;
       case "failed":

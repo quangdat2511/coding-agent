@@ -15,6 +15,8 @@ import {
   createSessionController,
   ROUTING_UNDER_WAY,
   type SessionControllerOptions,
+  type SessionSwitch,
+  type SessionSwitcher,
 } from "../src/session-controller.ts";
 import { createSessionExporter } from "../src/session-export.ts";
 import { createSessionFile } from "../src/session-file.ts";
@@ -54,6 +56,11 @@ const picked = (fields: Partial<Extract<RouteOutcome, { ok: true }>> = {}): Rout
 async function start(
   selected: "virtual" | "physical" = "virtual",
   rebuildSystemPrompt?: NonNullable<SessionControllerOptions["extensions"]>["rebuildSystemPrompt"],
+  {
+    sessions,
+    holdAborted = false,
+    switchesSessions,
+  }: { sessions?: SessionSwitcher; holdAborted?: boolean; switchesSessions?: boolean } = {},
 ) {
   const folder = await mkdtemp(join(tmpdir(), "coding-agent-routing-"));
   folders.push(folder);
@@ -95,6 +102,8 @@ async function start(
       file: createSessionFile(sessionFileOptions(folder)),
     },
     root: "/repo",
+    ...(sessions === undefined ? {} : { sessions }),
+    ...(switchesSessions === undefined ? {} : { switchesSessions }),
     ...(rebuildSystemPrompt === undefined
       ? {}
       : {
@@ -118,6 +127,7 @@ async function start(
         route: (request) =>
           new Promise((resolve) => {
             routes.push({ request, end: resolve });
+            if (holdAborted) return;
             request.signal.addEventListener("abort", () =>
               resolve({ ok: false, cancelled: true, message: ROUTING_CANCELLED }),
             );
@@ -356,14 +366,6 @@ describe("a Coding Task on a Virtual Model", () => {
     expect(await controller.act("model.select", FLASH)).toEqual(refusal);
     expect(await controller.act("model.cycle", { direction: "next" })).toEqual(refusal);
     expect(await controller.act("thinking.set", { level: null })).toEqual(refusal);
-    expect(await controller.act("session.new", { discard: 0 })).toEqual(refusal);
-    expect(await controller.act("session.resume", { sessionId: "other", discard: 0 })).toEqual(
-      refusal,
-    );
-    expect(
-      await controller.act("session.resume", { sessionId: SAVED_SESSION_ID, discard: 0 }),
-    ).toEqual(refusal);
-    expect(await controller.act("extensions.reload", {})).toEqual(refusal);
     expect(await controller.act("trust.decide", { choice: "trust" })).toEqual(refusal);
     expect(
       await controller.act("settings.update", {
@@ -373,6 +375,25 @@ describe("a Coding Task on a Virtual Model", () => {
       }),
     ).toEqual(refusal);
     expect(await controller.act("session.compact", {})).toEqual(refusal);
+    const reloadRefusal = {
+      ok: false,
+      reason: { code: "routing_active" },
+      message: expect.any(String),
+    } as const;
+    expect(await controller.act("extensions.reload", {})).toEqual(reloadRefusal);
+    expect(await session.submit("/reload")).toEqual(reloadRefusal);
+    expect(await controller.commandActions.reload()).toEqual({
+      ok: false,
+      code: "routing_active",
+    });
+    // The current Session is no switch, so it ends no routing.
+    expect(
+      await controller.act("session.resume", { sessionId: SAVED_SESSION_ID, discard: 0 }),
+    ).toMatchObject({ ok: false, reason: { code: "current" } });
+    expect(await session.submit("/resume")).toMatchObject({
+      ok: true,
+      clientAction: { type: "open_picker" },
+    });
     expect(await controller.commandActions.sendUserMessage("Another")).toEqual({
       ok: false,
       code: "failed",
@@ -616,6 +637,336 @@ describe("idle while a Virtual Model picks (ADR 0025 §5.8)", () => {
     expect(session.notices()).toEqual([
       `The next Follow-up could not start: ${KEPT}. It is back at the head of the queue.`,
     ]);
+  });
+});
+
+const NEW_SESSION_ID = "new-1";
+const RECORDED_USAGE = { inputTokens: 7, outputTokens: 1 };
+
+// Opens an unsaved Session. `opening` runs once its lock is asked for.
+function switcher(opening: () => unknown = () => undefined) {
+  const seen = { opened: 0, abandoned: 0 };
+  const open = async (
+    current: Parameters<SessionSwitcher["openNew"]>[0],
+  ): Promise<{ ok: true; opened: SessionSwitch }> => {
+    await opening();
+    seen.opened += 1;
+    return {
+      ok: true,
+      opened: {
+        ...current,
+        open: () => ({ id: NEW_SESSION_ID, systemPrompt: "Test." }),
+        commit: () => undefined,
+        abandon: () => {
+          seen.abandoned += 1;
+        },
+      },
+    };
+  };
+  const sessions: SessionSwitcher = {
+    list: async () => [],
+    openNew: open,
+    resume: async (sessionId, current) =>
+      sessionId === "held" ? { ok: false, reason: { code: "held" } } : open(current),
+  };
+  return { sessions, seen };
+}
+
+const CANCELLED: RouteOutcome = { ok: false, cancelled: true, message: ROUTING_CANCELLED };
+
+describe("cancelling the routing of a Coding Task", () => {
+  it("names it in the state until it ends, then starts nothing and gives the reason", async () => {
+    const session = await start();
+    const { controller } = session;
+    let together = false;
+    controller.subscribe((update) => {
+      if (update.type !== "state") return;
+      together ||= update.state.run !== undefined && update.state.routing !== undefined;
+    });
+    const reply = session.submit("Fix it");
+    await session.routed(1);
+    expect(controller.state().routing).toEqual({ submissionId: "submission-1" });
+    expect(await controller.act("run.cancel", {})).toEqual({ ok: true });
+    expect(await reply).toMatchObject({
+      ok: false,
+      reason: { code: "failed", message: ROUTING_CANCELLED },
+    });
+    await controller.idle();
+    expect(controller.state().routing).toBeUndefined();
+    expect(session.requests).toEqual([]);
+    expect((await savedLines(session.folder)).at(-1)).toMatchObject({
+      record: "coding_task_not_started",
+      reason: ROUTING_CANCELLED,
+    });
+
+    const next = session.submit("Again");
+    (await session.routed(2)).end(picked());
+    expect(await next).toMatchObject({ ok: true });
+    expect(together).toBe(false);
+    await session.settle();
+    await controller.idle();
+  });
+
+  it("wins over a model that was picked at the same moment", async () => {
+    const session = await start("virtual", undefined, { holdAborted: true });
+    let accepted = false;
+    const reply = session.submit("Fix it");
+    const { end } = await session.routed(1);
+    end(
+      picked({
+        acceptState: () => {
+          accepted = true;
+        },
+      }),
+    );
+    await session.controller.act("run.cancel", {});
+    expect(await reply).toMatchObject({ ok: false, reason: { message: ROUTING_CANCELLED } });
+    expect(accepted).toBe(false);
+    expect(session.requests).toEqual([]);
+  });
+
+  it("wins from a listener of the notice about the picked model", async () => {
+    const session = await start();
+    const { controller } = session;
+    let accepted = false;
+    let cancelled: Promise<unknown> | undefined;
+    controller.subscribe((update) => {
+      if (update.type === "appended" && update.entry.type === "session_notice") {
+        cancelled ??= controller.act("run.cancel", {});
+      }
+    });
+    const reply = session.submit("Fix it");
+    (await session.routed(1)).end(
+      picked({
+        notice: "The Thinking Level was adjusted.",
+        acceptState: () => {
+          accepted = true;
+        },
+      }),
+    );
+    expect(await reply).toMatchObject({ ok: false, reason: { message: ROUTING_CANCELLED } });
+    expect(await cancelled).toEqual({ ok: true });
+    expect(accepted).toBe(false);
+    expect(session.requests).toEqual([]);
+    const records = await session.records();
+    expect(records.at(-1)).toBe("coding_task_not_started");
+    expect(records).not.toContain("run_started");
+  });
+
+  it("wins while the system prompt is built after the model was picked", async () => {
+    const building = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const session = await start("virtual", async () => {
+      building.resolve();
+      await release.promise;
+      return { ok: true, systemPrompt: "Rebuilt.", toolNames: [] };
+    });
+    let accepted = false;
+    const reply = session.submit("Fix it");
+    const { end } = await session.routed(1);
+    session.controller.toolRegistryChanged();
+    end(
+      picked({
+        acceptState: () => {
+          accepted = true;
+        },
+      }),
+    );
+    await building.promise;
+    await session.controller.act("run.cancel", {});
+    release.resolve();
+    expect(await reply).toMatchObject({ ok: false, reason: { message: ROUTING_CANCELLED } });
+    expect(accepted).toBe(false);
+    expect(session.requests).toEqual([]);
+  });
+
+  it("lets no other Coding Task in before it is recorded as not started", async () => {
+    const session = await start();
+    const { controller } = session;
+    const reply = session.submit("Fix it");
+    const { end } = await session.routed(1);
+    end({ ok: false, cancelled: false, message: KEPT });
+    // One submission in each microtask, up to the first that the end of the routing lets in.
+    const refused: ReturnType<typeof session.submit>[] = [];
+    while (controller.state().routing !== undefined) {
+      refused.push(session.submit("Too early"));
+      await Promise.resolve();
+    }
+    const next = session.submit("Next");
+    expect(refused.length).toBeGreaterThan(0);
+    for (const other of await Promise.all(refused)) {
+      expect(other).toMatchObject({ ok: false, reason: { message: ROUTING_UNDER_WAY } });
+    }
+    expect((await reply).ok).toBe(false);
+    const second = await session.routed(2);
+    expect(second.request.prompt).toBe("Next");
+    const order = (await savedLines(session.folder)).flatMap(({ record, submissionId }) =>
+      submissionId === undefined ? [] : [[record, submissionId]],
+    );
+    expect(order.slice(-2)).toEqual([
+      ["coding_task_not_started", "submission-1"],
+      [expect.any(String), "submission-2"],
+    ]);
+    second.end(picked());
+    expect(await next).toMatchObject({ ok: true });
+    await session.settle();
+    await controller.idle();
+  });
+});
+
+describe("switching Session while the model is being picked", () => {
+  // As in RPC mode (ADR 0025 §5.6): the routing belongs to the one Session and goes on.
+  it("is left alone by /new and newSession where the Client keeps one Session", async () => {
+    const { sessions, seen } = switcher();
+    const session = await start("virtual", undefined, { sessions, switchesSessions: false });
+    const { controller } = session;
+    const reply = session.submit("Fix it");
+    const { end } = await session.routed(1);
+    expect(await session.submit("/new")).toMatchObject({
+      ok: true,
+      clientAction: { type: "new_session" },
+    });
+    expect(await controller.commandActions.newSession()).toMatchObject({
+      ok: false,
+      code: "one_session_per_process",
+    });
+    expect(controller.state()).toMatchObject({
+      session: { id: SAVED_SESSION_ID },
+      routing: { submissionId: "submission-1" },
+    });
+    expect(seen.opened).toBe(0);
+    end(picked());
+    expect(await reply).toMatchObject({ ok: true });
+    await session.settle();
+    await controller.idle();
+  });
+
+  it.each(["session.new", "/new", "newSession", "session.resume"] as const)(
+    "cancels the routing and finishes its records first, on %s",
+    async (how) => {
+      let atOpening: readonly unknown[] = [];
+      const { sessions, seen } = switcher(async () => {
+        atOpening = await session.records();
+      });
+      const session = await start("virtual", undefined, { sessions, holdAborted: true });
+      const { controller } = session;
+      const reply = session.submit("Fix it");
+      const { request, end } = await session.routed(1);
+      request.calls.started(routingCall());
+
+      const act = () => {
+        switch (how) {
+          case "session.new":
+            return controller.act("session.new", { discard: 0 });
+          case "/new":
+            return session.submit("/new");
+          case "newSession":
+            return controller.commandActions.newSession();
+          case "session.resume":
+            return controller.act("session.resume", { sessionId: "other", discard: 0 });
+        }
+      };
+      const switched = act();
+      await waitFor(() => request.signal.aborted, "the abort");
+      await Bun.sleep(0);
+      // The switch waits for the cleanup.
+      expect(seen.opened).toBe(0);
+      expect(controller.state().session.id).toBe(SAVED_SESSION_ID);
+
+      request.calls.completed({
+        ...routingCall(),
+        outcome: "cancelled",
+        usage: RECORDED_USAGE,
+        accountingComplete: false,
+      });
+      end(CANCELLED);
+      expect(await switched).toMatchObject({ ok: true });
+      expect((await reply).ok).toBe(false);
+      expect(controller.state().session.id).toBe(NEW_SESSION_ID);
+      expect(controller.state().session.usage).toBeUndefined();
+      expect(session.requests).toEqual([]);
+      expect(atOpening.slice(-3)).toEqual([
+        "routing_call_started",
+        "routing_call_completed",
+        "coding_task_not_started",
+      ]);
+      expect(await session.records()).toEqual([...atOpening]);
+      expect(await savedLines(session.folder)).toContainEqual(
+        expect.objectContaining({
+          record: "routing_call_completed",
+          outcome: "cancelled",
+          usage: RECORDED_USAGE,
+          accountingComplete: false,
+        }),
+      );
+    },
+  );
+
+  it("keeps the Session, without its routing, when the other one cannot be opened", async () => {
+    const { sessions } = switcher();
+    const session = await start("virtual", undefined, { sessions });
+    const { controller } = session;
+    const reply = session.submit("Fix it");
+    await session.routed(1);
+    expect(await controller.act("session.resume", { sessionId: "held", discard: 0 })).toMatchObject(
+      { ok: false, reason: { code: "held" } },
+    );
+    expect(await reply).toMatchObject({ ok: false, reason: { message: ROUTING_CANCELLED } });
+    expect(controller.state().session.id).toBe(SAVED_SESSION_ID);
+  });
+
+  it("asks about the Follow-up being routed too, and cancels nothing until then", async () => {
+    const { sessions } = switcher();
+    const session = await start("virtual", undefined, { sessions });
+    const { controller } = session;
+    const first = session.submit("first");
+    (await session.routed(1)).end(picked());
+    await first;
+    await session.submit("second");
+    await session.submit("third");
+    await session.settle();
+    const { request } = await session.routed(2);
+
+    expect(await session.submit("/new")).toEqual({
+      ok: true,
+      handled: true,
+      clientAction: { type: "confirm_new", count: 2 },
+    });
+    expect(await controller.commandActions.newSession()).toMatchObject({
+      ok: false,
+      code: "pending_follow_ups",
+    });
+    expect(request.signal.aborted).toBe(false);
+    expect(await controller.act("session.new", { discard: 2 })).toMatchObject({ ok: true });
+    expect(request.signal.aborted).toBe(true);
+    expect(controller.state().queue.items).toEqual([]);
+    expect(session.requests).toHaveLength(1);
+  });
+
+  it("is refused when a Coding Task starts routing while the other Session opens", async () => {
+    const opening = Promise.withResolvers<void>();
+    const asked = Promise.withResolvers<void>();
+    const { sessions, seen } = switcher(() => {
+      asked.resolve();
+      return opening.promise;
+    });
+    const session = await start("virtual", undefined, { sessions });
+    const { controller } = session;
+    const switched = controller.act("session.new", { discard: 0 });
+    await asked.promise;
+    const reply = session.submit("Fix it");
+    const { request, end } = await session.routed(1);
+    opening.resolve();
+    expect(await switched).toMatchObject({
+      ok: false,
+      reason: { code: "failed", message: ROUTING_UNDER_WAY },
+    });
+    expect(seen.abandoned).toBe(1);
+    expect(request.signal.aborted).toBe(false);
+    end(picked());
+    expect(await reply).toMatchObject({ ok: true });
+    await session.settle();
+    await controller.idle();
   });
 });
 

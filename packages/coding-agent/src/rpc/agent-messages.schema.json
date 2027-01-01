@@ -2686,6 +2686,15 @@
           },
           "required": ["id", "startedAt"]
         },
+        "routing": {
+          "type": "object",
+          "properties": {
+            "submissionId": {
+              "type": "string"
+            }
+          },
+          "required": ["submissionId"]
+        },
         "run": {
           "type": "object",
           "properties": {
@@ -3277,6 +3286,16 @@
                             "code": {
                               "type": "string",
                               "const": "run_active"
+                            }
+                          },
+                          "required": ["code"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "code": {
+                              "type": "string",
+                              "const": "routing_active"
                             }
                           },
                           "required": ["code"]
@@ -3893,6 +3912,16 @@
                 "code": {
                   "type": "string",
                   "const": "run_active"
+                }
+              },
+              "required": ["code"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "routing_active"
                 }
               },
               "required": ["code"]
@@ -4797,6 +4826,16 @@
                 "code": {
                   "type": "string",
                   "const": "run_active"
+                }
+              },
+              "required": ["code"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "routing_active"
                 }
               },
               "required": ["code"]
