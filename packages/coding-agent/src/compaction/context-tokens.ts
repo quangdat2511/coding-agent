@@ -14,8 +14,11 @@ function charactersOf(message: Message): number {
   for (const block of message.content) {
     switch (block.type) {
       case "text":
-      case "reasoning":
         characters += block.text.length;
+        break;
+      case "reasoning":
+        // Gemini's reasoning is never sent back.
+        if (block.api !== "generate_content") characters += block.text.length;
         break;
       case "tool_call":
         characters += block.name.length + block.arguments.length;

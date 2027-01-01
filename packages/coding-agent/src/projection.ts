@@ -21,6 +21,7 @@ import type {
   SessionReasoning,
   SessionSubmissionNotStarted,
 } from "./session-log.ts";
+import { appendReasoning } from "./streamed-reasoning.ts";
 import { accumulateTurnCost, calculateTurnCost } from "./turn-cost.ts";
 
 // Project a Session log entry onto the Session view and pending Approval (ADR 0004 §6 and §10).
@@ -469,7 +470,7 @@ function projectRunEvent(event: RunEvent, prev: TuiModel, options?: ProjectionOp
       });
 
     case "assistant_content_delta": {
-      const { kind, delta } = event.data;
+      const { blockIndex, kind, delta } = event.data;
       const redact = options?.redact;
       return replace(
         prev,
@@ -478,8 +479,16 @@ function projectRunEvent(event: RunEvent, prev: TuiModel, options?: ProjectionOp
         (entry) => {
           if (entry.status !== "streaming" || delta === "") return entry;
           if (kind === "reasoning") {
-            const reasoning = (entry.reasoning ?? "") + delta;
-            return { ...entry, reasoning: redact ? redact(reasoning) : reasoning };
+            const reasoning = appendReasoning(
+              entry.reasoning,
+              delta,
+              entry.reasoningBlockIndex === blockIndex,
+            );
+            return {
+              ...entry,
+              reasoning: redact ? redact(reasoning) : reasoning,
+              reasoningBlockIndex: blockIndex,
+            };
           }
           const text = entry.text + delta;
           return { ...entry, text: redact ? redact(text) : text };
@@ -494,7 +503,7 @@ function projectRunEvent(event: RunEvent, prev: TuiModel, options?: ProjectionOp
         prev,
         "assistant",
         entryId(event, "message", event.data.messageId),
-        (entry) => {
+        ({ reasoningBlockIndex: _, ...entry }) => {
           // The completed message is authoritative. A message cut off before any text keeps what
           // streamed. Only text from the completed message is displayed.
           const text = textOf(message);

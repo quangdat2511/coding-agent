@@ -259,7 +259,45 @@ describe("projectSessionLogEntry", () => {
         id: "s1/message/m1",
         text: "I'll fix add.",
         reasoning: "The test expects a sum.",
+        reasoningBlockIndex: 0,
         status: "streaming",
+      });
+    });
+
+    it("join their reasoning blocks with a blank line, as the stored reasoning does", () => {
+      const reasoningDelta = (blockIndex: number, delta: string) =>
+        event("assistant_content_delta", { messageId: "m1", blockIndex, kind: "reasoning", delta });
+      const streaming = project([
+        started,
+        messageStarted,
+        reasoningDelta(0, "Read the "),
+        reasoningDelta(0, "test first."),
+        event("assistant_content_delta", {
+          messageId: "m1",
+          blockIndex: 1,
+          kind: "text",
+          delta: "Done.",
+        }),
+        reasoningDelta(2, "Check "),
+        reasoningDelta(2, "once more."),
+      ]);
+
+      expect(streaming.sessionView.at(-1)).toMatchObject({
+        text: "Done.",
+        reasoning: "Read the test first.\n\nCheck once more.",
+      });
+
+      const completed = event("assistant_message_completed", {
+        messageId: "m1",
+        outcome: "completed",
+        message: message("Done."),
+      });
+      expect(projectSessionLogEntry(completed, streaming).sessionView.at(-1)).toEqual({
+        kind: "assistant",
+        id: "s1/message/m1",
+        text: "Done.",
+        reasoning: "Read the test first.\n\nCheck once more.",
+        status: "completed",
       });
     });
 

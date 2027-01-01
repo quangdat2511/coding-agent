@@ -3098,9 +3098,9 @@ describe("switching Sessions with Ctrl+N and Ctrl+R", () => {
           await awaitOutcomes(run.tui, 2);
           await awaitIdle(run.tui);
           expect(requestLevels).toEqual([
-            { thinkingLevel: "LOW" },
-            { thinkingLevel: "LOW" },
-            { thinkingLevel: "HIGH" },
+            { thinkingLevel: "LOW", includeThoughts: true },
+            { thinkingLevel: "LOW", includeThoughts: true },
+            { thinkingLevel: "HIGH", includeThoughts: true },
           ]);
           const before = await savedLines(folder(), SESSION_ID);
           expect(
@@ -5868,11 +5868,11 @@ describe("with the real Agent Run factory and a recorded provider", () => {
   it("stores Reasoning Blocks, replays them after Resume and keeps them in the warm request", async () => {
     const escapedCredential = 'sk-test-quoted"credential\\suffix';
     const details = [
-      { type: "reasoning.text", index: 0, text: "private reasoning", signature: "opaque/+=" },
+      { type: "reasoning.text", index: 0, text: "streamed reasoning", signature: "opaque/+=" },
     ];
     const block = {
       type: "reasoning",
-      text: "private reasoning",
+      text: "streamed reasoning",
       signature: JSON.stringify(details),
       api: "chat_completions",
     };
@@ -5908,16 +5908,20 @@ describe("with the real Agent Run factory and a recorded provider", () => {
             () => first.tui.latest().session.name === "Reasoned session",
             "the model's name",
           );
-          expect(first.tui.latest().sessionView).toContainEqual(
-            expect.objectContaining({ kind: "assistant", text: "First answer." }),
-          );
-          expect(JSON.stringify(first.tui.latest().sessionView)).not.toContain("private reasoning");
+          const shown = {
+            kind: "assistant",
+            text: "First answer.",
+            reasoning: "streamed reasoning",
+          };
+          expect(first.tui.latest().sessionView).toContainEqual(expect.objectContaining(shown));
 
           const saved = await savedLines(folderOf(repoRoot));
-          expect(saved.some(({ record }) => record === "reasoning")).toBe(false);
+          expect(saved.filter(({ record }) => record === "reasoning")).toMatchObject([
+            { text: "streamed reasoning" },
+          ]);
           expect(JSON.stringify(saved)).not.toContain("sk-test-quoted");
           expect(JSON.stringify(saved.find(({ type }) => type === "run_settled"))).not.toContain(
-            "private reasoning",
+            "streamed reasoning",
           );
           expect(saved).toContainEqual(
             expect.objectContaining({
@@ -5951,8 +5955,12 @@ describe("with the real Agent Run factory and a recorded provider", () => {
         try {
           await waitFor(() => resumed.tui.mounted(), "the resumed TUI");
           expect(resumed.tui.latest().session.name).toBe("Reasoned session");
-          expect(JSON.stringify(resumed.tui.latest().sessionView)).not.toContain(
-            "private reasoning",
+          expect(resumed.tui.latest().sessionView).toContainEqual(
+            expect.objectContaining({
+              kind: "assistant",
+              text: "First answer.",
+              reasoning: "streamed reasoning",
+            }),
           );
           await submit(resumed.tui, "Second task.");
           await awaitOutcomes(resumed.tui, 2);
@@ -6092,7 +6100,9 @@ describe("with the real Agent Run factory and a recorded provider", () => {
             content: "Second answer.",
             reasoning_content: "go reasoning",
           });
-          expect(JSON.stringify(resumed.tui.latest().sessionView)).not.toContain("go reasoning");
+          expect(resumed.tui.latest().sessionView).toContainEqual(
+            expect.objectContaining({ text: "Second answer.", reasoning: "go reasoning" }),
+          );
 
           clock.advanceBy(50_000);
           clock.fireDue();
@@ -6288,7 +6298,7 @@ describe("with the real Agent Run factory and a recorded provider", () => {
     "applies Thinking Level policies to application requests when the model declares off: $supportsOff",
     async ({ supportsOff }) => {
       // Exercise the application contract with a synthetic declaration, pending live verification.
-      const model = "claude-haiku-4-5";
+      const model = "claude-sonnet-5";
       await writeFile(
         join(agentHome, "models.json"),
         JSON.stringify({
@@ -6359,7 +6369,7 @@ describe("with the real Agent Run factory and a recorded provider", () => {
             await awaitOutcomes(run.tui, 2);
             await awaitIdle(run.tui);
             expect(sent[1]?.body).toMatchObject({
-              thinking: { type: "adaptive" },
+              thinking: { type: "adaptive", display: "summarized" },
               output_config: { effort: "high" },
             });
             expect(clock.pending).toBe(1);
@@ -6417,7 +6427,9 @@ describe("with the real Agent Run factory and a recorded provider", () => {
 
           expect(outcomes(first.tui.latest())).toEqual(["succeeded"]);
           const saved = await savedLines(folderOf(repoRoot));
-          expect(saved.some(({ record }) => record === "reasoning")).toBe(false);
+          expect(saved.filter(({ record }) => record === "reasoning")).toMatchObject([
+            { text: reasoning },
+          ]);
           expect(saved).toContainEqual(
             expect.objectContaining({
               schemaVersion: 1,
@@ -6448,10 +6460,11 @@ describe("with the real Agent Run factory and a recorded provider", () => {
         const resumed = start({ ...settings, withoutModel: true, continueLatest: true });
         try {
           await waitFor(() => resumed.tui.mounted(), "the resumed TUI");
-          const displayed = JSON.stringify(resumed.tui.latest().sessionView);
-          expect(displayed).toContain("Visible answer.");
-          expect(displayed).not.toContain(reasoning);
-          expect(displayed).not.toContain(redacted);
+          const { sessionView } = resumed.tui.latest();
+          expect(sessionView).toContainEqual(
+            expect.objectContaining({ kind: "assistant", text: "Visible answer.", reasoning }),
+          );
+          expect(JSON.stringify(sessionView)).not.toContain(redacted);
 
           await submit(resumed.tui, "Second Coding Task.");
           await awaitOutcomes(resumed.tui, 2);

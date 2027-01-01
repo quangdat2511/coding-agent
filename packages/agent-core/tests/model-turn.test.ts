@@ -8,6 +8,7 @@ import {
   createTestKit,
   openRunWith,
   openTestRun,
+  streamedBlock,
   streamOf,
   textMessage,
   textTurn,
@@ -186,6 +187,59 @@ describe("running a Model Turn", () => {
       },
       { type: "run_settled", data: { result: await run.result() } },
     ]);
+  });
+
+  it("publishes streamed reasoning as its own kind, in the order the model sent it", async () => {
+    const drafts: AgentState[] = [];
+    const answer: AssistantMessage = {
+      ...textMessage("Fixed it."),
+      content: [
+        { type: "reasoning", text: "Read the test.", api: "messages" },
+        { type: "text", text: "Fixed it." },
+        { type: "reasoning", text: "Check once more.", api: "messages" },
+      ],
+    };
+    const { run } = openTestRun({
+      model: {
+        turns: [
+          () =>
+            streamOf(async function* () {
+              yield { type: "stream_start" };
+              yield* streamedBlock(0, "reasoning", "Read ", "the test.");
+              yield* streamedBlock(2, "text", "Fixed it.");
+              yield* streamedBlock(3, "reasoning", "Check once more.");
+              drafts.push(run.snapshot());
+              yield { type: "turn_end", message: answer };
+            }),
+        ],
+      },
+    });
+
+    await run.dispatch({ type: "start", task });
+    await run.result();
+    const events = await collect(run.events());
+
+    const messageId = "assistant_message-1";
+    expect(
+      events.filter((event) => event.type === "assistant_content_delta").map(({ data }) => data),
+    ).toEqual([
+      { messageId, blockIndex: 0, kind: "reasoning", delta: "Read " },
+      { messageId, blockIndex: 0, kind: "reasoning", delta: "the test." },
+      { messageId, blockIndex: 1, kind: "text", delta: "Fixed it." },
+      { messageId, blockIndex: 2, kind: "reasoning", delta: "Check once more." },
+    ]);
+    expect(drafts).toMatchObject([
+      {
+        assistantMessage: {
+          blocks: [
+            { kind: "reasoning", text: "Read the test." },
+            { kind: "text", text: "Fixed it." },
+            { kind: "reasoning", text: "Check once more." },
+          ],
+        },
+      },
+    ]);
+    expect(run.snapshot().transcript[1]).toEqual(answer);
   });
 
   it("keeps opaque provider reasoning for the next request but never publishes it", async () => {

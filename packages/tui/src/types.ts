@@ -353,6 +353,8 @@ export type SessionViewEntry =
       readonly text: string;
       // Displayable reasoning (ADR 0002 §3), absent when the message streamed none.
       readonly reasoning?: string;
+      // The block of the latest reasoning delta, set only while the message streams.
+      readonly reasoningBlockIndex?: number;
       // assistant_message_completed outcomes, plus "streaming" until that event arrives.
       readonly status: "streaming" | "completed" | "failed" | "cancelled";
     }

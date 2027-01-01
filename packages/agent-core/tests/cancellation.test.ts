@@ -6,6 +6,7 @@ import {
   fakeTool,
   fakeWriteTool,
   openTestRun,
+  streamedBlock,
   streamOf,
   textMessage,
   textTurn,
@@ -73,6 +74,37 @@ describe("cancelling an Agent Run", () => {
   });
 
   describe("Cancellation from streaming_model state", () => {
+    it("keeps the reasoning of a stopped answer apart from its text", async () => {
+      const streamed = Promise.withResolvers<void>();
+      const { run } = openTestRun({
+        model: {
+          turns: [
+            () =>
+              streamOf(async function* () {
+                yield { type: "stream_start" };
+                yield* streamedBlock(0, "reasoning", "Read the test first.");
+                yield* streamedBlock(1, "text", "Working on it...");
+                streamed.resolve();
+                await waitForPhase(run, "cancelling");
+                throw new Error("model stream aborted");
+              }),
+          ],
+        },
+      });
+
+      await run.dispatch({ type: "start", task });
+      await streamed.promise;
+      await run.dispatch({ type: "cancel" });
+      await run.result();
+
+      const events = await collect(run.events());
+      const messageCompleted = events.find((e) => e.type === "assistant_message_completed");
+      expect(messageCompleted?.data).toMatchObject({
+        outcome: "cancelled",
+        message: { content: [{ type: "text", text: "Working on it..." }] },
+      });
+    });
+
     it("aborts the active model stream, completes the partial assistant message and turn as cancelled, and settles", async () => {
       let aborted = false;
       const { run } = openTestRun({

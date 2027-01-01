@@ -814,7 +814,9 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
         : { reason: "error", rawReason: reasonOrFailure.code };
     return {
       role: "assistant",
-      content: draft.blocks.map(({ text }) => ({ type: "text", text })),
+      content: draft.blocks.flatMap(({ kind, text }) =>
+        kind === "text" ? [{ type: "text", text }] : [],
+      ),
       model: model.id,
       finishReason,
       ...(draft.usage !== undefined ? { usage: draft.usage } : {}),
@@ -1190,16 +1192,16 @@ export function createAgentRun(config: OpenRunConfig, initial: ReadyState): Agen
               ...(runTelemetry && { telemetry: runTelemetry.turn() }),
             },
           ),
-        (blockIndex, delta) => {
+        (blockIndex, kind, delta) => {
           if (breachedLimit !== undefined || state.phase !== "streaming_model") return;
           const blocks = draft.blocks.slice();
           const block = blocks[blockIndex];
-          blocks[blockIndex] = { kind: "text", text: (block?.text ?? "") + delta };
+          blocks[blockIndex] = { kind, text: (block?.text ?? "") + delta };
           draft = { ...draft, messageId, blocks };
           currentDraft = draft;
           commit(streaming(modelTurn, draft), {
             type: "assistant_content_delta",
-            data: { messageId, blockIndex, kind: "text", delta },
+            data: { messageId, blockIndex, kind, delta },
           });
         },
         (usage) => {

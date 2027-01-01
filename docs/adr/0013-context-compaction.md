@@ -172,7 +172,9 @@ Context Tokens are the tokens that the next model request of a Session sends.
   outputTokens`, as Table C of `docs/research/provider-context-overflow.md` gives.
 - The estimate of a message is its character count divided by 4, rounded up. It counts text, Tool
   Call names and arguments, and Tool Result content. **Amendment (CDA-363).** It also estimates
-  Reasoning Block text.
+  Reasoning Block text. **Amendment (CDA-598).** It leaves out the reasoning of Gemini models, which
+  is never sent back ([ADR 0029](./0029-live-reasoning.md) §5). The usage that the provider reports
+  still counts it.
 - Sometimes no such Assistant Message exists, or its usage is missing or zero. Then Context Tokens =
   the estimate of the whole Transcript plus the estimate of the system prompt and the Tool
   Declarations. Examples are the first Model Turn of a Session and the first Model Turn after a

@@ -315,8 +315,8 @@ function extensionResultLines(lines: readonly ExtensionStyledLine[], columns: nu
 // Reasoning comes before the text, indented under the header, so it reads as the model thinking
 // rather than as its answer. Collapsed, it is one summary row that names the key that shows it.
 function assistantLines(entry: Entry<"assistant">, columns: number, view: DisplayView): Line[] {
-  const reasoning = entry.reasoning ?? "";
-  const collapsed = view.thinking === "collapsed" && reasoning.trim() !== "";
+  const reasoning = (entry.reasoning ?? "").trimEnd();
+  const collapsed = view.thinking === "collapsed" && reasoning !== "";
   const summary =
     view.thinkingKey === undefined ? "▸ thinking" : `▸ thinking (${view.thinkingKey} shows)`;
   return [

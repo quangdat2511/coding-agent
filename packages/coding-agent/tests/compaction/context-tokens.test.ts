@@ -77,6 +77,16 @@ describe("estimateMessage", () => {
     expect(estimateMessage(message)).toBe(3);
   });
 
+  it("leaves out Gemini's reasoning, which is never sent back", () => {
+    const message = assistant("done");
+    message.content.unshift({
+      type: "reasoning",
+      text: "check it".repeat(100),
+      api: "generate_content",
+    });
+    expect(estimateMessage(message)).toBe(1);
+  });
+
   it("rounds each message up on its own when it sums messages", () => {
     expect(estimateMessages([user("a"), user("b"), user("c")])).toBe(3);
     expect(estimateMessages([])).toBe(0);

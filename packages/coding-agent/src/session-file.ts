@@ -23,6 +23,7 @@ import type {
 import type { SessionNaming } from "./session-name.ts";
 import { sessionFileName } from "./sessions-folder.ts";
 import { isStored, versionedSerializer } from "./stored-events.ts";
+import { appendReasoning } from "./streamed-reasoning.ts";
 import { CODING_AGENT_TELEMETRY_SCHEMA } from "./telemetry-schema.ts";
 
 // The newest version that this build reads. It writes it only on the lines of a prune.
@@ -370,22 +371,33 @@ function eventLines(
   line: (record: SessionFileRecord) => string,
   redact: Redact,
 ): (event: RunEvent, submissionId?: string) => string {
-  const streamedReasoning = new Map<string, string>();
+  const streamedReasoning = new Map<
+    string,
+    { readonly text: string; readonly blockIndex: number }
+  >();
 
   function collectReasoning({ data }: AssistantContentDeltaEvent): void {
-    const { messageId, kind, delta } = data;
+    const { messageId, blockIndex, kind, delta } = data;
     if (kind !== "reasoning" || delta === "") return;
-    streamedReasoning.set(messageId, (streamedReasoning.get(messageId) ?? "") + delta);
+    const streamed = streamedReasoning.get(messageId);
+    streamedReasoning.set(messageId, {
+      text: appendReasoning(streamed?.text, delta, streamed?.blockIndex === blockIndex),
+      blockIndex,
+    });
   }
 
   function reasoningLineBefore(event: RunEvent): string {
     if (event.type !== "assistant_message_completed") return "";
     const { messageId } = event.data;
-    const text = streamedReasoning.get(messageId);
+    const streamed = streamedReasoning.get(messageId);
     streamedReasoning.delete(messageId);
-    if (text === undefined) return "";
-    const { occurredAt } = event;
-    return line({ record: "reasoning", occurredAt, assistantMessageId: messageId, text });
+    if (streamed === undefined) return "";
+    return line({
+      record: "reasoning",
+      occurredAt: event.occurredAt,
+      assistantMessageId: messageId,
+      text: streamed.text,
+    });
   }
 
   return (event, submissionId) => {

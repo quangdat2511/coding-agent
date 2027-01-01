@@ -30,8 +30,13 @@ function event(sequence: number, type: RunEvent["type"], data: object): RunEvent
 
 const runStarted = event(1, "run_started", { task: { objective: "Fix it" }, carriedMessages: 0 });
 
-const delta = (sequence: number, messageId: string, kind: "text" | "reasoning", text: string) =>
-  event(sequence, "assistant_content_delta", { messageId, blockIndex: 0, kind, delta: text });
+const delta = (
+  sequence: number,
+  messageId: string,
+  kind: "text" | "reasoning",
+  text: string,
+  blockIndex = 0,
+) => event(sequence, "assistant_content_delta", { messageId, blockIndex, kind, delta: text });
 
 const completed = (sequence: number, messageId: string, outcome: "completed" | "cancelled") =>
   event(sequence, "assistant_message_completed", {
@@ -203,6 +208,29 @@ describe("the lines a Run Event adds", () => {
           assistantMessageId: "message-3",
           text: "Stop",
         },
+      ]);
+    });
+  });
+});
+
+describe("the reasoning record", () => {
+  it("joins the reasoning blocks of one message with a blank line", async () => {
+    await withTemporaryDirectory(async (folder) => {
+      const file = createSessionFile(sessionFileOptions(folder));
+      for (const saved of [
+        runStarted,
+        delta(2, "message-1", "reasoning", "Read the ", 0),
+        delta(3, "message-1", "reasoning", "test first.\n\n", 0),
+        delta(4, "message-1", "text", "Done.", 1),
+        delta(5, "message-1", "reasoning", "Check once more.", 2),
+        completed(6, "message-1", "completed"),
+      ]) {
+        file.save(saved);
+      }
+
+      const reasoning = (await savedLines(folder)).filter(({ record }) => record === "reasoning");
+      expect(reasoning.map(({ text }) => text)).toEqual([
+        "Read the test first.\n\nCheck once more.",
       ]);
     });
   });
