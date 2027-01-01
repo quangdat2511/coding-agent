@@ -294,7 +294,8 @@ export function mountTui(
   const home = options.home ?? homedir();
   // Decided once, as the TUI mounts, and kept for as long as it is shown.
   const styled = stylingAllowed(streams.stdout, options.env ?? process.env);
-  // Turns the spinner of the top border while a run or a Manual Compaction is shown.
+  // Turns the spinner of the top border while a run, a Manual Compaction or an Extension Command is
+  // shown.
   let spinner: ReturnType<typeof setInterval> | undefined;
   let model = props.model;
   // The key table with the Keybindings File of the model applied and the Extension Shortcuts bound.
@@ -713,10 +714,10 @@ export function mountTui(
     };
   }
 
-  // The spinner turns only while a run or a Manual Compaction is shown, and its ticks count the
-  // temporary row's timer. unmount stops it, and draw never starts it again.
+  // The spinner turns only while a run, a Manual Compaction or an Extension Command is shown, and
+  // its ticks count the temporary row's timer. unmount stops it, and draw never starts it again.
   function turnSpinner() {
-    if (model.run !== undefined || model.compaction !== undefined) {
+    if (model.run !== undefined || model.compaction !== undefined || commandRunning()) {
       if (spinner === undefined) {
         spinner = setInterval(() => draw(), SPINNER_MS);
         spinner.unref?.();

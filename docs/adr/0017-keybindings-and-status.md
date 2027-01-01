@@ -139,7 +139,7 @@ when the action is unbound.
 | Surface | Contents |
 | --- | --- |
 | Top border, left | `~/root (branch) · session.name`. Omit the branch outside Git and omit the separator when the Session has no name. |
-| Top border, right | `● idle`, `⠋ running · turn N/M`, `⠋ compacting`, or `! waiting`. A working message may replace `running` while preserving the turn counter. |
+| Top border, right (**Amendment (CDA-627)**) | `● idle`, `⠋ running · turn N/M`, `⠋ compacting`, `⠋ /name +N`, or `! waiting`. A working message may replace `running` while preserving the turn counter. With no run and no Manual Compaction shown, a running Extension Command shows its name, and `+N` counts the other Extension Commands that run. |
 | Scope row (**Amendment (CDA-387)**) | Below the model rows, while a Scoped Model is listed: the position or `outside`, the counts and the cycle keys (ADR 0009 §8.2). |
 | Model rows (**Amendment (CDA-379)**) | Selected, or Now and a distinct Next, below the Prompt (ADR 0009 §8.2). |
 | Footer, main row (**Amendment (CDA-379)**) | The last interior row. Shows Session Usage and Context Tokens on the left, as specified in ADR 0009 §8.2. |
@@ -179,6 +179,10 @@ and turn counter. If the resulting message budget is less than four columns, use
 `⠋ running · turn N/M`. The proportional cap leaves room for Repository Root and branch on
 narrow terminals. This extends ADR 0011's declarative boundary without giving Extensions
 React or Ink header/footer factories or a terminal title setter.
+
+**Amendment (CDA-627).** The name of a running Extension Command gets the same cap, within the
+budget left after the spinner and `+N`. If that budget is less than four columns, show `running`
+instead of the name and keep `+N`.
 
 ### 5. Live Git branch
 

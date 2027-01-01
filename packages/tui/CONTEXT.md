@@ -13,8 +13,8 @@ _Avoid_: CLI output, command prompt, terminal framework
 **Frame**:
 The border around the whole Full-screen TUI, enclosing the Session view, Queue strip, Prompt, and
 Footer. The top border shows Repository Root, Git branch when present, Session name, and run
-state. The bottom border shows mode key hints or a brief amber notice, with queue counts on the
-right.
+state, or the running Extension Command while no run or Manual Compaction is shown. The bottom
+border shows mode key hints or a brief amber notice, with queue counts on the right.
 _Avoid_: Status bar, chrome
 
 **Key table**:

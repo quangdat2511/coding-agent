@@ -507,6 +507,7 @@ A frame surrounds the Full-screen TUI. The left side of its top border shows the
 detached HEAD and is omitted outside Git. An unnamed Session omits the separator and name.
 On the right, it shows a spinner with
 `running · turn 2/4` during an Agent Run, a spinner with `compacting` during Manual Compaction,
+a spinner with the command name, such as `/wait +1`, while only Extension Commands run,
 an amber `! waiting` while Follow-ups wait, or `● idle`. An Extension can replace `running` with
 a working message. Inside the frame, the Session view is above a separator and the Prompt, marked
 `›`. The bottom border shows the key hints of the current mode, and on the right the

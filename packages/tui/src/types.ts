@@ -18,7 +18,7 @@ export interface TuiModel {
   readonly run?: TuiRun;
   // The Extension Commands that run, in the order they started, from the Session Controller's
   // extensionCommands (ADR 0025 §6). Absent while none runs. With no run and no Manual Compaction
-  // shown, the cancel keys stop them.
+  // shown, the cancel keys stop them and the top border names the first one.
   readonly extensionCommands?: readonly TuiExtensionCommand[];
   // The latest Extension text for the Frame's running indicator (ADR 0017 §4).
   readonly workingMessage?: string;
