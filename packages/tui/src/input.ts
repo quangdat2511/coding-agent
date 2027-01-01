@@ -373,8 +373,9 @@ export function routePaste(
 }
 
 // The Prompt's keys come from the key table. The cancel keys cancel the run or the Manual
-// Compaction shown, or with neither they are a Quit press; Ctrl+C reaches the policy because
-// mountTui turns off Ink's exitOnCtrlC.
+// Compaction shown, with neither they stop the Extension Commands that run, and with none of the
+// three they are a Quit press; Ctrl+C reaches the policy because mountTui turns off Ink's
+// exitOnCtrlC.
 function routePromptKey(input: string, key: KeyPress, bindings: KeyBindings): readonly KeyAction[] {
   const binding = bindingOf(bindings, "prompt", input, key);
   if (binding !== undefined && isExtensionCommand(binding)) {

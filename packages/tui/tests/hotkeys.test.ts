@@ -24,7 +24,7 @@ describe("formatHotkeys", () => {
       "  Alt+P                 select the previous Scoped Model (model.cycleBackward)",
       "  Ctrl+T                open the Thinking Level mode (thinking.open)",
       "  Shift+Tab             step to the next Thinking Level (thinking.step)",
-      "  Esc / Ctrl+C          cancel the run, or quit when pressed twice (run.cancel)",
+      "  Esc / Ctrl+C          cancel the run, a Manual Compaction or an Extension Command, or quit when pressed twice (run.cancel)",
       "  Ctrl+O                show or hide Tool Call outputs and Compaction notes (details.toggle)",
       "  Alt+T                 show or collapse the reasoning (thinking.toggle)",
       "Queue selection mode:",
@@ -32,28 +32,28 @@ describe("formatHotkeys", () => {
       "  e                     edit the item (queue.edit)",
       "  d                     delete the item (queue.delete)",
       "  Esc                   go back (mode.leave)",
-      "  Ctrl+C                cancel the run, or quit when pressed twice (run.cancel)",
+      "  Ctrl+C                cancel the run, a Manual Compaction or an Extension Command, or quit when pressed twice (run.cancel)",
       "Edit of a queued item:",
       "  Enter                 save the edit (queue.editEnd)",
       "  Shift+Enter / Ctrl+J  start a new line (prompt.newLine)",
       "  Esc                   go back (mode.leave)",
-      "  Ctrl+C                cancel the run, or quit when pressed twice (run.cancel)",
+      "  Ctrl+C                cancel the run, a Manual Compaction or an Extension Command, or quit when pressed twice (run.cancel)",
       "Session picker:",
       "  Enter                 resume the Session (session.resume)",
       "  Esc                   go back (mode.leave)",
-      "  Ctrl+C                cancel the run, or quit when pressed twice (run.cancel)",
+      "  Ctrl+C                cancel the run, a Manual Compaction or an Extension Command, or quit when pressed twice (run.cancel)",
       "Model selector:",
       "  Enter                 select the model (model.select)",
       "  Tab                   toggle Available Models and all models (model.toggleAll)",
       "  Esc                   go back (mode.leave)",
-      "  Ctrl+C                cancel the run, or quit when pressed twice (run.cancel)",
+      "  Ctrl+C                cancel the run, a Manual Compaction or an Extension Command, or quit when pressed twice (run.cancel)",
       "Thinking Level mode:",
       "  Enter                 select the Thinking Level (thinking.set)",
       "  Esc                   go back (mode.leave)",
-      "  Ctrl+C                cancel the run, or quit when pressed twice (run.cancel)",
+      "  Ctrl+C                cancel the run, a Manual Compaction or an Extension Command, or quit when pressed twice (run.cancel)",
       "Scoped Models list:",
       "  Esc                   go back (mode.leave)",
-      "  Ctrl+C                cancel the run, or quit when pressed twice (run.cancel)",
+      "  Ctrl+C                cancel the run, a Manual Compaction or an Extension Command, or quit when pressed twice (run.cancel)",
     ]);
   });
 
@@ -131,7 +131,8 @@ describe("/hotkeys in the Session view", () => {
         clientAction: { type: "show_hotkeys" },
       }),
     });
-    const terminal = createTestTerminal(100, 96);
+    // Tall enough for two blocks, whose `run.cancel` rows take two rows each at this width.
+    const terminal = createTestTerminal(100, 120);
     const tui = mountOn(terminal, { sessionView: [FIRST], ...model }, handlers);
     await tui.flush();
     const showHotkeys = async () => {
