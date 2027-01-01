@@ -196,38 +196,51 @@ export function sessionTitle(session: TuiSession, home: string): string {
 }
 
 // During an Agent Run, show a spinner, a working message or "running", and the Model Turn once it
-// starts. `columns` sets the message budget and `now` turns the spinner.
+// starts. With no run and no Manual Compaction shown, a running Extension Command shows the spinner
+// and the name of the first one, with the count of the others (ADR 0017 §4, CDA-627). `columns`
+// sets the message budget and `now` turns the spinner.
 export function runState(
   {
     run,
     queue,
     compaction,
+    extensionCommands,
     workingMessage,
-  }: Pick<TuiModel, "run" | "queue" | "compaction" | "workingMessage">,
+  }: Pick<TuiModel, "run" | "queue" | "compaction" | "extensionCommands" | "workingMessage">,
   columns: number,
   now: number,
 ): { readonly text: string; readonly color: string } {
   const spinner = SPINNER[Math.floor(now / SPINNER_MS) % SPINNER.length] ?? SPINNER[0];
+  const prefix = `${spinner} `;
+  const rightBudget = borderRightBudget(columns);
   if (run === undefined) {
     if (compaction !== undefined) {
       return { text: `${spinner} compacting`, color: BLUE };
+    }
+    const [command, ...others] = extensionCommands ?? [];
+    if (command !== undefined) {
+      const more = others.length > 0 ? ` +${others.length}` : "";
+      const name = oneLine(`/${command.command}`);
+      const label = fitLabel(name, rightBudget, prefix + more) ?? "running";
+      return { text: `${prefix}${label}${more}`, color: BLUE };
     }
     return queue.waiting === undefined
       ? { text: "● idle", color: GREEN }
       : { text: "! waiting", color: AMBER };
   }
   const turn = run.modelTurn > 0 ? ` · turn ${run.modelTurn}/${run.maxModelTurns}` : "";
-  const prefix = `${spinner} `;
   const message = oneLine(workingMessage ?? "");
-  const rightBudget = borderRightBudget(columns);
-  // Reserve the spinner and Model Turn, and leave room for the Session title (ADR 0017 §4).
-  const messageBudget = Math.min(
-    40,
-    Math.floor(rightBudget / 2),
-    rightBudget - stringWidth(prefix + turn),
-  );
-  const label = message !== "" && messageBudget >= 4 ? truncate(message, messageBudget) : "running";
+  const label =
+    (message === "" ? undefined : fitLabel(message, rightBudget, prefix + turn)) ?? "running";
   return { text: `${prefix}${label}${turn}`, color: BLUE };
+}
+
+// A label of the running indicator, cut to the working message cap: at most 40 columns and half of
+// the border's right budget, after `reserved` (ADR 0017 §4). Undefined when fewer than four columns
+// are left, so that the indicator says "running".
+function fitLabel(label: string, rightBudget: number, reserved: string): string | undefined {
+  const budget = Math.min(40, Math.floor(rightBudget / 2), rightBudget - stringWidth(reserved));
+  return budget >= 4 ? truncate(label, budget) : undefined;
 }
 
 // The overlay as it is drawn: the Approval, where its parts go, and the reason once one is typed.

@@ -713,10 +713,10 @@ export function mountTui(
     };
   }
 
-  // The spinner turns only while a run or a Manual Compaction is shown, and its ticks count the
-  // temporary row's timer. unmount stops it, and draw never starts it again.
+  // The spinner turns only while a run, a Manual Compaction or an Extension Command is shown, and
+  // its ticks count the temporary row's timer. unmount stops it, and draw never starts it again.
   function turnSpinner() {
-    if (model.run !== undefined || model.compaction !== undefined) {
+    if (model.run !== undefined || model.compaction !== undefined || commandRunning()) {
       if (spinner === undefined) {
         spinner = setInterval(() => draw(), SPINNER_MS);
         spinner.unref?.();
