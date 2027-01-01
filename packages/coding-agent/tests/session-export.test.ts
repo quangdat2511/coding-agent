@@ -228,6 +228,48 @@ describe("the page of exportSession", () => {
     });
   });
 
+  it("shows the stored reasoning of each message, also of one that was stopped", async () => {
+    const reasoningLine = (text: string) =>
+      recordLine("reasoning", {
+        occurredAt: "2026-12-02T11:00:04.000Z",
+        assistantMessageId: "message-1",
+        text,
+      });
+    const withReasoning = (lines: readonly string[], text: string) =>
+      lines.toSpliced(3, 0, reasoningLine(text));
+    const html = await pageOf([
+      ...SESSION.slice(0, 2),
+      ...withReasoning(runLines("run-1", TASK, "11:00"), "Read the test first."),
+      ...withReasoning(
+        [
+          ...runLines("run-2", "Go on", "12:00").slice(0, 3),
+          eventLine("run-2", 5, "12:00:05", "assistant_message_completed", {
+            messageId: "message-1",
+            outcome: "cancelled",
+            message: {
+              role: "assistant",
+              content: [],
+              model: "scripted-1",
+              finishReason: { reason: "cancelled" },
+              usage: { inputTokens: 1, outputTokens: 1 },
+            },
+          }),
+        ],
+        "Look at the clock.",
+      ),
+    ]);
+    const messages = html.match(/<section class="entry assistant">.*?<\/section>/gs) ?? [];
+
+    expect(messages).toHaveLength(2);
+    expect(messages[0]).toMatch(/\[completed\].*Read the test first\..*▸ thinking.*Done\./s);
+    expect(messages[1]).toMatch(/\[cancelled\].*Look at the clock\..*▸ thinking/s);
+    expect(html).toContain("Collapse thinking");
+  });
+
+  it("has no button for reasoning when the Session file holds none", async () => {
+    expect(await pageOf(SESSION)).not.toContain("Collapse thinking");
+  });
+
   it("shows an Assistant Message that is still streaming, and closes nothing", async () => {
     const html = await pageOf(SESSION.slice(0, 5));
 
@@ -333,6 +375,15 @@ describe("a secret that the redactor knows", () => {
           queueIndex: 0,
           toolCall: { id: "c1", providerId: "p1", name: "audit_note", arguments: "{}" },
         }),
+        eventLine("run-2", 3, "12:00:03", "assistant_message_started", {
+          modelTurnId: "turn-2",
+          messageId: "message-2",
+        }),
+        recordLine("reasoning", {
+          occurredAt: "2026-12-02T12:00:04.000Z",
+          assistantMessageId: "message-2",
+          text: `Try ${secret}`,
+        }),
         recordLine("name", { occurredAt: "2026-12-02T12:01:00.000Z", name: `About ${secret}` }),
       ],
       {
@@ -347,6 +398,7 @@ describe("a secret that the redactor knows", () => {
     expect(html).toContain("<title>About [redacted]</title>");
     expect(html).toContain("Use [redacted]");
     expect(html).toContain("key [redacted]");
+    expect(html).toContain("Try [redacted]");
   });
 
   it("is not on the page when escape sequences or control characters split it in the Session file", async () => {

@@ -358,6 +358,9 @@ Compaction, because it reads the [Session file](#session-files) and changes noth
 - The page shows what the Session view shows after a resume, with the rows that loaded Extensions
   draw. An Agent Run that has not ended appears as far as it is saved. Cache Warming notices are left
   out, but their cost is in the page's Usage.
+- The model's reasoning is expanded at first. "Collapse thinking" at the top of the page turns all of
+  it into one "▸ thinking" line for each message, and "Expand thinking" shows it again. The page has
+  no script, and a Session without reasoning has no button.
 - Provider credentials appear as `[redacted]`. The page still holds what the model read and wrote,
   so read it before you share it.
 - Before the first Coding Task there is no Session file, so nothing is written.
