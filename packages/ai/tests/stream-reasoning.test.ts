@@ -511,4 +511,243 @@ describe("Chat Completions", () => {
     expect(events).toEqual(["0 start text", "0 text_delta: Answer", "0 stop"]);
     expect(content).toEqual([{ type: "text", text: "Answer" }]);
   });
+  const reasoningField = chatReply([
+    { reasoning: "Need " },
+    { reasoning_content: "", reasoning: "the key." },
+    toolCall,
+  ]);
+
+  it("reads the reasoning field of a Custom Provider and sends it back under that name", async () => {
+    const first = await replay(
+      { provider: "custom-chat", model: "custom-model", reply: reasoningField },
+      { streamReasoning: true },
+    );
+
+    expect(first.events).toEqual([
+      "0 start reasoning",
+      "0 reasoning_delta: Need the key.",
+      "0 stop",
+      "1 start tool_call",
+      "1 stop",
+    ]);
+    expect(first.content).toEqual([
+      { type: "reasoning", text: "Need the key.", api: "chat_completions", textField: "reasoning" },
+      { type: "tool_call", toolCallId: "call-1", name: "lookup", arguments: "{}" },
+    ]);
+
+    const second = await replay(
+      {
+        provider: "custom-chat",
+        model: "custom-model",
+        reply: chatReply([{ content: "Done." }]),
+        messages: [
+          question,
+          {
+            role: "assistant",
+            model: "custom-model",
+            content: first.content,
+            finishReason: { reason: "tool_call", rawReason: "tool_calls" },
+          },
+          {
+            role: "user",
+            content: [{ type: "tool_result", toolCallId: "call-1", content: "42", isError: false }],
+          },
+        ],
+      },
+      { streamReasoning: true },
+    );
+    const assistant = (second.request.messages as Record<string, unknown>[])[1];
+    expect(assistant).toMatchObject({ role: "assistant", reasoning: "Need the key." });
+    expect(assistant).not.toHaveProperty("reasoning_content");
+  });
+
+  it("names the block by its first text, after an empty reasoning_content opened it", async () => {
+    const { content } = await replay(
+      {
+        provider: "custom-chat",
+        model: "custom-model",
+        reply: chatReply([
+          { reasoning_content: "" },
+          { reasoning: "Late." },
+          { content: "Answer" },
+        ]),
+      },
+      { streamReasoning: true },
+    );
+
+    expect(content[0]).toEqual({
+      type: "reasoning",
+      text: "Late.",
+      api: "chat_completions",
+      textField: "reasoning",
+    });
+  });
+
+  it("reads one field in each chunk, reasoning_content first", async () => {
+    const { events, content } = await replay(
+      {
+        provider: "custom-chat",
+        model: "custom-model",
+        reply: chatReply([
+          { reasoning_content: "Same text.", reasoning: "Same text." },
+          { content: "Answer" },
+        ]),
+      },
+      { streamReasoning: true },
+    );
+
+    expect(events).toEqual([
+      "0 start reasoning",
+      "0 reasoning_delta: Same text.",
+      "0 stop",
+      "1 start text",
+      "1 text_delta: Answer",
+      "1 stop",
+    ]);
+    expect(content[0]).toEqual({ type: "reasoning", text: "Same text.", api: "chat_completions" });
+  });
+
+  it("does not read the reasoning field with the switch off", async () => {
+    const off = await replay(
+      { provider: "custom-chat", model: "custom-model", reply: reasoningField },
+      {},
+    );
+
+    // The empty reasoning_content opens a block, as it did before the reasoning field was read.
+    expect(off.events).toEqual(["1 start tool_call", "1 stop"]);
+    expect(off.content).toEqual([
+      { type: "reasoning", text: "", api: "chat_completions" },
+      { type: "tool_call", toolCallId: "call-1", name: "lookup", arguments: "{}" },
+    ]);
+  });
+
+  it.each([
+    { provider: "opencode", model: "deepseek-v4.1-flash" },
+    { provider: "openrouter", model: "deepseek/deepseek-v4.1-flash" },
+  ])("does not read the reasoning field of $provider", async (target) => {
+    const { events, content } = await replay(
+      { ...target, reply: reasoningField },
+      { streamReasoning: true },
+    );
+
+    expect(events).toEqual(["1 start tool_call", "1 stop"]);
+    expect(content).toMatchObject([{ type: "reasoning", text: "" }, { type: "tool_call" }]);
+    expect(content[0]).not.toHaveProperty("textField");
+  });
+
+  it("lets reasoning_details win over the reasoning field", async () => {
+    const { content } = await replay(
+      {
+        provider: "custom-chat",
+        model: "custom-model",
+        reply: chatReply([
+          {
+            reasoning: "plain copy",
+            reasoning_details: [{ type: "reasoning.text", text: "Detailed." }],
+          },
+          { content: "Answer" },
+        ]),
+      },
+      { streamReasoning: true },
+    );
+
+    expect(content[0]).toMatchObject({ type: "reasoning", text: "Detailed." });
+    expect(content[0]).not.toHaveProperty("textField");
+  });
+
+  it("drops an empty reasoning_content next to the reasoning field when it sends the turn back", async () => {
+    const first = await replay(
+      {
+        provider: "custom-chat",
+        model: "custom-model",
+        reply: chatReply([
+          { reasoning_content: "", reasoning: "Think" },
+          { reasoning_content: "", content: "Answer" },
+          { reasoning_content: "", content: " more." },
+        ]),
+      },
+      { streamReasoning: true },
+    );
+    const second = await replay(
+      {
+        provider: "custom-chat",
+        model: "custom-model",
+        reply: chatReply([{ content: "Done." }]),
+        messages: [
+          question,
+          {
+            role: "assistant",
+            model: "custom-model",
+            content: first.content,
+            finishReason: { reason: "end_turn", rawReason: "stop" },
+          },
+          { role: "user", content: "Again." },
+        ],
+      },
+      { streamReasoning: true },
+    );
+
+    const assistant = (second.request.messages as Record<string, unknown>[])[1];
+    expect(assistant).toMatchObject({ role: "assistant", reasoning: "Think" });
+    expect(assistant).not.toHaveProperty("reasoning_content");
+  });
+
+  it("sends a block without a field name back as reasoning_content", async () => {
+    const { request } = await replay(
+      {
+        provider: "custom-chat",
+        model: "custom-model",
+        reply: chatReply([{ content: "Done." }]),
+        messages: [
+          question,
+          {
+            role: "assistant",
+            model: "custom-model",
+            content: [
+              { type: "reasoning", text: "Old block.", api: "chat_completions" },
+              { type: "text", text: "Earlier." },
+            ],
+            finishReason: { reason: "end_turn", rawReason: "stop" },
+          },
+          { role: "user", content: "Again." },
+        ],
+      },
+      { streamReasoning: true },
+    );
+    const assistant = (request.messages as Record<string, unknown>[])[1];
+    expect(assistant).toMatchObject({ reasoning_content: "Old block." });
+    expect(assistant).not.toHaveProperty("reasoning");
+  });
+
+  it("sends a block named by a Custom Provider to OpenCode Go as reasoning_content", async () => {
+    const { request } = await replay(
+      {
+        provider: "opencode",
+        model: "deepseek-v4.1-flash",
+        reply: chatReply([{ content: "Done." }]),
+        messages: [
+          question,
+          {
+            role: "assistant",
+            model: "deepseek-v4.1-flash",
+            content: [
+              {
+                type: "reasoning",
+                text: "From a gateway.",
+                api: "chat_completions",
+                textField: "reasoning",
+              },
+              { type: "text", text: "Earlier." },
+            ],
+            finishReason: { reason: "end_turn", rawReason: "stop" },
+          },
+          { role: "user", content: "Again." },
+        ],
+      },
+      { streamReasoning: true },
+    );
+    const assistant = (request.messages as Record<string, unknown>[])[1];
+    expect(assistant).toMatchObject({ reasoning_content: "From a gateway." });
+    expect(assistant).not.toHaveProperty("reasoning");
+  });
 });

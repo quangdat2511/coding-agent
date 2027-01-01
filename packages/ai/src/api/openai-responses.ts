@@ -15,6 +15,7 @@ import type {
   Model,
   ModelStream,
   ReasoningBlock,
+  ReasoningTextField,
   StreamOptions,
   ToolDeclaration,
   Usage,
@@ -77,7 +78,16 @@ export function buildTools(
 
 type ChatMessage = OpenAI.Chat.Completions.ChatCompletionMessageParam;
 
-export function buildParams(context: Context, reasoningModel?: string): ChatMessage[] {
+/**
+ * `sendsReasoningField` lets a block named `reasoning` go back under that name. Without it, every
+ * reasoning text goes back as `reasoning_content`, so a block from a Custom Provider does not reach
+ * another provider under a field it does not read.
+ */
+export function buildParams(
+  context: Context,
+  reasoningModel?: string,
+  sendsReasoningField = false,
+): ChatMessage[] {
   const messages: ChatMessage[] = [];
 
   if (context.systemPrompt) {
@@ -126,7 +136,10 @@ export function buildParams(context: Context, reasoningModel?: string): ChatMess
       const text = textParts.join("");
       const content = toolCalls.length > 0 && text.length === 0 ? null : text;
 
-      const reasoning = msg.model === reasoningModel ? reasoningFields(msg.content) : undefined;
+      const reasoning =
+        msg.model === reasoningModel
+          ? reasoningFields(msg.content, sendsReasoningField)
+          : undefined;
       if (
         reasoning === undefined &&
         msg.content.length > 0 &&
@@ -161,16 +174,29 @@ interface PendingToolCall {
 
 interface ReasoningDelta {
   reasoning_content?: string;
+  reasoning?: string;
   reasoning_details?: unknown[];
 }
 
-function reasoningFields(content: readonly AssistantContentBlock[]): ReasoningDelta | undefined {
+function reasoningFields(
+  content: readonly AssistantContentBlock[],
+  sendsReasoningField: boolean,
+): ReasoningDelta | undefined {
   const details: unknown[] = [];
-  const texts: string[] = [];
+  const texts: Partial<Record<ReasoningTextField, string[]>> = {};
   for (const block of content) {
     if (block.type !== "reasoning" || block.api !== "chat_completions") continue;
     if (block.signature === undefined) {
-      if (!block.redacted) texts.push(block.text);
+      if (!block.redacted) {
+        // A block without a name holds reasoning_content text.
+        const field =
+          sendsReasoningField && block.textField === "reasoning"
+            ? "reasoning"
+            : "reasoning_content";
+        const fieldTexts = texts[field] ?? [];
+        fieldTexts.push(block.text);
+        texts[field] = fieldTexts;
+      }
       continue;
     }
 
@@ -183,10 +209,17 @@ function reasoningFields(content: readonly AssistantContentBlock[]): ReasoningDe
       // A malformed signature cannot be replayed.
     }
   }
-  if (details.length === 0 && texts.length === 0) return;
+  const contentText = texts.reasoning_content?.join("");
+  const reasoningTexts = texts.reasoning;
+  // Empty reasoning_content blocks only opened a block. Next to real reasoning text they would make
+  // a server that reads reasoning_content first skip that text.
+  const sendsContent =
+    contentText !== undefined && (contentText !== "" || reasoningTexts === undefined);
+  if (details.length === 0 && !sendsContent && reasoningTexts === undefined) return;
   return {
     ...(details.length > 0 ? { reasoning_details: details } : {}),
-    ...(texts.length > 0 ? { reasoning_content: texts.join("") } : {}),
+    ...(sendsContent ? { reasoning_content: contentText } : {}),
+    ...(reasoningTexts !== undefined ? { reasoning: reasoningTexts.join("") } : {}),
   };
 }
 
@@ -194,6 +227,27 @@ interface PendingReasoning {
   index: number;
   details: unknown[];
   text?: string;
+  // Set only when the first text came in the reasoning field. Without it, the text is reasoning_content.
+  textField?: ReasoningTextField;
+}
+
+/**
+ * Picks the one reasoning text of a chunk. `reasoning_content` wins over `reasoning`, so a server
+ * that sends the same text in both fields does not show it twice. `reasoning` is read only where
+ * `readsReasoningField` is set, which ADR 0029 §7 limits to Custom Providers with the switch on.
+ */
+function chunkReasoningText(
+  delta: ReasoningDelta | undefined,
+  readsReasoningField: boolean,
+): { text: string; field: ReasoningTextField } | undefined {
+  const content = delta?.reasoning_content;
+  if (typeof content === "string" && content !== "")
+    return { text: content, field: "reasoning_content" };
+  const reasoning = delta?.reasoning;
+  if (readsReasoningField && typeof reasoning === "string" && reasoning !== "")
+    return { text: reasoning, field: "reasoning" };
+  // An empty reasoning_content still opens a block, as before the reasoning field was read.
+  if (typeof content === "string") return { text: content, field: "reasoning_content" };
 }
 
 function detailText(detail: unknown): string {
@@ -203,7 +257,11 @@ function detailText(detail: unknown): string {
   return "";
 }
 
-function completedReasoning({ details, text }: PendingReasoning): ReasoningBlock | undefined {
+function completedReasoning({
+  details,
+  text,
+  textField,
+}: PendingReasoning): ReasoningBlock | undefined {
   if (details.length > 0) {
     return {
       type: "reasoning",
@@ -212,7 +270,13 @@ function completedReasoning({ details, text }: PendingReasoning): ReasoningBlock
       api: "chat_completions",
     };
   }
-  if (text !== undefined) return { type: "reasoning", text, api: "chat_completions" };
+  if (text !== undefined)
+    return {
+      type: "reasoning",
+      text,
+      api: "chat_completions",
+      ...(textField !== undefined ? { textField } : {}),
+    };
 }
 
 export type ChatCompletionsThinkingLevelMapping =
@@ -223,6 +287,12 @@ export type ChatCompletionsThinkingLevelMapping =
 
 export interface ChatCompletionsAdapterConfig {
   readonly roundTripReasoning?: boolean;
+  /**
+   * Also reads reasoning that a server such as Ollama or vLLM sends in a field named `reasoning`,
+   * when `StreamOptions.streamReasoning` is on. It also sends a Reasoning Block named `reasoning`
+   * back under that name, with the switch on or off. Needs `roundTripReasoning`.
+   */
+  readonly readsReasoningField?: boolean;
   readonly thinkingLevelMapping?: ChatCompletionsThinkingLevelMapping;
 }
 
@@ -275,6 +345,8 @@ export function stream(
   config: ChatCompletionsAdapterConfig = {},
 ): ModelStream {
   const roundTripReasoning = config.roundTripReasoning ?? false;
+  const sendsReasoningField = roundTripReasoning && config.readsReasoningField === true;
+  const readsReasoningField = sendsReasoningField && options?.streamReasoning === true;
   const thinkingLevelMapping = config.thinkingLevelMapping ?? "reasoning_effort";
   const eventStream = createModelEventStream();
   const diagnostics = providerDiagnostics(model.provider, "chat_completions", options?.redact);
@@ -299,7 +371,11 @@ export function stream(
         // and environment proxies are resolved on each request rather than frozen at module load.
         fetch: requestSpan?.fetch ?? fetchWithoutAuthRetry,
       });
-      const messages = buildParams(context, roundTripReasoning ? model.id : undefined);
+      const messages = buildParams(
+        context,
+        roundTripReasoning ? model.id : undefined,
+        sendsReasoningField,
+      );
       const tools = buildTools(context.tools);
 
       const cacheRetention = options?.cacheRetention ?? "short";
@@ -402,16 +478,20 @@ export function stream(
         if (roundTripReasoning) {
           const delta = choice?.delta as ReasoningDelta | undefined;
           const details = Array.isArray(delta?.reasoning_details) ? delta.reasoning_details : [];
-          const text = delta?.reasoning_content;
-          if (details.length > 0 || typeof text === "string") {
+          const picked = chunkReasoningText(delta, readsReasoningField);
+          const text = picked?.text;
+          if (details.length > 0 || text !== undefined) {
             if (activeReasoning === undefined) {
               flushActiveTextBlock();
               activeReasoning = { index: nextBlockIndex++, details: [] };
               reasoningBlocks.push(activeReasoning);
             }
+            // The field of the first non-empty text names the block, even after an empty
+            // reasoning_content opened it.
+            if (picked?.field === "reasoning" && (activeReasoning.text ?? "") === "")
+              activeReasoning.textField = "reasoning";
             for (const detail of details) activeReasoning.details.push(detail);
-            if (typeof text === "string")
-              activeReasoning.text = (activeReasoning.text ?? "") + text;
+            if (text !== undefined) activeReasoning.text = (activeReasoning.text ?? "") + text;
             reasoningStream.delta(
               activeReasoning.index,
               activeReasoning.details.length > 0 ? details.map(detailText).join("") : (text ?? ""),

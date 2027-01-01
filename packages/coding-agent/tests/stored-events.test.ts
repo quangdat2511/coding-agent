@@ -20,4 +20,24 @@ describe("redacting a Session log entry", () => {
       data: { update: { output: "[REDACTED] sent", outputBytes: 10 } },
     });
   });
+
+  it("keeps the textField name of a Reasoning Block when a secret matches part of it", () => {
+    const record = {
+      record: "message",
+      message: {
+        role: "assistant",
+        content: [
+          { type: "reasoning", text: "Think", api: "chat_completions", textField: "reasoning" },
+        ],
+      },
+    } as unknown as RunEvent;
+
+    const redacted = redactSessionLogEntry(record, (text) =>
+      text.replaceAll("textF", "[REDACTED]"),
+    );
+
+    expect(redacted).toMatchObject({
+      message: { content: [{ textField: "reasoning" }] },
+    });
+  });
 });

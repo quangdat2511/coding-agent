@@ -33,6 +33,7 @@ const CUSTOM_VARIANT_DEFINITIONS: Record<CustomProviderVariant, CustomVariantDef
     defaultCapabilities: CUSTOM_CHAT_COMPLETIONS_CAPABILITIES,
     stream: createChatCompletionsStream({
       roundTripReasoning: true,
+      readsReasoningField: true,
       thinkingLevelMapping: "reasoning_effort",
     }),
   },

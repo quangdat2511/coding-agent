@@ -1,10 +1,20 @@
 import { Type } from "typebox";
-import { createProviderDirectory, type Message, type ThinkingLevel } from "../src/index.ts";
+import {
+  createCustomProvider,
+  createProviderDirectory,
+  type Message,
+  type ProviderDirectory,
+  type ThinkingLevel,
+} from "../src/index.ts";
 import { loadRootEnv } from "./utils/env.ts";
 
 // Live check that a tool loop works while reasoning streams (CDA-596).
 //
 // Usage: bun packages/ai/examples/reasoning-tool-loop.ts [<provider> <model> [<thinking level>]]
+//        bun packages/ai/examples/reasoning-tool-loop.ts custom <base URL> <model>
+//
+// The second form checks a Custom Provider on Chat Completions without a key, such as Ollama at
+// http://localhost:11434/v1, which sends reasoning in a field named `reasoning` (CDA-597).
 //
 // It prints how much reasoning streamed in each Model Turn, never the reasoning or a credential.
 // Gemini can reason and still send no readable reasoning. The result is then inconclusive: run it again.
@@ -26,12 +36,12 @@ const tools = [
 ];
 
 async function runToolLoop(
+  directory: ProviderDirectory,
   providerId: string,
   modelId: string,
   thinkingLevel: ThinkingLevel | undefined,
   report: string[],
 ): Promise<string> {
-  const directory = createProviderDirectory();
   const model = directory.getModel(providerId, modelId);
   if (!model) return "failed: no such model in the catalog";
 
@@ -62,7 +72,9 @@ async function runToolLoop(
       }
     }
     const message = await stream.result();
-    const kinds = message.content.map(({ type }) => type).join(", ");
+    const kinds = message.content
+      .map((b) => (b.type === "reasoning" && b.textField ? `reasoning in ${b.textField}` : b.type))
+      .join(", ");
     report.push(
       `turn ${turn}: ${streamed.length} characters of reasoning in ${deltas} deltas, ` +
         `${message.usage?.reasoningTokens ?? "unknown"} reasoning tokens, ` +
@@ -97,15 +109,30 @@ async function runToolLoop(
 }
 
 loadRootEnv();
-const [provider, model, level] = process.argv.slice(2);
-const targets =
-  provider && model
-    ? [[provider, model, level as ThinkingLevel | undefined] as const]
-    : DEFAULT_TARGETS;
+const directory = createProviderDirectory();
+const args = process.argv.slice(2);
+let targets: (readonly [provider: string, model: string, level?: ThinkingLevel])[];
+if (args[0] === "custom") {
+  const [, baseUrl, modelId] = args;
+  if (!baseUrl || !modelId) throw new Error("Usage: custom <base URL> <model>");
+  directory.setProvider(
+    createCustomProvider({
+      id: "custom",
+      variant: "chat_completions",
+      baseUrl,
+      models: [{ id: modelId }],
+    }),
+  );
+  targets = [["custom", modelId, undefined]];
+} else {
+  const [provider, model, level] = args;
+  targets =
+    provider && model ? [[provider, model, level as ThinkingLevel | undefined]] : DEFAULT_TARGETS;
+}
 await Promise.all(
   targets.map(async ([providerId, modelId, thinkingLevel]) => {
     const report = [`${providerId}/${modelId}${thinkingLevel ? ` at ${thinkingLevel}` : ""}`];
-    const result = await runToolLoop(providerId, modelId, thinkingLevel, report);
+    const result = await runToolLoop(directory, providerId, modelId, thinkingLevel, report);
     console.log([...report, result].join("\n  "));
     if (result !== "passed") process.exitCode = 1;
   }),

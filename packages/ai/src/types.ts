@@ -33,7 +33,12 @@ export interface ReasoningBlock {
   signature?: string;
   redacted?: boolean;
   api: ApiVariant;
+  // The response field that carried the text, where a Chat Completions server can use more than
+  // one. Only the producing adapter interprets it.
+  textField?: ReasoningTextField;
 }
+
+export type ReasoningTextField = "reasoning_content" | "reasoning";
 
 export type ContentBlock = AssistantContentBlock | ToolResultBlock;
 export type AssistantContentBlock = TextBlock | ReasoningBlock | ToolCallBlock;
