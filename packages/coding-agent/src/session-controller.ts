@@ -1046,8 +1046,8 @@ export const MCP_WAIT_CANCELLED = "the wait for MCP servers ended before an Agen
 
 // The Built-in Slash Commands that `session.submit` takes while a Coding Task waits for the MCP
 // Servers, and while a Virtual Model picks a model.
-const DURING_MCP_WAIT: ReadonlySet<string> = new Set(["quit", "export", "debug", "bug-report"]);
-const DURING_ROUTING: ReadonlySet<string> = new Set([...DURING_MCP_WAIT, "new", "resume", "reload"]);
+const DURING_MCP_WAIT: ReadonlySet<string> = new Set(["quit", "export"]);
+const DURING_ROUTING: ReadonlySet<string> = new Set(["quit", "export", "new", "resume", "reload"]);
 
 // The most Unicode code points of trimmed focus text that `session.compact` takes.
 const FOCUS_LIMIT = 2_000;
@@ -2811,7 +2811,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     return runningCommands.size > 0;
   }
 
-  // `text` is given while it can still be a Slash Command. Exports and diagnostics also run during compaction.
+  // `text` is given while it can still be a Slash Command. Compaction permits exports and diagnostics.
   // While a Virtual Model picks a model, the commands of DURING_ROUTING go on to their Actions, which
   // end the routing or give their own refusal (ADR 0014 §1.2).
   function submitGuard(text?: string) {
