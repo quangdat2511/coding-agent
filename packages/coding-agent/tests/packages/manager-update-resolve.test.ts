@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ChildProcess, ChildProcessLauncher } from "@coding-agent/tools";
+import { createConfiguredChildLauncher } from "../../src/child-launcher.ts";
 import { canonicalPathKey } from "../../src/extensions/path-key.ts";
 import { gitUpdateIncompleteMarker, PackageManager } from "../../src/packages/manager.ts";
 import { SettingsManager } from "../../src/settings/manager.ts";
@@ -382,6 +384,171 @@ describe("PackageManager update and resolve", () => {
     if (!removed.ok) {
       expect(removed.message).not.toContain("SECRET123");
       expect(removed.message).toContain("git:git.corp/org/repo");
+    }
+  });
+
+  test("real Bun npm update upgrades unchanged semver range, moved dist-tag, unversioned latest, and changed range", async () => {
+    // Build a minimal valid POSIX ustar `.tgz` containing `package/package.json`.
+    const makeTarball = (name: string, version: string): Uint8Array => {
+      const content = new TextEncoder().encode(`${JSON.stringify({ name, version }, null, 2)}\n`);
+      const header = new Uint8Array(512);
+      const writeStr = (offset: number, text: string) => {
+        const bytes = new TextEncoder().encode(text);
+        header.set(bytes, offset);
+      };
+      const writeOctal = (offset: number, value: number, width: number) => {
+        writeStr(offset, `${value.toString(8).padStart(width - 1, "0")}\0`);
+      };
+      writeStr(0, "package/package.json");
+      writeOctal(100, 0o644, 8);
+      writeOctal(108, 0, 8);
+      writeOctal(116, 0, 8);
+      writeOctal(124, content.length, 12);
+      writeOctal(136, Math.floor(Date.now() / 1000), 12);
+      header.fill(0x20, 148, 156);
+      writeStr(156, "0");
+      writeStr(257, "ustar\0");
+      writeStr(263, "00");
+      let checksum = 0;
+      for (const byte of header) checksum += byte;
+      writeStr(148, `${checksum.toString(8).padStart(6, "0")}\0 `);
+
+      const paddedSize = Math.ceil(content.length / 512) * 512;
+      const tar = new Uint8Array(512 + paddedSize + 1024);
+      tar.set(header, 0);
+      tar.set(content, 512);
+      return Bun.gzipSync(tar);
+    };
+
+    const tarballs = new Map<string, Uint8Array>();
+    const versionsByPkg: Record<string, { distTags: Record<string, string>; versions: string[] }> =
+      {
+        "demo-range": { distTags: { latest: "1.0.0" }, versions: ["1.0.0"] },
+        "demo-tag": { distTags: { latest: "1.0.0", next: "1.0.0" }, versions: ["1.0.0"] },
+        "demo-latest": { distTags: { latest: "1.0.0" }, versions: ["1.0.0"] },
+      };
+
+    const ensureTarball = (name: string, version: string) => {
+      const key = `${name}-${version}.tgz`;
+      let bytes = tarballs.get(key);
+      if (bytes === undefined) {
+        bytes = makeTarball(name, version);
+        tarballs.set(key, bytes);
+      }
+      return { key, bytes };
+    };
+
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(req) {
+        const url = new URL(req.url);
+        const path = url.pathname.replace(/^\/+/, "");
+        if (path.endsWith(".tgz")) {
+          const bytes = tarballs.get(path);
+          if (!bytes) return new Response("not found", { status: 404 });
+          return new Response(new Uint8Array(bytes), {
+            headers: { "content-type": "application/octet-stream" },
+          });
+        }
+        const entry = versionsByPkg[path];
+        if (!entry) return new Response("not found", { status: 404 });
+        const versions: Record<string, unknown> = {};
+        for (const v of entry.versions) {
+          const { key, bytes } = ensureTarball(path, v);
+          const shasum = createHash("sha1").update(bytes).digest("hex");
+          const integrity = `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
+          versions[v] = {
+            name: path,
+            version: v,
+            dist: {
+              tarball: `http://127.0.0.1:${server.port}/${key}`,
+              shasum,
+              integrity,
+            },
+          };
+        }
+        return Response.json({
+          name: path,
+          "dist-tags": entry.distTags,
+          versions,
+        });
+      },
+    });
+
+    const prevRegistry = process.env.NPM_CONFIG_REGISTRY;
+    process.env.NPM_CONFIG_REGISTRY = `http://127.0.0.1:${server.port}`;
+
+    try {
+      const launched = createConfiguredChildLauncher([]);
+      expect(launched.ok).toBe(true);
+      if (!launched.ok) return;
+
+      const settings = await SettingsManager.create({ home, repoRoot });
+      const manager = new PackageManager({
+        codingAgentHome: home,
+        repoRoot,
+        launcher: launched.launcher,
+        settings,
+        isRepositoryTrusted: () => true,
+        env: {
+          NPM_CONFIG_REGISTRY: `http://127.0.0.1:${server.port}`,
+          BUN_INSTALL_CACHE_DIR: join(root, "bun-cache"),
+        },
+      });
+
+      const readInstalledVersion = async (name: string) => {
+        const raw = await readFile(
+          join(home, "packages", "npm", "node_modules", name, "package.json"),
+          "utf8",
+        );
+        return (JSON.parse(raw) as { version: string }).version;
+      };
+
+      // Install initial 1.0.0 versions.
+      expect((await manager.install("npm:demo-range@^1.0.0", { scope: "global" })).ok).toBe(true);
+      expect((await manager.install("npm:demo-tag@next", { scope: "global" })).ok).toBe(true);
+      expect((await manager.install("npm:demo-latest", { scope: "global" })).ok).toBe(true);
+      expect(await readInstalledVersion("demo-range")).toBe("1.0.0");
+      expect(await readInstalledVersion("demo-tag")).toBe("1.0.0");
+      expect(await readInstalledVersion("demo-latest")).toBe("1.0.0");
+
+      // Publish 1.1.0 and 2.0.0; move `next` and `latest` tags to 2.0.0.
+      versionsByPkg["demo-range"] = {
+        distTags: { latest: "2.0.0" },
+        versions: ["1.0.0", "1.1.0", "2.0.0"],
+      };
+      versionsByPkg["demo-tag"] = {
+        distTags: { latest: "1.0.0", next: "2.0.0" },
+        versions: ["1.0.0", "2.0.0"],
+      };
+      versionsByPkg["demo-latest"] = {
+        distTags: { latest: "2.0.0" },
+        versions: ["1.0.0", "2.0.0"],
+      };
+
+      const updated = await manager.update({ scope: "global" });
+      expect(updated.ok).toBe(true);
+      expect(await readInstalledVersion("demo-range")).toBe("1.1.0");
+      expect(await readInstalledVersion("demo-tag")).toBe("2.0.0");
+      expect(await readInstalledVersion("demo-latest")).toBe("2.0.0");
+
+      // Change Settings range from `^1.0.0` to `^2.0.0` and update again.
+      await writeFile(
+        join(home, "settings.json"),
+        JSON.stringify({ packages: ["npm:demo-range@^2.0.0"] }),
+      );
+      await settings.reload();
+      const rangeChanged = await manager.update({ scope: "global" });
+      expect(rangeChanged.ok).toBe(true);
+      expect(await readInstalledVersion("demo-range")).toBe("2.0.0");
+    } finally {
+      server.stop(true);
+      if (prevRegistry === undefined) {
+        delete process.env.NPM_CONFIG_REGISTRY;
+      } else {
+        process.env.NPM_CONFIG_REGISTRY = prevRegistry;
+      }
     }
   });
 

@@ -406,8 +406,7 @@ export class SettingsManager {
         return notSaved(`Changes to ${label} are not saved while it ${error.fault}.`);
       }
       if (updated !== undefined) {
-        this.#saved[scope] = cloneSettings(updated);
-        this.#tiers[scope] = cloneSettings(updated);
+        this.#restart(scope, updated, 0);
         if (scope === "repo") this.#repoExists = true;
         this.#resolve();
         this.#notify();

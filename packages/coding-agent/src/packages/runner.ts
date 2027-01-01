@@ -55,6 +55,7 @@ export interface BuildBunArgsOptions {
   readonly cacheDir?: string;
   readonly omitDev?: boolean;
   readonly offline?: boolean;
+  readonly noCache?: boolean;
   readonly env?: Readonly<Record<string, string | undefined>>;
 }
 
@@ -153,6 +154,9 @@ export function buildBunArgs(
   }
   if (options.offline) {
     argv.push("--offline");
+  }
+  if (options.noCache) {
+    argv.push("--no-cache");
   }
   if (!hasCacheEnv && options.cacheDir && options.cacheDir.length > 0) {
     argv.push(`--cache-dir=${options.cacheDir}`);

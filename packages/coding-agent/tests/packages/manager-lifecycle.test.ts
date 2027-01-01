@@ -524,4 +524,15 @@ describe("PackageManager install, remove, and list", () => {
     expect(gitRes.ok).toBe(false);
     expect(await readFile(join(gitPkgDir, "version.txt"), "utf8")).toBe("v1");
   });
+
+  test("SettingsManager.updateKeyRaw preserves concurrent pending set() changes in memory", async () => {
+    const settings = await SettingsManager.create({ home, repoRoot });
+    const rawPromise = settings.updateKeyRaw("packages", "global", () => ["npm:foo@1.0.0"]);
+    const setPromise = settings.set("defaultThinkingLevel", "high", "global");
+    const [rawOutcome, setOutcome] = await Promise.all([rawPromise, setPromise]);
+    expect(rawOutcome.persisted).toBe(true);
+    expect(setOutcome.persisted).toBe(true);
+    expect(settings.getPackages().global.map((p) => p.source)).toEqual(["npm:foo@1.0.0"]);
+    expect(settings.getSettings().defaultThinkingLevel).toBe("high");
+  });
 });

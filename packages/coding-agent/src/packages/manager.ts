@@ -1792,6 +1792,7 @@ export class PackageManager {
       cwd: layout.npmDir,
       bunfigPath: layout.bunfigPath,
       cacheDir: bunCacheDir(this.#codingAgentHome, this.#env),
+      noCache: true,
       signal,
       platform: this.#platform,
       redact: this.#redact,
@@ -1807,6 +1808,35 @@ export class PackageManager {
         status: "failed",
         message: run.message ?? "bun update failed.",
       };
+    }
+
+    // When an already-installed package uses a semver range (e.g. `^1.0.0`), `bun add <spec>`
+    // keeps the existing version if it already satisfies the range. Follow with `bun update <name>`
+    // so newer versions within the range are fetched from the registry.
+    if (isInstalled && source.version !== undefined) {
+      const updateRun = await runBun({
+        launcher: this.#launcher,
+        subcommand: "update",
+        args: [source.name],
+        cwd: layout.npmDir,
+        bunfigPath: layout.bunfigPath,
+        cacheDir: bunCacheDir(this.#codingAgentHome, this.#env),
+        noCache: true,
+        signal,
+        platform: this.#platform,
+        redact: this.#redact,
+        repoRoot: this.#repoRoot,
+        codingAgentHome: this.#codingAgentHome,
+      });
+      if (!updateRun.ok) {
+        return {
+          scope,
+          canonicalIdentity: source.canonicalIdentity,
+          redactedIdentity: redactedId,
+          status: "failed",
+          message: updateRun.message ?? "bun update failed.",
+        };
+      }
     }
 
     const afterVersion = await readVersion();
