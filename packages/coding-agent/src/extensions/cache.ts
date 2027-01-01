@@ -1,4 +1,4 @@
-import type { Dirent } from "node:fs";
+import { type Dirent, realpathSync } from "node:fs";
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
 import { isSupportedExtensionFile, type ResolvedExtensionCandidate } from "./discovery.ts";
@@ -27,6 +27,33 @@ export interface ExtensionCacheEvictionPlan {
   readonly modules: readonly string[];
   /** Canonical paths of entries and relative dependencies whose import or setup failed. */
   readonly failedPaths: readonly string[];
+  /** Managed Package stores and local Package roots, evicted whole (ADR 0030 §4.4). */
+  readonly storeRoots?: readonly string[];
+}
+
+// Coding Agent's own modules are never evicted with a Package store, whatever a `local` Package
+// root contains. A compiled executable keeps them under `/$bunfs/`.
+const HOST_MODULE_FOLDERS = ancestorsOf(import.meta.dir).map((dir) => join(dir, "node_modules"));
+
+function ancestorsOf(start: string): string[] {
+  const dirs = [start];
+  for (let dir = start; dirname(dir) !== dir; dir = dirname(dir)) dirs.push(dirname(dir));
+  return dirs;
+}
+
+function realPathOrSame(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
+}
+
+function isHostModule(key: string, platform: NodeJS.Platform): boolean {
+  return (
+    key.includes("$bunfs") ||
+    HOST_MODULE_FOLDERS.some((folder) => isPathWithin(folder, key, platform))
+  );
 }
 
 export function isInsideNodeModules(
@@ -191,8 +218,11 @@ export function evictExtensionCaches(
   let roots: readonly string[];
   let exactPaths: readonly string[];
   let platform: NodeJS.Platform;
+  let storeRoots: readonly string[] = [];
 
   if (isEvictionPlan(rootsOrPlan)) {
+    // `require.cache` keys are real paths, and a store may be reached through a symlink.
+    storeRoots = (rootsOrPlan.storeRoots ?? []).map(realPathOrSame);
     roots = rootsOrPlan.roots;
     exactPaths = [...rootsOrPlan.modules, ...rootsOrPlan.failedPaths];
     platform = typeof failedPathsOrPlatform === "string" ? failedPathsOrPlatform : process.platform;
@@ -208,7 +238,9 @@ export function evictExtensionCaches(
   for (const key of Object.keys(require.cache)) {
     const inRoot = roots.some((root) => isPathWithin(root, key, platform));
     const inExact = exactKeySet.has(canonicalPathKey(key, platform));
-    if (inRoot || inExact) {
+    const inStore =
+      !isHostModule(key, platform) && storeRoots.some((root) => isPathWithin(root, key, platform));
+    if (inRoot || inExact || inStore) {
       delete require.cache[key];
       evicted.add(key);
     }

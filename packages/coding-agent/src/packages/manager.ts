@@ -28,6 +28,7 @@ import { type AcquireStoreLockOptions, withPackageStoreLock } from "./lock.ts";
 import {
   discoverPackageResources,
   type PackageOfferedResources,
+  type PackageOrigin,
   type PackageResourceEntry,
 } from "./manifest.ts";
 import { type PackageRunResult, removeStagingDirWithRetries, runBun, runGit } from "./runner.ts";
@@ -227,10 +228,7 @@ export interface PackageUpdateResult {
   readonly notices: readonly string[];
 }
 
-export interface PackageOrigin {
-  readonly scope: PackageScope;
-  readonly id: string;
-}
+export type { PackageOrigin };
 
 export interface ResolvedPackageResource extends PackageResourceEntry {
   readonly origin: PackageOrigin;
@@ -1456,10 +1454,36 @@ export class PackageManager {
       });
     };
 
+    const recordResolveFailure = (label: string, error: unknown, origin?: string): string => {
+      failed++;
+      const message = this.#redactMessage(`Failed to resolve ${label}: ${messageOf(error)}`);
+      diagnostics.push({
+        severity: "warning",
+        code: "resolve_failed",
+        message,
+        ...(origin === undefined ? {} : { origin }),
+      });
+      return message;
+    };
+
+    // A throw that no step foresaw drops only its own Package (ADR 0030 §3.3).
+    const resolveEntry = async (...args: Parameters<typeof processManagedEntry>): Promise<void> => {
+      try {
+        await processManagedEntry(...args);
+      } catch (error) {
+        const [entry, scope] = args;
+        const parsed = this.#parseSettingsEntry(entry.source, scope);
+        const origin = parsed.ok
+          ? this.#redactedIdentity(parsed.source.canonicalIdentity)
+          : undefined;
+        recordResolveFailure(`a ${scope} Package`, error, origin);
+      }
+    };
+
     // 1. Repository packages (non-delta) first in resolution order.
     for (const entry of repoEntries) {
       if (entry.autoload === false) continue;
-      await processManagedEntry(entry, "repository", repoLayout);
+      await resolveEntry(entry, "repository", repoLayout);
     }
 
     // 2. Global packages (skipping any shadowed by a repository non-delta entry, applying deltas).
@@ -1478,7 +1502,7 @@ export class PackageManager {
       }
       const delta = repoDeltasById.get(id);
       if (delta !== undefined) matchedDeltaIds.add(id);
-      await processManagedEntry(entry, "global", globalLayout, delta);
+      await resolveEntry(entry, "global", globalLayout, delta);
     }
 
     // Record repository `autoload: false` delta entries and warn on unmatched ones.
@@ -1516,11 +1540,7 @@ export class PackageManager {
         diagnostics.push({ severity: "warning", code: "tmp_sweep_warning", message: warn });
       }
 
-      for (const rawTemp of temporarySources) {
-        if (options.signal?.aborted) {
-          cancelled = true;
-          break;
-        }
+      const processTemporarySource = async (rawTemp: string): Promise<void> => {
         const parsed = parsePackageSource(rawTemp, {
           scope: "temporary",
           cwd: this.#cwd,
@@ -1535,7 +1555,7 @@ export class PackageManager {
             code: "invalid_source",
             message: parsed.error.message,
           });
-          continue;
+          return;
         }
         const source = parsed.source;
         const redactedId = this.#redactedIdentity(source.canonicalIdentity);
@@ -1552,7 +1572,7 @@ export class PackageManager {
               message: check.message,
               origin: redactedId,
             });
-            continue;
+            return;
           }
           packageRoot = check.realPath;
         } else {
@@ -1601,7 +1621,7 @@ export class PackageManager {
                 message: msg,
                 origin: redactedId,
               });
-              continue;
+              return;
             }
             packageRoot = candidatePath;
           } else if (canReuseOnline) {
@@ -1659,7 +1679,7 @@ export class PackageManager {
                   message: errMsg,
                   origin: redactedId,
                 });
-                continue;
+                return;
               }
             }
           }
@@ -1684,8 +1704,19 @@ export class PackageManager {
             ...(diag.path === undefined ? {} : { path: diag.path }),
           });
         }
-        if (discovered.canonicalPackageRoot === undefined) continue;
+        if (discovered.canonicalPackageRoot === undefined) {
+          failed++;
+          temporaryFailures.push({
+            identity: redactedId,
+            message: discovered.diagnostics[0]?.message ?? "Package has nothing to load.",
+          });
+          return;
+        }
         if (source.kind === "local") storeRoots.add(discovered.canonicalPackageRoot);
+        // A temporary clone sits in a folder named `repo`, so the name comes from the source.
+        const packageName =
+          discovered.packageName ??
+          (source.kind === "git" ? basename(source.canonicalIdentity) : undefined);
 
         const origin: PackageOrigin = { scope: "temporary", id: redactedId };
         const pushTemp = (
@@ -1697,9 +1728,7 @@ export class PackageManager {
               ...item,
               origin,
               canonicalPackageRoot: discovered.canonicalPackageRoot ?? packageRoot,
-              ...(discovered.packageName === undefined
-                ? {}
-                : { packageName: discovered.packageName }),
+              ...(packageName === undefined ? {} : { packageName }),
               offeredCount: list.length,
               ...(discovered.replaces === undefined ? {} : { replaces: discovered.replaces }),
             });
@@ -1724,6 +1753,19 @@ export class PackageManager {
           },
           installedPath: discovered.canonicalPackageRoot,
         });
+      };
+
+      for (const rawTemp of temporarySources) {
+        if (options.signal?.aborted) {
+          cancelled = true;
+          break;
+        }
+        try {
+          await processTemporarySource(rawTemp);
+        } catch (error) {
+          const message = recordResolveFailure("a --package source", error);
+          temporaryFailures.push({ identity: this.#redactMessage(rawTemp), message });
+        }
       }
     }
 
@@ -2622,6 +2664,10 @@ export class PackageManager {
       return false;
     }
     return true;
+  }
+
+  #redactMessage(text: string): string {
+    return this.#redact?.(text) ?? text;
   }
 
   #redactedIdentity(canonicalIdentity: string): string {

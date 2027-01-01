@@ -577,6 +577,10 @@ describe("a refusal", () => {
         message: 'Tool "powershell" is only available on Windows',
         overrides: () => ({ args: { tools: ["powershell"] }, platform: "linux" }),
       },
+      package_failed: {
+        message: "no-such-package",
+        overrides: () => ({ args: { packages: [join(agentHome, "no-such-package")] } }),
+      },
       extension_failed: {
         message: "no-such-file.md",
         overrides: () => ({ args: { extensions: [missing()] } }),
@@ -672,5 +676,127 @@ describe("a refusal", () => {
       await expect(opening).rejects.toThrow("disk gone");
       expect(await locksHeld()).toEqual([]);
     });
+  });
+});
+
+describe("Packages (ADR 0030 §§3.3, 4)", () => {
+  const packageDir = () => join(agentHome, "sample-package");
+
+  async function writeSamplePackage(root: string, name: string): Promise<void> {
+    await mkdir(join(root, "extensions"), { recursive: true });
+    await mkdir(join(root, "skills", `${name}-skill`), { recursive: true });
+    await mkdir(join(root, "prompts"), { recursive: true });
+    await writeFile(
+      join(root, "extensions", `${name}.ts`),
+      `export default (api) => { api.registerCommand("${name}-command", { description: "d", handler() {} }); };\n`,
+    );
+    await writeFile(
+      join(root, "skills", `${name}-skill`, "SKILL.md"),
+      "---\ndescription: d\n---\nbody\n",
+    );
+    await writeFile(join(root, "prompts", `${name}-prompt.md`), "body\n");
+  }
+
+  const writeGlobalPackages = (...sources: string[]) =>
+    writeFile(join(agentHome, "settings.json"), JSON.stringify({ packages: sources }));
+
+  const commandNames = (session: ComposedSession): string[] =>
+    session.controller.state().slashCommands.map((command) => command.name);
+
+  const ofPackage = (name: string) => [`${name}-command`, `${name}-prompt`, `skill:${name}-skill`];
+
+  it("loads a Package's Extensions, Skills and Prompt Templates, and again after /reload", async () => {
+    await writeSamplePackage(packageDir(), "one");
+    await writeGlobalPackages(packageDir());
+    const session = await opened({ prepareAgentRuns: undefined });
+    expect(commandNames(session)).toEqual(expect.arrayContaining(ofPackage("one")));
+
+    const second = join(agentHome, "second-package");
+    await writeSamplePackage(second, "two");
+    await writeGlobalPackages(packageDir(), second);
+    expect(await session.controller.act("extensions.reload", {})).toMatchObject({ ok: true });
+
+    expect(commandNames(session)).toEqual(
+      expect.arrayContaining([...ofPackage("one"), ...ofPackage("two")]),
+    );
+    await session.close();
+  });
+
+  it("opens past a Package that cannot be resolved, with a package diagnostic", async () => {
+    await writeGlobalPackages(join(agentHome, "missing-package"));
+
+    const session = await opened({ prepareAgentRuns: undefined });
+
+    expect(session.diagnosticStore.snapshot().resourceDiagnostics).toContainEqual(
+      expect.objectContaining({ subsystem: "package", severity: "warning" }),
+    );
+    await session.close();
+  });
+
+  it("refuses the start when a --package source cannot be resolved", async () => {
+    const result = await refused({ args: { packages: [join(agentHome, "missing-package")] } });
+
+    expect(result.code).toBe("package_failed");
+    expect(await locksHeld()).toEqual([]);
+  });
+
+  it("refuses the start when a --package file is not an Extension", async () => {
+    const file = join(agentHome, "notes.md");
+    await writeFile(file, "notes\n");
+
+    const result = await refused({ args: { packages: [file] } });
+
+    expect(result.code).toBe("package_failed");
+  });
+
+  it("loads a --package Extension's provider under --no-extensions before checking --model", async () => {
+    const file = join(agentHome, "provider.ts");
+    await writeFile(
+      file,
+      `export default (api) => { api.registerProvider({ id: "packaged", variant: "chat_completions", baseUrl: "http://127.0.0.1:1", apiKeyEnv: "GOOGLE_API_KEY", models: [{ id: "m" }] }); };\n`,
+    );
+
+    const session = await opened({
+      args: {
+        model: { provider: "packaged", id: "m" },
+        noExtensions: true,
+        packages: [file],
+      },
+      prepareAgentRuns: undefined,
+    });
+    await session.close();
+  });
+
+  it("keeps the Session when a --package source disappears before /reload", async () => {
+    await writeSamplePackage(packageDir(), "one");
+    const session = await opened({
+      args: { packages: [packageDir()] },
+      prepareAgentRuns: undefined,
+    });
+    expect(commandNames(session)).toEqual(expect.arrayContaining(ofPackage("one")));
+
+    await rm(packageDir(), { recursive: true });
+
+    expect(await session.controller.act("extensions.reload", {})).toMatchObject({ ok: true });
+    expect(commandNames(session)).not.toContain("one-command");
+    await session.close();
+  });
+
+  it("loads a Repository Package only once the repository is trusted", async () => {
+    await writeSamplePackage(join(repoRoot, "sample-package"), "repo");
+    await mkdir(join(repoRoot, ".coding-agent"), { recursive: true });
+    await writeFile(
+      join(repoRoot, ".coding-agent", "settings.json"),
+      JSON.stringify({ packages: ["../sample-package"] }),
+    );
+    const session = await opened({ prepareAgentRuns: undefined });
+    expect(commandNames(session)).not.toContain("repo-command");
+
+    expect(await session.controller.act("trust.decide", { choice: "trust_session" })).toMatchObject(
+      { ok: true },
+    );
+
+    expect(commandNames(session)).toEqual(expect.arrayContaining(ofPackage("repo")));
+    await session.close();
   });
 });

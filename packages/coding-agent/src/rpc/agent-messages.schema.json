@@ -3227,11 +3227,11 @@
     },
     "SkillSource": {
       "type": "string",
-      "enum": ["cli", "user", "repo", "extension"]
+      "enum": ["cli", "user", "repo", "extension", "package"]
     },
     "PromptTemplateOrigin": {
       "type": "string",
-      "enum": ["cli", "user", "repo"]
+      "enum": ["cli", "user", "repo", "package"]
     },
     "RpcResults": {
       "type": "object",
@@ -3648,7 +3648,7 @@
     },
     "ExtensionSource": {
       "type": "string",
-      "enum": ["builtin", "user", "repo", "cli"]
+      "enum": ["builtin", "user", "repo", "cli", "package"]
     },
     "ExtensionRuntimeReloadFailedEntry": {
       "type": "object",
@@ -5091,6 +5091,7 @@
         "model_unavailable",
         "unsupported_thinking",
         "invalid_tools",
+        "package_failed",
         "extension_failed",
         "invalid_prompt_template",
         "invalid_skill",

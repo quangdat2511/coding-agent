@@ -617,3 +617,37 @@ export default function (api) {
     );
   });
 });
+
+describe("Headless Package isolation (ADR 0030 §3.4)", () => {
+  it.each(["default", "terminalbench"] as const)(
+    "reads no Package and writes no store under --profile %s",
+    async (profile) => {
+      let agentHomeDir = "";
+      await runScenario(
+        replayInOrder(readOnlyRun),
+        {
+          profile,
+          async prepare({ agentHome, directory }) {
+            agentHomeDir = agentHome;
+            const local = join(directory, "local-package");
+            await writeSkillFile(
+              join(local, "skills", "packaged", "SKILL.md"),
+              "description: packaged-skill-description",
+              "body",
+            );
+            await Bun.write(
+              join(agentHome, "settings.json"),
+              JSON.stringify({ packages: [local, "npm:never-installed-package"] }),
+            );
+          },
+        },
+        ({ result, stderr, sent }) => {
+          expect(result.exitCode).toBe(0);
+          expect(stderr).not.toContain("never-installed-package");
+          expect(JSON.stringify(sent[0]?.body)).not.toContain("packaged-skill-description");
+          expect(existsSync(join(agentHomeDir, "packages"))).toBe(false);
+        },
+      );
+    },
+  );
+});

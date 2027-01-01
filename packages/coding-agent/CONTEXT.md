@@ -266,7 +266,7 @@ until its handler ends, and a cancel aborts its `ctx.signal`.
 _Avoid_: Custom command, plugin command, user command
 
 **Prompt Template**:
-A Markdown file discovered from CLI flags, user-global, or repository-local prompt directories that
+A Markdown file discovered from CLI flags, user-global, repository-local prompt directories, or a Package that
 registers as a Slash Command and expands its positional placeholders into normal prompt text at
 submit time.
 _Avoid_: Snippet, prompt macro, saved prompt, skill

@@ -8,11 +8,12 @@ import { canonicalPathKey, isPathWithin } from "./extensions/path-key.ts";
 import type { ResourcesDiscoverReason } from "./extensions/public.ts";
 import type { ResourcesDiscoverContribution } from "./extensions/runner.ts";
 import { type ParsedFrontmatter, parseFrontmatter } from "./frontmatter.ts";
+import { escapesPackage, type PackageOrigin, type PackageResource } from "./packages/manifest.ts";
 
 // Skills (ADR 0015 §§1–2): discoverable Markdown instruction units (either `<dir>/SKILL.md` with
 // optional bundled resources or root-level flat `*.md` in native Coding Agent discovery roots).
 
-export type SkillSource = "cli" | "user" | "repo" | "extension";
+export type SkillSource = "cli" | "user" | "repo" | "extension" | "package";
 export type SkillKind = "directory" | "flat";
 export type SkillDiagnosticSeverity = "error" | "warning";
 
@@ -40,6 +41,8 @@ export interface Skill {
   readonly canonicalBaseDir?: string;
   readonly source: SkillSource;
   readonly extensionId?: string;
+  // Present when `source` is `"package"`.
+  readonly packageOrigin?: PackageOrigin;
   readonly confinedToRepoRoot: boolean;
 }
 
@@ -51,6 +54,7 @@ export interface SkillDiagnostic {
   readonly message: string;
   readonly winnerPath?: string;
   readonly extensionId?: string;
+  readonly packageOrigin?: PackageOrigin;
   readonly fatal: boolean;
 }
 
@@ -61,6 +65,8 @@ export interface DiscoverSkillsOptions {
   readonly mode: "startup" | "reload";
   readonly cliPaths?: readonly string[];
   readonly disableAutoDiscovery?: boolean;
+  /** The Skill entries of the resolved Packages, in resolution order (ADR 0030 §4.1). */
+  readonly packageSkills?: readonly PackageResource[];
   /** Defaults to `os.homedir()`; overridable in tests. */
   readonly userHome?: string;
   readonly platform?: NodeJS.Platform;
@@ -92,6 +98,7 @@ interface ScanContext {
   readonly scanMode: ScanMode;
   readonly confinedToRepoRoot: boolean;
   readonly extensionId?: string;
+  readonly packageResource?: PackageResource;
 }
 
 interface WinnerRecord {
@@ -157,6 +164,7 @@ function addDiagnostic(
     message,
     ...(winnerPath !== undefined ? { winnerPath } : {}),
     ...(ctx.extensionId !== undefined ? { extensionId: ctx.extensionId } : {}),
+    ...(ctx.packageResource !== undefined ? { packageOrigin: ctx.packageResource.origin } : {}),
     fatal,
   });
 }
@@ -198,6 +206,18 @@ async function resolveConfinedPath(
         `Failed to resolve ${label}: ${errorMessage(error)}`,
       );
     }
+    return undefined;
+  }
+
+  if (escapesPackage(ctx.packageResource, canonicalPath, state.platform)) {
+    addDiagnostic(
+      state,
+      ctx,
+      "error",
+      "path_escape",
+      targetPath,
+      `${label} resolves outside its Package: ${canonicalPath}`,
+    );
     return undefined;
   }
 
@@ -515,6 +535,7 @@ async function loadCandidateFile(
     ...(kind === "directory" ? { canonicalBaseDir: state.path.dirname(canonicalFilePath) } : {}),
     source: ctx.source,
     ...(ctx.extensionId !== undefined ? { extensionId: ctx.extensionId } : {}),
+    ...(ctx.packageResource !== undefined ? { packageOrigin: ctx.packageResource.origin } : {}),
     confinedToRepoRoot: ctx.confinedToRepoRoot,
   });
 }
@@ -667,6 +688,26 @@ export function formatSkillDiagnostic(diag: SkillDiagnostic): string {
     : body;
 }
 
+// A native root-level flat file without frontmatter is silent, as in the other native roots.
+async function scanPackageSkills(
+  resources: readonly PackageResource[] | undefined,
+  scope: PackageOrigin["scope"],
+  state: DiscoveryState,
+): Promise<void> {
+  for (const resource of resources ?? []) {
+    if (resource.origin.scope !== scope) continue;
+    const ctx: ScanContext = {
+      source: "package",
+      scanMode: "native",
+      confinedToRepoRoot: scope === "repository",
+      packageResource: resource,
+    };
+    const kind: SkillKind =
+      state.path.basename(resource.path) === "SKILL.md" ? "directory" : "flat";
+    await loadCandidateFile(resource.path, kind, false, ctx, state);
+  }
+}
+
 export async function discoverSkills(
   options: DiscoverSkillsOptions,
 ): Promise<SkillDiscoveryResult> {
@@ -703,7 +744,10 @@ export async function discoverSkills(
     await scanExplicitPath(rawPath, cliCtx, state);
   }
 
-  // 2. User-global and 3. Repository-local auto-discovery roots (unless `--no-skills`).
+  // 2. Temporary Packages (`--package`), which `--no-skills` keeps (ADR 0030 §4.2).
+  await scanPackageSkills(options.packageSkills, "temporary", state);
+
+  // 3. User-global and 4. Repository-local auto-discovery roots (unless `--no-skills`).
   if (options.disableAutoDiscovery !== true) {
     await scanDirectory(
       path.join(options.codingAgentHome, "skills"),
@@ -742,6 +786,12 @@ export async function discoverSkills(
         state,
       );
     }
+  }
+
+  // 5. Repository Packages and 6. global Packages (unless `--no-skills`).
+  if (options.disableAutoDiscovery !== true) {
+    await scanPackageSkills(options.packageSkills, "repository", state);
+    await scanPackageSkills(options.packageSkills, "global", state);
   }
 
   return finalizeResult(state);
@@ -799,7 +849,7 @@ export async function mergeDiscoveredSkills(
     contributions.map((entry) => ({
       extensionId: entry.extensionId,
       paths: entry.skillPaths,
-      confinedToRepoRoot: entry.source === "repo",
+      confinedToRepoRoot: entry.confinedToRepoRoot ?? entry.source === "repo",
     })),
   );
 }

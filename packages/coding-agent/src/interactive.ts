@@ -84,7 +84,7 @@ export async function runInteractiveWithDirectory(
     stderr(diagnostic(session.message));
     const line = closedWorktreeLine(session.worktree);
     if (line !== undefined) stderr(diagnostic(line));
-    return 2;
+    return session.code === "package_failed" ? 1 : 2;
   }
 
   let code: ExitCode;

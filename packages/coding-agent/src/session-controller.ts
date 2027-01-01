@@ -95,6 +95,7 @@ import {
   fromPromptTemplateDiagnostic,
   fromSlashCommandNotice,
   type ResourceDiagnosticInput,
+  resourceSourceLabel,
 } from "./resource-diagnostics.ts";
 import type { ModelId } from "./run-config.ts";
 import {
@@ -3859,7 +3860,10 @@ export function createSessionController(options: SessionControllerOptions): Sess
           if (stopping) return refused("stopping");
           nextTemplates = discovered.templates;
           const winnerSources = new Map<string, string>(
-            discovered.templates.map((template) => [template.filePath, template.source]),
+            discovered.templates.map((template) => [
+              template.filePath,
+              resourceSourceLabel(template),
+            ]),
           );
           for (const diagnostic of discovered.diagnostics) {
             templateNotices.push(diagnostic.message);

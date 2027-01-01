@@ -3,6 +3,7 @@
  * CDA-232). Cache graph collection and eviction live in `cache.ts`; runtime hook dispatch,
  * observer queues, and reload orchestration live in `ExtensionRunner` (CDA-236).
  */
+import { createHash } from "node:crypto";
 import { basename, extname } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
@@ -12,6 +13,7 @@ import {
 } from "./cache.ts";
 import {
   type ExtensionSource,
+  type PackageExtensionResource,
   type ResolvedExtensionCandidate,
   readExtensionPackageManifest,
 } from "./discovery.ts";
@@ -108,6 +110,26 @@ export function deriveDefaultExtensionId(
   return basename(candidate.entryPath, extname(candidate.entryPath));
 }
 
+const MAX_ID_SEGMENT = 64;
+
+// ADR 0030 §4.2: `<packageName>` for a single-entry Package, else
+// `<packageName>--<sanitized-relative-stem>`. The part after `@scope/` is kept within 64
+// characters, with a hash of the whole id so that two long ids stay distinct.
+export function derivePackageExtensionId(entry: PackageExtensionResource): string {
+  const root = entry.canonicalPackageRoot;
+  // A single-file `local` Package is its own root, so its name is the file's stem.
+  const fileStem = basename(root) === entry.relativePath ? extname(root) : "";
+  const name = entry.packageName ?? basename(root, fileStem);
+  const stem = entry.relativePath.slice(0, -extname(entry.relativePath).length || undefined);
+  const full =
+    entry.offeredCount > 1 ? `${name}--${stem.replaceAll("\\", "/").replaceAll("/", ".")}` : name;
+  const scope = /^@[a-z0-9._-]+\//.exec(full)?.[0] ?? "";
+  const segment = full.slice(scope.length).replace(/[^a-zA-Z0-9._-]/g, "-");
+  if (segment.length <= MAX_ID_SEGMENT) return `${scope}${segment}`;
+  const hash = createHash("sha256").update(full).digest("hex").slice(0, 8);
+  return `${scope}${segment.slice(0, MAX_ID_SEGMENT - hash.length - 1)}-${hash}`;
+}
+
 export interface BuiltinExtensionDescriptor {
   readonly id: string;
   readonly replaceable?: boolean;
@@ -117,6 +139,8 @@ export interface BuiltinExtensionDescriptor {
 export interface LoadedExtension {
   readonly id: string;
   readonly source: ExtensionSource;
+  // Present when `source` is `"package"`.
+  readonly packageOrigin?: PackageExtensionResource["origin"];
   readonly entryPath?: string;
   readonly canonicalPath?: string;
   readonly rootDir?: string;
@@ -136,6 +160,8 @@ export type FailedExtensionCode =
 
 export interface FailedExtension {
   readonly source: ExtensionSource;
+  // Present when `source` is `"package"`.
+  readonly packageOrigin?: PackageExtensionResource["origin"];
   readonly code: FailedExtensionCode;
   readonly path: string;
   readonly canonicalPath?: string;
@@ -147,6 +173,8 @@ export type ExtensionSkipCode = TrustSkipCode | "duplicate_extension_id";
 
 export interface SkippedExtension {
   readonly source: ExtensionSource;
+  // Present when `source` is `"package"`.
+  readonly packageOrigin?: PackageExtensionResource["origin"];
   readonly path: string;
   readonly reason: string;
   readonly code: ExtensionSkipCode;
@@ -266,8 +294,14 @@ class LoadAccumulator {
     this.createTransaction = createTransaction ?? ((params) => createStagingTransaction(params.id));
   }
 
+  // Takes back a replacement that turned out not to happen, before the Built-in is set up.
+  restoreBuiltin(id: string): void {
+    this.replacedBuiltins.splice(this.replacedBuiltins.indexOf(id), 1);
+  }
+
   recordFailure(params: {
     readonly source: ExtensionSource;
+    readonly packageOrigin?: PackageExtensionResource["origin"];
     readonly code: FailedExtensionCode;
     readonly path: string;
     readonly canonicalPath?: string;
@@ -287,6 +321,7 @@ class LoadAccumulator {
   ): void {
     this.recordFailure({
       source: candidate.source,
+      ...originOf(candidate),
       code,
       path: candidate.entryPath,
       canonicalPath: candidate.canonicalPath,
@@ -306,6 +341,7 @@ class LoadAccumulator {
     readonly entryPath?: string;
     readonly canonicalPath?: string;
     readonly rootDir?: string;
+    readonly packageOrigin?: PackageExtensionResource["origin"];
     readonly failurePrefix: string;
     readonly initTimeoutMs: number;
   }): Promise<boolean> {
@@ -324,6 +360,7 @@ class LoadAccumulator {
       this.loaded.push({
         id: params.id,
         source: params.source,
+        ...(params.packageOrigin === undefined ? {} : { packageOrigin: params.packageOrigin }),
         entryPath: params.entryPath,
         canonicalPath: params.canonicalPath,
         rootDir: params.rootDir,
@@ -338,6 +375,7 @@ class LoadAccumulator {
         error instanceof ExtensionTimeoutError ? "setup_timeout" : "setup_failed";
       this.recordFailure({
         source: params.source,
+        ...(params.packageOrigin === undefined ? {} : { packageOrigin: params.packageOrigin }),
         code,
         path: params.path,
         canonicalPath: params.canonicalPath,
@@ -386,6 +424,7 @@ async function prepareUserExtensions(
       packageName = meta.name;
       manifestReplaces = meta.replaces ?? [];
     }
+    manifestReplaces = candidate.packageEntry?.replaces ?? manifestReplaces;
 
     // Collect static relative imports (bounded recursive graph) so relative helpers of
     // single-file extensions (including `../shared/*` and nested `./a -> ./b.mjs`) are tracked
@@ -420,7 +459,9 @@ async function prepareUserExtensions(
     const resolvedId =
       validatedExport.id !== undefined
         ? validatedExport.id
-        : deriveDefaultExtensionId(candidate, packageName);
+        : candidate.packageEntry !== undefined
+          ? derivePackageExtensionId(candidate.packageEntry)
+          : deriveDefaultExtensionId(candidate, packageName);
     const idCheck = validateExtensionId(resolvedId, "user-extension");
     if (!idCheck.ok) {
       acc.recordUserFailure(candidate, "invalid_id", idCheck.reason);
@@ -434,6 +475,7 @@ async function prepareUserExtensions(
       } else {
         acc.skipped.push({
           source: candidate.source,
+          ...originOf(candidate),
           path: candidate.entryPath,
           reason: collisionMessage,
           code: "duplicate_extension_id",
@@ -443,7 +485,13 @@ async function prepareUserExtensions(
     }
 
     claimedUserIds.add(resolvedId);
-    const combinedReplaces = [...new Set([...manifestReplaces, ...validatedExport.replaces])];
+    // A Package replaces only what its Package Manifest declares (ADR 0030 §4.2).
+    const combinedReplaces = [
+      ...new Set([
+        ...manifestReplaces,
+        ...(candidate.packageEntry === undefined ? validatedExport.replaces : []),
+      ]),
+    ];
     prepared.push({
       id: resolvedId,
       candidate,
@@ -453,6 +501,26 @@ async function prepareUserExtensions(
   }
 
   return prepared;
+}
+
+function originOf(candidate: ResolvedExtensionCandidate) {
+  return candidate.packageEntry === undefined
+    ? {}
+    : { packageOrigin: candidate.packageEntry.origin };
+}
+
+function builtinSetup(builtin: BuiltinExtensionDescriptor, initTimeoutMs: number) {
+  return {
+    id: builtin.id,
+    source: "builtin" as const,
+    replaceable: builtin.replaceable === true,
+    fatalOnFailure: false,
+    setup: builtin.setup,
+    replaces: [],
+    path: builtin.id,
+    failurePrefix: `Built-in extension "${builtin.id}" setup failed`,
+    initTimeoutMs,
+  };
 }
 
 export async function loadExtensions(
@@ -475,6 +543,7 @@ export async function loadExtensions(
     if (!decision.allowed) {
       acc.skipped.push({
         source: candidate.source,
+        ...originOf(candidate),
         path: candidate.entryPath,
         reason: decision.reason,
         code: decision.code,
@@ -497,9 +566,13 @@ export async function loadExtensions(
   // and collect `replaces` metadata before invoking Built-in Extension factories (ADR 0011 §2.2).
   const preparedUserExtensions = await prepareUserExtensions(allowedCandidates, acc);
   const requestedReplacements = new Set<string>();
+  // Targets that only Packages ask to replace, which come back if none of their entries loads.
+  const packageReplacements = new Set<string>();
+  const userReplacements = new Set<string>();
   for (const userExt of preparedUserExtensions) {
     for (const target of userExt.replaces) {
       requestedReplacements.add(target);
+      (userExt.candidate.source === "package" ? packageReplacements : userReplacements).add(target);
     }
   }
 
@@ -535,17 +608,7 @@ export async function loadExtensions(
       continue;
     }
 
-    await acc.executeTransactionalSetup({
-      id: builtin.id,
-      source: "builtin",
-      replaceable: builtin.replaceable === true,
-      fatalOnFailure: false,
-      setup: builtin.setup,
-      replaces: [],
-      path: builtin.id,
-      failurePrefix: `Built-in extension "${builtin.id}" setup failed`,
-      initTimeoutMs,
-    });
+    await acc.executeTransactionalSetup(builtinSetup(builtin, initTimeoutMs));
   }
 
   // 4. Invoke allowed User Extensions SECOND in deterministic load order (user -> repo -> cli).
@@ -554,6 +617,7 @@ export async function loadExtensions(
     await acc.executeTransactionalSetup({
       id: userExt.id,
       source: candidate.source,
+      ...originOf(candidate),
       fatalOnFailure: isExplicitCli(candidate),
       setup: userExt.setup,
       replaces: userExt.replaces,
@@ -561,9 +625,21 @@ export async function loadExtensions(
       entryPath: candidate.entryPath,
       canonicalPath: candidate.canonicalPath,
       rootDir: candidate.rootDir,
+      ...originOf(candidate),
       failurePrefix: `Extension "${userExt.id}" setup failed`,
       initTimeoutMs,
     });
+  }
+
+  for (const builtin of builtins) {
+    if (!acc.replacedBuiltins.includes(builtin.id)) continue;
+    if (userReplacements.has(builtin.id) || !packageReplacements.has(builtin.id)) continue;
+    const replaced = acc.loaded.some(
+      (ext) => ext.source === "package" && ext.replaces.includes(builtin.id),
+    );
+    if (replaced) continue;
+    acc.restoreBuiltin(builtin.id);
+    await acc.executeTransactionalSetup(builtinSetup(builtin, initTimeoutMs));
   }
 
   return acc.toResult();

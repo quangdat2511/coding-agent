@@ -315,7 +315,7 @@ export function fromFailedExtension(
     entry.code,
     entry.message,
     entry.path,
-    entry.source,
+    resourceSourceLabel(entry),
     winner,
   );
   const message = entry.message.includes(entry.path)
@@ -328,7 +328,7 @@ export function fromFailedExtension(
     code: entry.code,
     message,
     path: entry.path,
-    source: entry.source,
+    source: resourceSourceLabel(entry),
     fatal: entry.fatal,
     ...(collision === undefined ? {} : { collision }),
   };
@@ -343,7 +343,7 @@ export function fromSkippedExtension(
     entry.code,
     entry.reason,
     entry.path,
-    entry.source,
+    resourceSourceLabel(entry),
     winner,
   );
   const message = entry.reason.includes(entry.path)
@@ -356,7 +356,7 @@ export function fromSkippedExtension(
     code: entry.code,
     message,
     path: entry.path,
-    source: entry.source,
+    source: resourceSourceLabel(entry),
     ...(collision === undefined ? {} : { collision }),
   };
 }
@@ -489,6 +489,16 @@ export function fromProjectionDiagnostic(
   };
 }
 
+// A Package's resource is named by its redacted Canonical Identity (ADR 0030 §7.1).
+export function resourceSourceLabel(resource: {
+  readonly source: string;
+  readonly packageOrigin?: { readonly id: string };
+}): string {
+  return resource.packageOrigin === undefined
+    ? resource.source
+    : `package:${resource.packageOrigin.id}`;
+}
+
 // 7. Skills (`SkillDiagnostic`)
 export function fromSkillDiagnostic(
   diag: SkillDiagnostic,
@@ -506,7 +516,7 @@ export function fromSkillDiagnostic(
     code: diag.code,
     message: formatSkillDiagnostic(diag),
     path: diag.path,
-    source: diag.source,
+    source: resourceSourceLabel(diag),
     ...(diag.extensionId === undefined ? {} : { origin: diag.extensionId }),
     fatal: diag.fatal,
     ...(skillName === undefined
@@ -518,7 +528,7 @@ export function fromSkillDiagnostic(
             ...(diag.winnerPath === undefined ? {} : { winnerPath: diag.winnerPath }),
             loserPath: diag.path,
             ...(winnerSource === undefined ? {} : { winnerSource }),
-            loserSource: diag.source,
+            loserSource: resourceSourceLabel(diag),
             resolution: "skipped",
           },
         }),
@@ -571,7 +581,7 @@ export function fromPromptTemplateDiagnostic(
     code: diag.code,
     message: diag.message,
     path: diag.path,
-    source: diag.source,
+    source: resourceSourceLabel(diag),
     fatal: diag.fatal,
     ...(templateName === undefined
       ? {}
@@ -582,7 +592,7 @@ export function fromPromptTemplateDiagnostic(
             ...(diag.winnerPath === undefined ? {} : { winnerPath: diag.winnerPath }),
             loserPath: diag.path,
             ...(winnerSource === undefined ? {} : { winnerSource }),
-            loserSource: diag.source,
+            loserSource: resourceSourceLabel(diag),
             resolution: "skipped",
           },
         }),

@@ -48,6 +48,7 @@ import { createMcpGatedResource } from "./mcp/trust.ts";
 import { providerOfModelReference, resolveModelReference } from "./model-reference.ts";
 import { keptScopedModelPositions, liveModelSettings } from "./model-settings.ts";
 import { openBrowser } from "./open-browser.ts";
+import { createSessionPackages } from "./packages/session-packages.ts";
 import { discoverPromptTemplates } from "./prompt-templates.ts";
 import {
   findModel,
@@ -77,6 +78,7 @@ import {
   fromSkippedExtension,
   fromSkippedProjectInstructions,
   type ResourceDiagnosticInput,
+  resourceSourceLabel,
 } from "./resource-diagnostics.ts";
 import { type PickedSession, type ReadSession, resumeSession } from "./resume-session.ts";
 import { effectiveTransportRetryBound } from "./retry-settings.ts";
@@ -269,6 +271,8 @@ export type SessionRefusalCode =
   | "model_unavailable"
   | "unsupported_thinking"
   | "invalid_tools"
+  // A `--package` source could not be resolved. The command exits 1 (ADR 0030 §4.3).
+  | "package_failed"
   | "extension_failed"
   | "invalid_prompt_template"
   | "invalid_skill"
@@ -357,7 +361,7 @@ function collectExtensionLoadDiagnostics(
     if (winner === undefined) return { label: id };
     return {
       ...(winner.path === undefined ? { label: winner.id } : { path: winner.path }),
-      source: winner.source,
+      source: resourceSourceLabel(winner),
     };
   };
   const items: ResourceDiagnosticInput[] = [];
@@ -438,6 +442,8 @@ export async function openSession(
   const skipExtensions =
     options.args.noExtensions === true &&
     (options.args.extensions?.length ?? 0) === 0 &&
+    // `--package` Extensions still load under `--no-extensions` (ADR 0030 §4.1).
+    (options.args.packages?.length ?? 0) === 0 &&
     (options.builtins?.length ?? 0) === 0;
   if (given !== undefined) {
     const fixedProvider = providerOfModelReference(
@@ -776,6 +782,29 @@ export async function openSession(
 
     // Only when nothing has been invalidated; lets callers buffer early changes until activeController is ready.
     let pendingRegistryChanges = 0;
+    const sessionPackages = createSessionPackages({
+      codingAgentHome: home,
+      repoRoot: settings.repoRoot,
+      cwd: options.cwd,
+      launcher: options.launcher,
+      settings: settingsManager,
+      projectTrust,
+      env: safeEnv,
+      redact,
+      ...(options.args.packages === undefined ? {} : { temporarySources: options.args.packages }),
+      ...(options.args.offline === undefined ? {} : { offline: options.args.offline }),
+      ...(options.platform === undefined ? {} : { platform: options.platform }),
+    });
+    const startupPackages = await sessionPackages.resolve("startup", signal, (event) =>
+      options.onProgress(event.message),
+    );
+    if (signal.aborted) return cancelled;
+    if (startupPackages.temporaryFailure !== undefined) {
+      return refuse("package_failed", startupPackages.temporaryFailure);
+    }
+    startupDiagnostics.push(...startupPackages.diagnostics);
+    silentStartupDiagnostics.push(...startupPackages.silentDiagnostics);
+
     extensionRuntime = await createStartupExtensionRuntime({
       ...(options.telemetry && { telemetry: options.telemetry }),
       mode: "interactive",
@@ -785,6 +814,7 @@ export async function openSession(
       repoRoot: settings.repoRoot,
       cwd: options.cwd,
       noExtensions: options.args.noExtensions === true,
+      packages: sessionPackages.current,
       trustGate: createProjectExtensionTrustGate(projectTrust),
       isProjectTrusted: () => projectTrust.state().decision === "trusted",
       ...(options.args.extensions !== undefined ? { cliExtensions: options.args.extensions } : {}),
@@ -863,6 +893,7 @@ export async function openSession(
     };
     const initialPromptTemplates = await discoverPromptTemplates({
       ...promptTemplateOptions,
+      packagePrompts: sessionPackages.current().prompts,
       mode: "startup",
     });
     const fatalPromptTemplate = initialPromptTemplates.diagnostics.find((diag) => diag.fatal);
@@ -873,7 +904,10 @@ export async function openSession(
       );
     }
     const promptWinnerSources = new Map<string, string>(
-      initialPromptTemplates.templates.map((template) => [template.filePath, template.source]),
+      initialPromptTemplates.templates.map((template) => [
+        template.filePath,
+        resourceSourceLabel(template),
+      ]),
     );
     for (const diag of initialPromptTemplates.diagnostics) {
       startupDiagnostics.push(
@@ -899,6 +933,7 @@ export async function openSession(
 
     const staticStartupSkills = await discoverSkills({
       ...skillDiscoveryOptions,
+      packageSkills: sessionPackages.current().skills,
       mode: "startup",
     });
     const fatalSkill = staticStartupSkills.diagnostics.find((diag) => diag.fatal);
@@ -953,7 +988,7 @@ export async function openSession(
       );
     }
     const skillWinnerSources = new Map<string, string>(
-      finalizedStartupSkills.skills.map((skill) => [skill.filePath, skill.source]),
+      finalizedStartupSkills.skills.map((skill) => [skill.filePath, resourceSourceLabel(skill)]),
     );
     for (const diag of finalizedStartupSkills.diagnostics) {
       startupDiagnostics.push(
@@ -1380,7 +1415,11 @@ export async function openSession(
       skills: finalizedStartupSkills.skills,
       promptTemplates: initialPromptTemplates.templates,
       reloadPromptTemplates: () =>
-        discoverPromptTemplates({ ...promptTemplateOptions, mode: "reload" }),
+        discoverPromptTemplates({
+          ...promptTemplateOptions,
+          packagePrompts: sessionPackages.current().prompts,
+          mode: "reload",
+        }),
       cacheRetention,
       systemPromptAndToolsTokens: prepared.systemPromptAndToolsTokens,
       cacheWarming: {
@@ -1428,6 +1467,12 @@ export async function openSession(
             if (preflight !== undefined && !preflight.ok) {
               return { ok: false, message: preflight.message };
             }
+            // Before the Extensions are torn down, so that a slow install keeps them running
+            // (ADR 0030 §4.4).
+            // TODO(CDA-621): pass `onProgress` here, so that the Frame shows the install (§4.3).
+            const packages = await sessionPackages.resolve("reload", signal);
+            pendingReloadDiagnostics.push(...packages.diagnostics);
+            pendingReloadSilentDiagnostics.push(...packages.silentDiagnostics);
             // Invalidate completions started before or during reload so stale async results are dropped (ADR 0014 §3.3).
             invalidateCompletions();
             // Phase 1 (after teardown & cache eviction): static Skill discovery (`cli` -> `user` ->
@@ -1438,6 +1483,7 @@ export async function openSession(
               prepareBaseTools: async () => {
                 staticReloadedSkills = await discoverSkills({
                   ...skillDiscoveryOptions,
+                  packageSkills: sessionPackages.current().skills,
                   mode: "reload",
                 });
                 const nextTools = resolveTools();
@@ -1474,7 +1520,10 @@ export async function openSession(
             const rebuilt = await prepared.rebuildSystemPrompt("reload");
             await runtime.dispatchSessionStart("reload");
             const reloadSkillWinnerSources = new Map<string, string>(
-              finalReloadedSkills.skills.map((skill) => [skill.filePath, skill.source]),
+              finalReloadedSkills.skills.map((skill) => [
+                skill.filePath,
+                resourceSourceLabel(skill),
+              ]),
             );
             const reloadSkillDiagnostics = finalReloadedSkills.diagnostics.map((diag) =>
               fromSkillDiagnostic(

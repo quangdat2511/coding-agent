@@ -5,10 +5,29 @@ import { normalizeWindowsShellPath } from "@coding-agent/tools";
 import { errorMessage } from "./errors.ts";
 import { canonicalPathKey, isPathWithin } from "./path-key.ts";
 
-// ADR 0011 §2.7 fixes the public source union to `"builtin" | "user" | "repo" | "cli"`
-// (where `"user"` means user-global `<CODING_AGENT_HOME>/extensions/`).
-export type ExtensionSource = "builtin" | "user" | "repo" | "cli";
+// ADR 0011 §2.7 fixes the public source union to `"builtin" | "user" | "repo" | "cli"` (where
+// `"user"` means user-global `<CODING_AGENT_HOME>/extensions/`), and ADR 0030 §4.1 adds
+// `"package"`.
+export type ExtensionSource = "builtin" | "user" | "repo" | "cli" | "package";
 export type DiscoveredExtensionSource = Exclude<ExtensionSource, "builtin">;
+
+// One Extension entry of a resolved Package (ADR 0030 §4.1). `src/extensions/` imports nothing
+// outside itself (ADR 0011 §1.2), so the shape is spelled here and `ResolvedPackageResource`
+// matches it.
+export interface PackageExtensionResource {
+  readonly path: string;
+  readonly canonicalPath: string;
+  readonly relativePath: string;
+  readonly canonicalPackageRoot: string;
+  readonly origin: {
+    readonly scope: "global" | "repository" | "temporary";
+    readonly id: string;
+  };
+  // How many Extension entries the Package offers, before the user's filter.
+  readonly offeredCount: number;
+  readonly packageName?: string;
+  readonly replaces?: readonly string[];
+}
 
 export interface DiscoveredExtensionCandidate {
   readonly entryPath: string;
@@ -17,6 +36,8 @@ export interface DiscoveredExtensionCandidate {
   readonly source: DiscoveredExtensionSource;
   readonly packageJsonPath?: string;
   readonly directoryName?: string;
+  // Present when `source` is `"package"`.
+  readonly packageEntry?: PackageExtensionResource;
 }
 
 export interface ResolvedExtensionCandidate extends DiscoveredExtensionCandidate {
@@ -66,6 +87,8 @@ export interface DefaultDiscoveryOptions {
   readonly disableAutoDiscovery?: boolean;
   readonly cliExtensions?: readonly string[];
   readonly extraSources?: readonly ExtensionDiscoverySource[];
+  // The Extension entries of the resolved Packages, in resolution order (ADR 0030 §4.1).
+  readonly packageExtensions?: readonly PackageExtensionResource[];
   readonly platform?: NodeJS.Platform;
 }
 
@@ -609,6 +632,27 @@ export function createCliDiscoverySource(options: {
   };
 }
 
+// The entries are already containment-checked and ordered by `PackageManager.resolve()`.
+export function createPackageDiscoverySource(
+  entries: readonly PackageExtensionResource[],
+): ExtensionDiscoverySource {
+  return {
+    name: "package",
+    async discover(): Promise<ExtensionDiscoverySourceResult> {
+      return {
+        candidates: entries.map((entry) => ({
+          entryPath: entry.path,
+          canonicalPath: entry.canonicalPath,
+          rootDir: entry.canonicalPackageRoot,
+          source: "package" as const,
+          packageEntry: entry,
+        })),
+        diagnostics: [],
+      };
+    },
+  };
+}
+
 export function createDefaultDiscoverySources(
   options: DefaultDiscoveryOptions,
 ): readonly ExtensionDiscoverySource[] {
@@ -619,6 +663,7 @@ export function createDefaultDiscoverySources(
     disableAutoDiscovery = false,
     cliExtensions = [],
     extraSources = [],
+    packageExtensions = [],
     platform = process.platform,
   } = options;
 
@@ -643,6 +688,11 @@ export function createDefaultDiscoverySources(
     );
   }
   sources.push(...extraSources);
+  // `--no-extensions` keeps only the `--package` Packages (ADR 0030 §4.1).
+  const packages = disableAutoDiscovery
+    ? packageExtensions.filter((entry) => entry.origin.scope === "temporary")
+    : packageExtensions;
+  if (packages.length > 0) sources.push(createPackageDiscoverySource(packages));
   if (cliExtensions.length > 0) {
     sources.push(
       createCliDiscoverySource({
@@ -693,10 +743,12 @@ export async function discoverExtensions(
         // even when first discovered in user-global, while preserving first-occurrence load order.
         const existing = candidates[existingIndex];
         if (candidate.source === "cli" && existing !== undefined) {
-          candidates[existingIndex] =
-            existing.source === "repo"
-              ? { ...existing, source: "cli", explicitCli: true }
-              : { ...existing, explicitCli: true };
+          const repositoryOwned =
+            existing.source === "repo" ||
+            (existing.source === "package" && existing.packageEntry?.origin.scope === "repository");
+          candidates[existingIndex] = repositoryOwned
+            ? { ...existing, source: "cli", explicitCli: true }
+            : { ...existing, explicitCli: true };
         }
         continue;
       }
