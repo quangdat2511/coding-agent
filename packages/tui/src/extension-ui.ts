@@ -1,6 +1,7 @@
 import stringWidth from "string-width";
 import { BORDER, type BoxGeometry, boxGeometry } from "./box.ts";
 import { type Editor, type EditorLayout, editorView } from "./editor.ts";
+import { loginChoice } from "./login-choice.ts";
 import { wrap } from "./rows.ts";
 import { oneRow, truncate } from "./text.ts";
 import type {
@@ -175,44 +176,8 @@ export type OverlayDialog = (
 export function loginOverlay(login: LoginDialog): OverlayDialog {
   const { loginId } = login;
   const dialogId = `login/${loginId}`;
-  if (login.kind === "provider") {
-    return {
-      kind: "select",
-      dialogId,
-      loginId,
-      title: login.command === "login" ? "Sign in to" : "Sign out of",
-      options: login.providers.map(({ id, name }) => ({ label: name, value: id })),
-    };
-  }
-  if (login.kind === "method") {
-    return {
-      kind: "select",
-      dialogId,
-      loginId,
-      title: `Sign in to ${login.providerName}`,
-      options: [
-        { label: "Open browser", value: "oauth" },
-        { label: "Enter API key", value: "api_key" },
-      ],
-    };
-  }
-  if (login.kind === "replace") {
-    const previous =
-      login.replacing === "api_key"
-        ? "API key"
-        : login.replacing === "oauth"
-          ? "OAuth sign-in"
-          : "invalid sign-in";
-    return {
-      kind: "select",
-      dialogId,
-      loginId,
-      title: `Replace the saved ${previous} for ${login.providerName}?`,
-      options: [
-        { label: "Cancel", value: "cancel" },
-        { label: `Replace saved ${previous}`, value: "replace" },
-      ],
-    };
+  if (login.kind === "provider" || login.kind === "method" || login.kind === "replace") {
+    return { kind: "select", dialogId, loginId, ...loginChoice(login) };
   }
   if (login.kind === "apiKey") {
     return {

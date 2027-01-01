@@ -1,4 +1,5 @@
 import type { ChildProcessLauncher } from "@coding-agent/tools";
+import { loginChoice } from "@coding-agent/tui/login-choice";
 import type { AuthLoginArgs } from "./auth-args.ts";
 import { readStartupCredentials } from "./credentials-file.ts";
 import { type AddOnlyRedactor, diagnostic } from "./diagnostics.ts";
@@ -223,35 +224,11 @@ async function signInOnTerminal(options: SignInOnTerminal): Promise<ExitCode> {
   ): Promise<string | null | undefined> {
     switch (dialog.kind) {
       case "provider":
-        return await prompts.choose(
-          dialog.command === "login" ? "Sign in to:" : "Sign out of:",
-          dialog.providers.map(({ id, name }) => ({ label: name, value: id })),
-          asked,
-        );
       case "method":
-        return await prompts.choose(
-          `Sign in to ${dialog.providerName}:`,
-          [
-            { label: "Open browser", value: "oauth" },
-            { label: "Enter API key", value: "api_key" },
-          ],
-          asked,
-        );
       case "replace": {
-        const previous =
-          dialog.replacing === "api_key"
-            ? "API key"
-            : dialog.replacing === "oauth"
-              ? "OAuth sign-in"
-              : "invalid sign-in";
-        return await prompts.choose(
-          `Replace the saved ${previous} for ${dialog.providerName}?`,
-          [
-            { label: "Cancel", value: "cancel" },
-            { label: `Replace saved ${previous}`, value: "replace" },
-          ],
-          asked,
-        );
+        const { title, options } = loginChoice(dialog);
+        const text = dialog.kind === "replace" ? title : `${title}:`;
+        return await prompts.choose(text, options, asked);
       }
       case "apiKey":
         return await prompts.readHidden(

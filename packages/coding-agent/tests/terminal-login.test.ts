@@ -220,6 +220,7 @@ describe("runTerminalLogin", () => {
         { loginRunners: runners },
       );
       expect(kept.exitCode).toBe(130);
+      expect(kept.asked[0]?.text).toBe("Sign in to OpenRouter:");
       expect(kept.asked[1]?.text).toBe("Replace the saved OAuth sign-in for OpenRouter?");
       expect((await credentialsOf(home)).logins.openrouter).toMatchObject({
         access: "synthetic-openrouter-access",

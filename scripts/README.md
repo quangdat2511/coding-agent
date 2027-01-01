@@ -44,8 +44,9 @@ such as a runtime `@coding-agent/ai` import in `packages/tui/src/render.tsx`.
 The `@coding-agent/ai/telemetry` and `@coding-agent/ai/telemetry/testing` bundles must have no
 external runtime imports (ADR 0023 §7).
 The `coding-agent` composition root is intentionally excluded, but the check also bundles its
-headless path (`src/headless.ts`), export path (`src/export-command.ts`), `openSession`
-(`src/open-session.ts`) and `coding-agent rpc` path (`src/rpc/command.ts`), and fails when one of them imports the main `@coding-agent/tui` entry,
+headless path (`src/headless.ts`), `coding-agent auth` path (`src/terminal-login.ts`), export path
+(`src/export-command.ts`), `openSession` (`src/open-session.ts`) and `coding-agent rpc` path
+(`src/rpc/command.ts`), and fails when one of them imports the main `@coding-agent/tui` entry,
 `ink` or `react`, or when the headless path imports any `@modelcontextprotocol/*` package, also with
 a dynamic `import()`. Type-only imports disappear from the bundles. Build or parse errors also fail
 the command; temporary output is removed.
