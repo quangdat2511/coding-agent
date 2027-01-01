@@ -17,6 +17,7 @@ import type { PromptTemplate } from "../src/prompt-templates.ts";
 import type { ProviderLogins } from "../src/provider-logins.ts";
 import { RUN_LIMITS_BY_PROFILE } from "../src/run-config.ts";
 import {
+  COMMAND_ENDS_KEPT,
   type ControllerUpdate,
   createSessionController,
   NO_COMPACTION,
@@ -975,6 +976,43 @@ describe("SessionController slash commands — Extension Commands and ambiguous_
     expect(notices()[0]?.text).toContain("deploy failed");
 
     fakes.runs[0]?.settle(SUCCEEDED);
+    await controller.idle();
+  });
+
+  it("tells how each Extension Command ended, for the latest COMMAND_ENDS_KEPT commands", async () => {
+    const { controller } = setup({
+      extensions: {
+        dispatchInput: passthroughInput,
+        listCommands: () => [
+          { extensionId: "ops-ext", name: "fine", description: "Succeeds" },
+          { extensionId: "ops-ext", name: "boom", description: "Throws" },
+          { extensionId: "ops-ext", name: "refused", description: "Reports a failure" },
+        ],
+        dispatchCommand: async ({ name }) => {
+          if (name === "boom") throw new Error("boom");
+          return name === "refused" ? { ok: false, message: "refused" } : undefined;
+        },
+      },
+    });
+    const commandOf = async (text: string): Promise<string> => {
+      const reply = await controller.act("session.submit", { text, kind: "followUp" });
+      if (!reply.ok || !("handled" in reply) || reply.commandId === undefined) {
+        throw new Error(`no Extension Command for ${text}`);
+      }
+      return reply.commandId;
+    };
+
+    expect(await controller.extensionCommandEnd(await commandOf("/fine"))).toBe("succeeded");
+    expect(await controller.extensionCommandEnd(await commandOf("/boom"))).toBe("failed");
+    expect(await controller.extensionCommandEnd(await commandOf("/refused"))).toBe("failed");
+    expect(controller.extensionCommandEnd("extension-command-99")).toBeUndefined();
+
+    const first = "extension-command-1";
+    for (let count = 3; count < COMMAND_ENDS_KEPT; count++) await commandOf("/fine");
+    expect(controller.extensionCommandEnd(first)).toBeDefined();
+    const last = await commandOf("/fine");
+    expect(controller.extensionCommandEnd(first)).toBeUndefined();
+    expect(await controller.extensionCommandEnd(last)).toBe("succeeded");
     await controller.idle();
   });
 

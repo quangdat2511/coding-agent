@@ -45,9 +45,13 @@ const context: CrashContext = {
 const boundary = installCrashBoundary(context);
 const commandLine = parseCommandLine(process.argv.slice(2), cwd);
 if (commandLine.ok) context.command = commandLine.command;
-const protocolOutput =
-  commandLine.ok && commandLine.command === "rpc" ? takeStandardOutput() : undefined;
-const closedCodes = protocolOutput === undefined ? new Set(["EPIPE"]) : READER_CLOSED_CODES;
+// RPC mode and One-shot mode keep standard output for their own output, and send what anything
+// else prints there to standard error (ADR 0025 §7.3).
+const takenOutput =
+  commandLine.ok && (commandLine.command === "rpc" || commandLine.command === "one-shot")
+    ? takeStandardOutput()
+    : undefined;
+const closedCodes = takenOutput === undefined ? new Set(["EPIPE"]) : READER_CLOSED_CODES;
 
 // Process streams can fail by throwing, reporting a callback error, or emitting an error.
 function trackedWriter(stream: NodeJS.WriteStream) {
@@ -345,13 +349,16 @@ async function main(
       );
     }
     if (parsed.command === "one-shot") {
+      if (takenOutput === undefined) throw new Error("standard output was not taken");
+      const output = takenOutput;
       const { runOneShot } = await import("./one-shot.ts");
-      return await runOneShot(
+      const code = await runOneShot(
         {
           args: parsed.args,
           cwd,
           env,
-          stdout: stdout.write,
+          // `failure()` keeps the error, which the exit code reads below.
+          stdout: (text) => output.write(new TextEncoder().encode(text)).catch(() => {}),
           stderr: stderr.write,
           launcher: children.launcher,
           signal: cancellation.signal,
@@ -359,9 +366,11 @@ async function main(
         },
         providerDirectory,
       );
+      // A write error other than a closed reader exits 2 (ADR 0026 §6).
+      return output.failure() === "failed" ? 2 : code;
     }
     if (parsed.command === "rpc") {
-      if (protocolOutput === undefined) throw new Error("standard output was not taken");
+      if (takenOutput === undefined) throw new Error("standard output was not taken");
       const { runRpc } = await import("./rpc/command.ts");
       return await runRpc(
         {
@@ -369,7 +378,7 @@ async function main(
           cwd,
           env,
           input: Bun.stdin.stream(),
-          output: protocolOutput,
+          output: takenOutput,
           stderr: stderr.write,
           launcher: children.launcher,
           signal: cancellation.signal,
@@ -415,6 +424,6 @@ process.exit(finalExitCode());
 function finalExitCode(): ExitCode {
   if (stdoutFailure === 2 || stderrFailure === 2) return 2;
   if (sessionCancellation?.signal.aborted) return 130;
-  if (protocolOutput !== undefined) return exitCode;
+  if (takenOutput !== undefined) return exitCode;
   return stdoutFailure ?? stderrFailure ?? exitCode;
 }

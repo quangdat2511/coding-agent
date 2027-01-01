@@ -40,6 +40,21 @@ describe("the prompt", () => {
     );
   });
 
+  it("keeps a flag before it from taking a second prompt as its value", () => {
+    const secondPrompt = (word: string) =>
+      `-p takes one prompt, but "${word}" came after it; quote the whole prompt as one argument`;
+    expect(refused(["--worktree", "-p", "fix", "tests"])).toBe(secondPrompt("tests"));
+    expect(refused(["--tools", "-p", "fix", "read"])).toBe(secondPrompt("read"));
+    expect(refused(["--tools", "--print=fix", "read"])).toBe(secondPrompt("read"));
+    expect(refused(["-p", "fix", "--allow", "write", "tests"])).toBe(secondPrompt("tests"));
+    expect(refused(["--tools", "-p", "fix"])).toBe("--tools requires a value");
+    expect(parsed(["--thinking", "low", "-p", "fix", "--no-mcp"])).toMatchObject({
+      prompt: "fix",
+      thinking: "low",
+      noMcp: true,
+    });
+  });
+
   it("takes every flag of the TUI except --resume", () => {
     expect(refused(["-p", "fix", "--resume"])).toContain("--resume opens the Session picker");
     expect(refused(["-r", "-p", "fix"])).toContain("-r opens the Session picker");

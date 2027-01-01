@@ -119,6 +119,12 @@ const LISTINGS: readonly Listing[] = [
 const READ_TOOL = "read_mcp_resource";
 const READ_METHOD = "resources/read";
 
+// The tools for MCP Resources, which exist only once an MCP Server connected.
+export const MCP_RESOURCE_TOOLS: readonly string[] = [
+  ...LISTINGS.map(({ tool }) => tool),
+  READ_TOOL,
+];
+
 // MCP Apps are interactive pages for a host that draws them, which Coding Agent does not (ADR 0021
 // §6.1). A `data:` URI carries its MIME type before the comma. Anywhere else in a URI, such as in a
 // query, the profile is only text.

@@ -72,6 +72,30 @@ describe("the answer", () => {
   );
 
   it(
+    "stays alone on standard output when an Extension prints, which goes to standard error",
+    async () => {
+      await withRpcFixture(async (fixture) => {
+        const args = [
+          "--extension",
+          await writeExtension(fixture, "noisy", `console.log("NOISE load");`),
+        ];
+        fixture.model.willReply({ text: "42" });
+        const answered = await oneShot(fixture, "what is the answer?", { args });
+
+        expect(answered.exitCode).toBe(0);
+        expect(answered.stdout).toBe("42\n");
+        expect(answered.stderr).toContain("NOISE load");
+
+        fixture.model.willReply({ streamError: "the model broke" });
+        const failed = await oneShot(fixture, "answer this", { args });
+        expect(failed.exitCode).toBe(1);
+        expect(failed.stdout).toBe("");
+      });
+    },
+    TEST_MS,
+  );
+
+  it(
     "is not printed after a failed run, which exits 1",
     async () => {
       await withRpcFixture(async (fixture) => {
@@ -186,6 +210,69 @@ describe("the Approvals", () => {
         expect(stderr).toContain(
           "coding-agent: --allow names no tool of a connected MCP Server: mcp__nowhere__tool.",
         );
+      });
+    },
+    TEST_MS,
+  );
+
+  it(
+    "wait for the MCP Servers for the names of the MCP Resource tools",
+    async () => {
+      await withRpcFixture(async (fixture) => {
+        fixture.model.willReply({ text: "Fine." });
+        const { exitCode, stdout, stderr } = await oneShot(fixture, "hello", {
+          args: ["--allow", "read_mcp_resource,list_mcp_resources"],
+        });
+
+        expect(exitCode).toBe(0);
+        expect(stdout).toBe("Fine.\n");
+        expect(stderr).toContain(
+          "coding-agent: --allow names no tool of a connected MCP Server: read_mcp_resource, list_mcp_resources.",
+        );
+      });
+    },
+    TEST_MS,
+  );
+
+  it(
+    "name the skipped Extension before they refuse a name that its tool would have given",
+    async () => {
+      await withRpcFixture(async (fixture) => {
+        const folder = join(fixture.root, ".coding-agent", "extensions");
+        await mkdir(folder, { recursive: true });
+        await Bun.write(join(folder, "deploy.ts"), "export default () => {};\n");
+        const { exitCode, stderr } = await oneShot(fixture, "deploy it", {
+          args: ["--allow", "deploy"],
+        });
+
+        expect(exitCode).toBe(2);
+        const skipped = stderr.indexOf("Repository Extension");
+        expect(skipped).toBeGreaterThanOrEqual(0);
+        expect(stderr.indexOf("--allow names no tool of this Session: deploy.")).toBeGreaterThan(
+          skipped,
+        );
+        expect(fixture.model.requests).toHaveLength(0);
+      });
+    },
+    TEST_MS,
+  );
+
+  it.skipIf(noPseudoTerminal)(
+    "show a Tool Call's control characters as escapes on the terminal",
+    async () => {
+      await withRpcFixture(async (fixture) => {
+        fixture.model.willReply(
+          { tool: "bash", input: { command: "echo hi #\u001b[2K\u001b[1A" } },
+          { text: "Done." },
+        );
+        const { child, output } = startOnTerminal(
+          [...bunLikeShebang, cli, "-p", "run it", ...LOOPBACK_MODEL_FLAGS],
+          { cwd: fixture.root, env: fixture.env },
+        );
+
+        expect(await child.exited).toBe(0);
+        expect(output()).toContain("> bash: echo hi #\\u001b[2K\\u001b[1A");
+        expect(output()).not.toContain("#\u001b[2K");
       });
     },
     TEST_MS,
@@ -335,6 +422,35 @@ describe("a prompt that starts no run", () => {
         expect(exitCode).toBe(1);
         expect(stdout).toBe("");
         expect(stderr).toContain("boom went the command");
+      });
+    },
+    TEST_MS,
+  );
+
+  it(
+    "exits 1 when its Manual Compaction fails, and says why",
+    async () => {
+      await withRpcFixture(async (fixture) => {
+        // A small Kept Messages budget leaves the first Coding Task to compact.
+        await Bun.write(
+          join(fixture.home, "settings.json"),
+          JSON.stringify({ compaction: { keptMessagesBudget: 1 } }),
+        );
+        fixture.model.willReply({ text: "Noted." });
+        expect((await oneShot(fixture, "remember the word banana")).exitCode).toBe(0);
+        fixture.model.willReply({ text: "Also noted." });
+        const second = await oneShot(fixture, "and the word cherry", { args: ["--continue"] });
+        expect(second.exitCode).toBe(0);
+
+        fixture.model.willReply({ status: 400, message: "The summary was refused." });
+        const { exitCode, stdout, stderr } = await oneShot(fixture, "/compact", {
+          args: ["--continue"],
+        });
+
+        expect(exitCode).toBe(1);
+        expect(stdout).toBe("");
+        expect(stderr).toContain("coding-agent: the compaction failed:");
+        expect(stderr).toContain("The summary was refused.");
       });
     },
     TEST_MS,

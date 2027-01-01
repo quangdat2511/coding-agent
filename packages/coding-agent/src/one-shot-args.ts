@@ -59,15 +59,19 @@ interface TakenFlag {
 }
 
 // Takes `-p`, `--print` and `--allow` with their values out of the tokens, and returns the rest for
-// the flags of the interactive path.
+// the flags of the interactive path. A token right after a taken flag and its value that is not a
+// flag is `stray`: no flag before the taken one may take it as its value, so it is a second prompt.
 function takeOwnFlags(argv: readonly string[]): {
   readonly print: TakenFlag[];
   readonly allow: TakenFlag[];
   readonly rest: string[];
+  readonly stray?: string;
 } {
   const print: TakenFlag[] = [];
   const allow: TakenFlag[] = [];
   const rest: string[] = [];
+  let stray: string | undefined;
+  let afterTaken = false;
   for (let index = 0; index < argv.length; index++) {
     const token = argv[index] ?? "";
     const separator = token.startsWith("--") ? token.indexOf("=") : -1;
@@ -79,9 +83,12 @@ function takeOwnFlags(argv: readonly string[]): {
           ? allow
           : undefined;
     if (taken === undefined) {
+      if (afterTaken && !token.startsWith("-")) stray ??= token;
+      afterTaken = false;
       rest.push(token);
       continue;
     }
+    afterTaken = true;
     if (separator !== -1) {
       taken.push({ flag, value: token.slice(separator + 1) });
       continue;
@@ -94,8 +101,16 @@ function takeOwnFlags(argv: readonly string[]): {
       taken.push({ flag });
     }
   }
-  return { print, allow, rest };
+  return { print, allow, rest, ...(stray === undefined ? {} : { stray }) };
 }
+
+const secondPrompt = (word: string): UsageError =>
+  fail(
+    problem(
+      undefined,
+      `${PRINT_SHORT_FLAG} takes one prompt, but "${word}" came after it; quote the whole prompt as one argument`,
+    ),
+  );
 
 function parseAllow(
   value: string,
@@ -120,7 +135,7 @@ export function parseOneShotArgs(
   cwd: string,
   platform: NodeJS.Platform = process.platform,
 ): ParseOneShotArgsResult {
-  const { print, allow, rest } = takeOwnFlags(argv);
+  const { print, allow, rest, stray: afterPrompt } = takeOwnFlags(argv);
   const [first, second] = print;
   if (first === undefined) {
     return fail(problem(PRINT_FLAG, `${PRINT_SHORT_FLAG} <prompt> is required`));
@@ -136,6 +151,7 @@ export function parseOneShotArgs(
       ),
     );
   }
+  if (afterPrompt !== undefined) return secondPrompt(afterPrompt);
   const resume = rest.find((token) => RESUME_FLAGS.has(token));
   if (resume !== undefined) {
     return fail(
@@ -163,12 +179,7 @@ export function parseOneShotArgs(
   if (!parsed.ok) {
     // A second prompt shows as an argument that no flag takes.
     if (stray !== undefined && parsed.message === `unexpected argument "${stray}"`) {
-      return fail(
-        problem(
-          undefined,
-          `${PRINT_SHORT_FLAG} takes one prompt, but "${stray}" came after it; quote the whole prompt as one argument`,
-        ),
-      );
+      return secondPrompt(stray);
     }
     return parsed;
   }

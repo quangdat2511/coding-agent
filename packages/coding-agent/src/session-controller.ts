@@ -749,13 +749,18 @@ export interface SessionController {
   cancelRunForExtension(): Promise<boolean>;
   // Resolves once the handler of the Extension Command `commandId`, which a `session.submit` reply
   // named, has ended. It is not an Action: One-shot mode reads it for its exit code (ADR 0026 §5).
-  // Undefined for an id that this controller never issued.
+  // Undefined for an id that this controller never issued, or one older than the last
+  // COMMAND_ENDS_KEPT commands.
   extensionCommandEnd(commandId: string): Promise<ExtensionCommandEnd> | undefined;
 }
 
 // How an Extension Command ended: "failed" when its handler threw, "cancelled" when its signal was
 // aborted first.
 export type ExtensionCommandEnd = "succeeded" | "failed" | "cancelled";
+
+// How many Extension Commands `extensionCommandEnd` still knows. One-shot mode asks about the one
+// command that its prompt started.
+export const COMMAND_ENDS_KEPT = 16;
 
 export type SessionNoticeInput = string | { readonly text: string; readonly tone?: ExtensionTone };
 
@@ -1446,7 +1451,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
     { readonly shown: RunningExtensionCommand; readonly abort: AbortController }
   >();
   let commandCount = 0;
-  // How each Extension Command of this controller ended, by id, once its handler ends.
+  // How the latest Extension Commands of this controller ended, by id, once their handlers end. Only
+  // the last COMMAND_ENDS_KEPT are kept, so a long Session does not keep one for each command.
   const commandEnds = new Map<string, Promise<ExtensionCommandEnd>>();
   // The `idle` of the last state published, so that a change that publishes nothing else still
   // reaches the Clients.
@@ -2815,6 +2821,10 @@ export function createSessionController(options: SessionControllerOptions): Sess
         publishState();
       });
     commandEnds.set(id, ended);
+    for (const kept of commandEnds.keys()) {
+      if (commandEnds.size <= COMMAND_ENDS_KEPT) break;
+      commandEnds.delete(kept);
+    }
     return id;
   }
 

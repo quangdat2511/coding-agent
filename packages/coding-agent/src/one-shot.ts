@@ -1,6 +1,8 @@
 import type { AgentResult } from "@coding-agent/agent-core";
 import { diagnostic } from "./diagnostics.ts";
 import type { ExitCode } from "./exit-codes.ts";
+import { MCP_RESOURCE_TOOLS } from "./mcp/resources.ts";
+import { escapeControls } from "./models-listing.ts";
 import { ALLOW_FLAG, type OneShotArgs, PRINT_SHORT_FLAG } from "./one-shot-args.ts";
 import { type OpenSessionOptions, openSession } from "./open-session.ts";
 import { toolCallSummary } from "./projection.ts";
@@ -26,19 +28,20 @@ import { closedWorktreeLine } from "./worktree-removal.ts";
 export interface OneShotOptions
   extends Pick<OpenSessionOptions, "cwd" | "env" | "launcher" | "signal" | "credentials"> {
   readonly args: OneShotArgs;
-  readonly stdout: (text: string) => void;
+  // Writes the answer. It resolves once the text is written.
+  readonly stdout: (text: string) => Promise<void>;
   readonly stderr: (text: string) => void;
   // Whether standard error is a terminal, which shows one line for each Tool Call (ADR 0026 §4.2).
   readonly progress: boolean;
-  // Seams for tests, passed on to `openSession`.
-  readonly openSession?: Partial<
-    Pick<OpenSessionOptions, "prepareAgentRuns" | "newSessionId" | "builtins" | "userHome">
-  >;
 }
 
-// The prefix of MCP Server tools (ADR 0021 §4.1). Such a name is known only once its server
-// answered, so a wrong one is reported after the run started instead of before it.
+// The prefix of MCP Server tools (ADR 0021 §4.1). Such a name, and the name of a tool for MCP
+// Resources, is known only once a server answered, so a wrong one is reported after the run started
+// instead of before it (ADR 0026 §3).
 const MCP_TOOL_PREFIX = "mcp__";
+
+const waitsForMcp = (name: string): boolean =>
+  name.startsWith(MCP_TOOL_PREFIX) || MCP_RESOURCE_TOOLS.includes(name);
 
 const deniedReason = (toolName: string): string =>
   `Nobody can answer Approvals in one-shot mode (coding-agent ${PRINT_SHORT_FLAG}), so a rule denied ` +
@@ -81,8 +84,8 @@ function unknownNames(allow: OneShotArgs["allow"], known: readonly string[]) {
   if (!Array.isArray(allow)) return { now: [], later: [] };
   const missing = allow.filter((name) => !known.includes(name));
   return {
-    now: missing.filter((name) => !name.startsWith(MCP_TOOL_PREFIX)),
-    later: missing.filter((name) => name.startsWith(MCP_TOOL_PREFIX)),
+    now: missing.filter((name) => !waitsForMcp(name)),
+    later: missing.filter(waitsForMcp),
   };
 }
 
@@ -94,7 +97,6 @@ export async function runOneShot(
   const { prompt, allow, ...sessionArgs } = args;
   const session = await openSession(
     {
-      ...options.openSession,
       args: sessionArgs,
       cwd: options.cwd,
       env: options.env,
@@ -166,19 +168,12 @@ async function driveSession({
 }: DriveOptions): Promise<ExitCode> {
   const { stderr, signal } = options;
   const unknown = unknownNames(allow, toolNames());
-  if (unknown.now.length > 0) {
-    const valid = [...toolNames()].sort();
-    stderr(
-      diagnostic(
-        `${ALLOW_FLAG} names no tool of this Session: ${listed(unknown.now)}. The tools are: ${listed(valid)}.`,
-      ),
-    );
-    return 2;
-  }
-
   const decided = new Set<string>();
   let mcpChecked = unknown.later.length === 0;
   let lastResult: AgentResult | undefined;
+  // The failure of the last Manual Compaction, which gives the exit code of a prompt that starts
+  // no run (ADR 0026 §5).
+  let compactionFailure: string | undefined;
   let submitted = false;
   const finished = Promise.withResolvers<void>();
 
@@ -224,12 +219,17 @@ async function driveSession({
       stderr(`${noticeText(entry)}\n`);
     } else if (entry.type === "run_settled") {
       lastResult = entry.data.result;
+    } else if (entry.type === "compaction") {
+      compactionFailure = entry.outcome === "failed" ? entry.failure.message : undefined;
     } else if (entry.type === "tool_call_queued" && options.progress) {
+      // The model wrote the name and the arguments, so their control characters show as escapes.
       const { name, arguments: callArguments } = entry.data.toolCall;
-      stderr(`> ${name}: ${toolCallSummary(name, callArguments)}\n`);
+      stderr(`${escapeControls(`> ${name}: ${toolCallSummary(name, callArguments)}`)}\n`);
     }
   }
 
+  // Subscribed before the names are checked, so that the notices of the opening, such as a skipped
+  // Extension whose tool `--allow` names, come first (ADR 0026 §5).
   const unsubscribe = controller.subscribe((update: ControllerUpdate) => {
     if (update.type === "opened") {
       // The saved log of a resumed Session holds only what its runs did. Its notices are those of
@@ -249,6 +249,15 @@ async function driveSession({
   signal.addEventListener("abort", stop, { once: true });
   void controller.quitRequested.then(finished.resolve);
   try {
+    if (unknown.now.length > 0) {
+      const valid = [...toolNames()].sort();
+      stderr(
+        diagnostic(
+          `${ALLOW_FLAG} names no tool of this Session: ${listed(unknown.now)}. The tools are: ${listed(valid)}.`,
+        ),
+      );
+      return 2;
+    }
     if (signal.aborted) {
       stop();
       await finished.promise;
@@ -281,13 +290,17 @@ async function driveSession({
       stderr(`Exported the Session to ${reply.exportedPath}\n`);
     }
     if (lastResult === undefined) {
+      if (compactionFailure !== undefined) {
+        stderr(diagnostic(`the compaction failed: ${compactionFailure}`));
+        return 1;
+      }
       const end =
         "handled" in reply && reply.commandId !== undefined
           ? await controller.extensionCommandEnd(reply.commandId)
           : undefined;
       return end === "failed" ? 1 : 0;
     }
-    return ended(lastResult, options);
+    return await ended(lastResult, options);
   } finally {
     signal.removeEventListener("abort", stop);
     unsubscribe();
@@ -295,10 +308,10 @@ async function driveSession({
 }
 
 // The answer of the last run, or its error (ADR 0026 §4.1).
-function ended(result: AgentResult, { stdout, stderr }: OneShotOptions): ExitCode {
+async function ended(result: AgentResult, { stdout, stderr }: OneShotOptions): Promise<ExitCode> {
   if (result.outcome === "succeeded") {
     const answer = answerOf(result);
-    stdout(answer.endsWith("\n") || answer === "" ? answer : `${answer}\n`);
+    await stdout(answer.endsWith("\n") || answer === "" ? answer : `${answer}\n`);
     return 0;
   }
   if (result.outcome === "failed") {
