@@ -139,6 +139,48 @@ describe("Repository Packages Gated Resource", () => {
     });
   });
 
+  it("needs a host, an owner and a repository before a folder is a git package", async () => {
+    await withTemporaryDirectory(async (root) => {
+      const repoRoot = await repository(root, undefined);
+      const git = join(repoRoot, ".coding-agent", "packages", "git");
+      await mkdir(join(git, "host.test", "lonely"), { recursive: true });
+      await writeFile(join(git, "host.test", "lonely", ".DS_Store"), "");
+      await mkdir(join(git, "host.test", "bare", ".git", "objects", "aa"), { recursive: true });
+      await writeFile(join(git, "host.test", "bare", ".git", "objects", "aa", "bb"), "");
+      expect((await resolved(root, repoRoot)).found).toBeUndefined();
+    });
+  });
+
+  it("lists an installed git package once when its host folder has capitals", async () => {
+    await withTemporaryDirectory(async (root) => {
+      const repoRoot = await repository(root, { packages: ["git:host.test/o/r"] });
+      const git = join(repoRoot, ".coding-agent", "packages", "git");
+      await mkdir(join(git, "Host.Test", "o", "r", ".git"), { recursive: true });
+      expect((await resolved(root, repoRoot)).found?.paths).toEqual(["git:host.test/o/r"]);
+    });
+  });
+
+  it("reads a package.json that starts with a byte order mark", async () => {
+    await withTemporaryDirectory(async (root) => {
+      const repoRoot = await repository(root, undefined);
+      const npm = join(repoRoot, ".coding-agent", "packages", "npm");
+      await mkdir(join(npm, "node_modules", "transitive"), { recursive: true });
+      const manifest = JSON.stringify({ dependencies: { direct: "1" } });
+      await writeFile(join(npm, "package.json"), `\uFEFF${manifest}`);
+      expect((await resolved(root, repoRoot)).found?.paths).toEqual(["npm:direct"]);
+    });
+  });
+
+  it("skips hidden folders inside a scope", async () => {
+    await withTemporaryDirectory(async (root) => {
+      const repoRoot = await repository(root, undefined);
+      const scope = join(repoRoot, ".coding-agent", "packages", "npm", "node_modules", "@org");
+      await mkdir(join(scope, ".cache"), { recursive: true });
+      await mkdir(join(scope, "kept"));
+      expect((await resolved(root, repoRoot)).found?.paths).toEqual(["npm:@org/kept"]);
+    });
+  });
+
   it("does not report the Global Settings File and store as the repository's", async () => {
     await withTemporaryDirectory(async (root) => {
       const home = join(root, "home", ".coding-agent");

@@ -109,6 +109,21 @@ describe("packages setting", () => {
     expect(entryOf(manager)?.globalValue).toEqual(["npm:x"]);
   });
 
+  it.each([
+    [`npm:x@//host.test/x.tgz?token=${SECRET}`, "npm:x"],
+    [`npm:x@1.0.0?token=${SECRET}`, "npm:x"],
+    [`npm:x@1.0.0#${SECRET}`, "npm:x"],
+    [`https://host.test/o/r@main?token=${SECRET}`, "git:host.test/o/r@main"],
+  ])("shows no query or fragment of %s", async (source, label) => {
+    const manager = await loaded([source]);
+    expect(entryOf(manager)?.globalValue).toEqual([label]);
+  });
+
+  it("shows a local source without its control characters", async () => {
+    const manager = await loaded(["./a\u001b[31mb"]);
+    expect(entryOf(manager)?.globalValue).toEqual(["./ab"]);
+  });
+
   it("is left out of what an Extension reads", async () => {
     const manager = await loaded(["npm:a"]);
     expect(extensionSettingsSnapshot(manager.getSettings())).not.toHaveProperty("packages");

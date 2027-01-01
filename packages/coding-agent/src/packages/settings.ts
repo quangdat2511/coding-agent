@@ -1,4 +1,4 @@
-import { redactPackageIdentity } from "../diagnostics.ts";
+import { redactPackageIdentity, withoutControls } from "../diagnostics.ts";
 import type {
   SettingKeyDescriptor,
   SettingScope,
@@ -76,12 +76,13 @@ function validatePackages(
 }
 
 // The text of a source that is safe to show. A git URL can carry a token in its query, and so can
-// an npm source whose version is a URL.
+// an npm version that is a URL or has a query or a fragment.
 function packageSourceLabel(source: ParsedPackageSource): string {
   if (source.kind === "npm") {
-    return source.version?.includes(":") ? source.canonicalIdentity : source.raw;
+    const carriesText = source.version !== undefined && /[:?#]/.test(source.version);
+    return withoutControls(carriesText ? source.canonicalIdentity : source.raw);
   }
-  if (source.kind === "local") return source.raw;
+  if (source.kind === "local") return withoutControls(source.raw);
   const identity = redactPackageIdentity(source.canonicalIdentity);
   return source.ref === undefined ? identity : `${identity}@${source.ref}`;
 }

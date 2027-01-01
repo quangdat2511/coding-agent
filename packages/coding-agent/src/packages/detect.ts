@@ -103,7 +103,8 @@ async function dependencyNames(path: string): Promise<string[]> {
   try {
     const file = await stat(path);
     if (!file.isFile() || file.size > MAX_MANIFEST_BYTES) return [];
-    const manifest: unknown = JSON.parse(await readFile(path, "utf8"));
+    const text = await readFile(path, "utf8");
+    const manifest: unknown = JSON.parse(text.replace(/^\uFEFF/, ""));
     if (!isRecord(manifest) || !isRecord(manifest.dependencies)) return [];
     return Object.keys(manifest.dependencies);
   } catch {
@@ -131,14 +132,15 @@ async function moduleNames(modules: string): Promise<string[]> {
     if (!name.startsWith("@")) names.push(name);
     else {
       const scoped = await entriesIn(join(modules, name));
-      names.push(...scoped.folders.map((child) => `${name}/${child}`));
+      const children = scoped.folders.filter((child) => !child.startsWith("."));
+      names.push(...children.map((child) => `${name}/${child}`));
     }
   }
   return names;
 }
 
-// Below `git/<host>/`, a folder is a package when it holds `.git`, or holds files and no folder.
-// Any other is part of a path, so a stray file such as `.DS_Store` hides nothing.
+// Below `git/<host>/<owner>/`, a folder is a package when it holds `.git`, or holds files and no
+// folder. Any other is part of a path, so a stray file such as `.DS_Store` hides nothing.
 async function gitIdentities(store: string, inside: Inside): Promise<string[]> {
   const start = await inside(store);
   if (start === undefined) return [];
@@ -148,10 +150,12 @@ async function gitIdentities(store: string, inside: Inside): Promise<string[]> {
     const segments = pending.shift();
     if (segments === undefined) break;
     const { folders, hasFile, hasGit } = await entriesIn(join(start, ...segments));
-    if (segments.length >= 2 && (hasGit || (hasFile && folders.length === 0))) {
-      found.push(`git:${segments.join("/")}`);
+    if (segments.length >= 3 && (hasGit || (hasFile && folders.length === 0))) {
+      const [host = "", ...path] = segments;
+      found.push(`git:${[host.toLowerCase(), ...path].join("/")}`);
     } else if (segments.length < MAX_STORE_DEPTH) {
-      pending.push(...folders.map((name) => [...segments, name]));
+      const below = folders.filter((name) => name !== ".git");
+      pending.push(...below.map((name) => [...segments, name]));
     }
   }
   return found;
