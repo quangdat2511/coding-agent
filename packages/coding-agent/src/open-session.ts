@@ -141,6 +141,7 @@ import {
   type Skill,
   type SkillDiscoveryResult,
 } from "./skills.ts";
+import { createLocalTelemetryTrace } from "./telemetry/local-trace.ts";
 import {
   openingThinkingLevel,
   requestedOpeningLevel,
@@ -188,6 +189,7 @@ export interface ClientKeybindings {
 }
 
 export interface OpenSessionOptions {
+  // Replaces the Local Telemetry Trace, for tests.
   readonly telemetry?: TelemetryContext;
   readonly installTelemetryReporter?: InstallTelemetryReporter;
   readonly args: InteractiveArgs;
@@ -641,6 +643,19 @@ export async function openSession(
       .filter(({ key }) => key === "scopedModels")
       .map(({ message }) => redact(message));
     const getSettings = () => settingsManager.getSettings();
+    const localTrace =
+      options.telemetry === undefined
+        ? createLocalTelemetryTrace({
+            settings: settingsManager,
+            env: safeEnv,
+            cwd: options.cwd,
+            home,
+            repoRoot: settings.repoRoot,
+            redact,
+            diagnosticStore,
+          })
+        : undefined;
+    const telemetry = options.telemetry ?? localTrace?.telemetry;
     const platform = options.platform ?? process.platform;
     const resolveTools = () =>
       resolveBuiltInTools({
@@ -777,7 +792,7 @@ export async function openSession(
     // Only when nothing has been invalidated; lets callers buffer early changes until activeController is ready.
     let pendingRegistryChanges = 0;
     extensionRuntime = await createStartupExtensionRuntime({
-      ...(options.telemetry && { telemetry: options.telemetry }),
+      telemetry,
       mode: "interactive",
       hasUI: options.hasUI,
       sessionId: picked?.id ?? sessionId,
@@ -913,7 +928,7 @@ export async function openSession(
     const providerSessionId = () => activeController?.sessionId ?? picked?.id ?? sessionId;
     const prepared = await prepareAgentRuns(
       {
-        telemetry: options.telemetry,
+        telemetry,
         ...settings,
         redact,
         approvalPolicy: options.args.approvalPolicy,
@@ -980,7 +995,7 @@ export async function openSession(
       if (lock.taken === undefined) await takeLock(settings.repoRoot);
     } else {
       const read = await resumeSession({
-        ...(options.telemetry && { telemetry: options.telemetry }),
+        telemetry,
         locks: picked.locks,
         sessionId: picked.id,
         builtNow,
@@ -1080,7 +1095,7 @@ export async function openSession(
         taken?.lock === undefined
           ? undefined
           : createSessionFile({
-              ...(options.telemetry && { telemetry: options.telemetry }),
+              telemetry,
               ...builtNow,
               folder: taken.folder,
               sessionId,
@@ -1205,7 +1220,7 @@ export async function openSession(
     // Ctrl+N and Ctrl+R take the new Session's lock first, and the controller releases the
     // previous one once it has switched (§5.5). §5.8's notice is not repeated.
     switcher = createSessionSwitcher({
-      ...(options.telemetry && { telemetry: options.telemetry }),
+      telemetry,
       locks: rootLocks,
       prepared,
       check,
@@ -1242,7 +1257,7 @@ export async function openSession(
       },
     });
     const controller = createSessionController({
-      ...(options.telemetry && { telemetry: options.telemetry }),
+      telemetry,
       session,
       root: settings.repoRoot,
       ...selection,
@@ -1287,7 +1302,7 @@ export async function openSession(
         scopedEntries: scopedModels.entries,
         scopedThinkingLevel: scopedModels.thinkingLevelOf,
         virtual: createVirtualModelRouter({
-          ...(options.telemetry && { telemetry: options.telemetry }),
+          telemetry,
           directory: providerDirectory,
           state: runtime.virtualModelState,
           redact,
@@ -1349,7 +1364,13 @@ export async function openSession(
         now: systemClock.now,
       }),
       writeDebugLog: (session, tui) =>
-        writeDebugLog({ ...diagnosticInput(), entryPoint: "tui:/debug", tui, session }),
+        writeDebugLog({
+          ...diagnosticInput(),
+          entryPoint: "tui:/debug",
+          tui,
+          session,
+          ...(localTrace && { telemetry: localTrace.status() }),
+        }),
       writeBugReport: (session, tui, outputPath) =>
         writeBugReport({
           ...diagnosticInput(),

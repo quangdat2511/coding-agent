@@ -647,6 +647,19 @@ On 2026-12-30, [Wayfinder: Stage 6 Group 2, Package manager](https://datn-fit-hc
   `--offline` alongside `CODING_AGENT_OFFLINE`; both disable Install Telemetry and network package
   operations. See ADR 0030 §2.4.
 
+On 2027-01-01, [CDA-541](https://datn-fit-hcmus.atlassian.net/browse/CDA-541) amended this record:
+
+- **Shared recorder** (§2.3, §8): `@coding-agent/ai/telemetry` also exports `TelemetryRecorder` and
+  `TelemetryRecorderObserver`, the span lifecycle behind both `InMemoryTelemetryContext` and
+  `JsonlFileTelemetryContext`, so that the passivity rules of §2.2 exist once. The recorder keeps no
+  span and reads no clock: an adapter stores and times spans in its observer.
+- **Live `disabled` flag** (§2.3, §5.2): supersedes "Recording contexts must omit it" for the Local
+  Telemetry Trace, which sets `disabled` while the setting is off and once the sink has stopped.
+  Long-lived callers therefore read the flag at each operation. An Agent Run reads it once, at its
+  start. Session writes and Extension hooks outside its spans follow a `/settings` edit at once.
+- **Custom path limits** (§5.2): the 10 MiB cap also holds for `CODING_AGENT_TELEMETRY_FILE`, and a
+  file that is already full is reported like one that cannot be written.
+
 ## Considered Options
 
 - **Creating a 6th workspace package (`@coding-agent/telemetry`)**: would force a second `tsc`

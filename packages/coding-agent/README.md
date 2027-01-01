@@ -780,8 +780,17 @@ Both Telemetry variables accept `true`, `1`, `yes`, `false`, `0` or `no`, ignori
 whitespace. Blank values leave the setting unchanged. Interactive OpenRouter requests identify
 Coding Agent through attribution headers by default. Set `CODING_AGENT_TELEMETRY=0` to omit
 those defaults. Explicit provider headers still take precedence. `CODING_AGENT_OFFLINE=1` suppresses
-startup reporting only within Telemetry. This build has no install reporter or local trace writer.
+startup reporting only within Telemetry. This build has no install reporter.
 Headless runs ignore both settings and send no automatic attribution headers.
+
+`enableLocalTelemetryTrace` writes a Local Telemetry Trace: one redacted JSON line for each settled
+Telemetry Span, in `<CODING_AGENT_HOME>/logs/telemetry-*.jsonl`. The file is created with the first
+settled span, stops growing at 10 MiB, and only the newest 10 are kept. Set
+`CODING_AGENT_TELEMETRY_FILE` to a path to append to that file instead. A relative path resolves
+against the working directory and its folder must exist. The variable turns the trace on by itself
+unless `CODING_AGENT_TELEMETRY_TRACE=0` is set. A file that cannot be written, or that already
+holds 10 MiB, is reported in the Debug Log and nothing is traced. A later write error ends the trace without a message. `/debug`
+shows whether the trace is on and where it is written. `coding-agent run` never writes one.
 
 `defaultThinkingLevel` and `scopedModels` help choose [the Session's Thinking Level](#the-sessions-thinking-level). `coding-agent run` ignores both.
 
