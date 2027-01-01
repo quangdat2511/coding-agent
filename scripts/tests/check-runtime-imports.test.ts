@@ -42,7 +42,7 @@ describe("RUNTIME_IMPORT_ENTRIES", () => {
       ["@coding-agent/ai/telemetry/testing", "packages/ai/src/telemetry/testing/index.ts"],
       ["@coding-agent/tui/format", "packages/tui/src/format.ts"],
       ["@coding-agent/tui/session-html", "packages/tui/src/session-html.ts"],
-      ["@coding-agent/tui/login-dialog", "packages/tui/src/login-dialog.ts"],
+      ["@coding-agent/tui/login-choice", "packages/tui/src/login-choice.ts"],
       ["coding-agent headless path", "packages/coding-agent/src/headless.ts"],
       ["coding-agent auth path", "packages/coding-agent/src/terminal-login.ts"],
       ["coding-agent export path", "packages/coding-agent/src/export-command.ts"],

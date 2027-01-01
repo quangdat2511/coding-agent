@@ -1885,15 +1885,15 @@ On 2026-12-30, [Wayfinder: Stage 6 Group 2, Package manager](https://datn-fit-hc
 
 On 2027-01-01, [CDA-626](https://datn-fit-hcmus.atlassian.net/browse/CDA-626) amended this record:
 
-- **Login dialog subpath** (§5, §9): `tui` publishes `"./login-dialog": "./src/login-dialog.ts"`
+- **Login choice subpath** (§5, §9): `tui` publishes `"./login-choice": "./src/login-choice.ts"`
   beside `"./format"` and `"./session-html"`. It exports `loginChoice(dialog)`, which gives the
   title and the options of the provider, method and replace Login dialogs, and the types
   `LoginChoice` and `LoginChoiceDialog`. It imports neither Ink nor React, and the main entry gains
   no export. The TUI overlay and `coding-agent auth login` (ADR 0025 §9) both read it, so the two
-  ask with the same words; the terminal adds a colon to a title that is no question. `tui` keeps
+  ask with the same words; the terminal adds a colon to a title that is no question (every dialog but replace). `tui` keeps
   the words because it owns the login dialog views (Amendment CDA-374) and cannot import
   `coding-agent`. `terminal-login.ts` imports `tui` only through this subpath, the Biome override
-  covers it, and `check:runtime-imports` bundles `./login-dialog` and the auth path and fails when
+  covers it, and `check:runtime-imports` bundles `./login-choice` and the auth path and fails when
   either imports `ink`, `react` or the main `@coding-agent/tui` entry.
 
 ## Consequences

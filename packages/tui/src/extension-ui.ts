@@ -1,7 +1,7 @@
 import stringWidth from "string-width";
 import { BORDER, type BoxGeometry, boxGeometry } from "./box.ts";
 import { type Editor, type EditorLayout, editorView } from "./editor.ts";
-import { loginChoice } from "./login-dialog.ts";
+import { loginChoice } from "./login-choice.ts";
 import { wrap } from "./rows.ts";
 import { oneRow, truncate } from "./text.ts";
 import type {

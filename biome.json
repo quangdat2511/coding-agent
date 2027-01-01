@@ -306,7 +306,7 @@
               "level": "error",
               "options": {
                 "paths": {
-                  "@coding-agent/tui": "ADR 0004 §10: the headless, export and auth paths never load Ink. Import the formatters from @coding-agent/tui/format, the Session Export page from @coding-agent/tui/session-html and the Login dialog words from @coding-agent/tui/login-dialog."
+                  "@coding-agent/tui": "ADR 0004 §10: the headless, export and auth paths never load Ink. Import the formatters from @coding-agent/tui/format, the Session Export page from @coding-agent/tui/session-html and the Login dialog words from @coding-agent/tui/login-choice."
                 }
               }
             }

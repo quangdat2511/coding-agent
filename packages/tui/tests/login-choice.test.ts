@@ -1,13 +1,13 @@
 import { describe, expect, it } from "bun:test";
 import { join } from "node:path";
 import { loginOverlay } from "../src/extension-ui.ts";
-import * as loginDialog from "../src/login-dialog.ts";
-import { type LoginChoiceDialog, loginChoice } from "../src/login-dialog.ts";
+import * as loginChoiceEntry from "../src/login-choice.ts";
+import { type LoginChoice, type LoginChoiceDialog, loginChoice } from "../src/login-choice.ts";
 
 const packageRoot = join(import.meta.dir, "..");
 
 // `coding-agent auth login` asks with these words too (CDA-626), so they are pinned here.
-const DIALOGS: readonly [LoginChoiceDialog, ReturnType<typeof loginChoice>][] = [
+const DIALOGS: readonly [LoginChoiceDialog, LoginChoice][] = [
   [
     {
       kind: "provider",
@@ -51,7 +51,7 @@ const DIALOGS: readonly [LoginChoiceDialog, ReturnType<typeof loginChoice>][] = 
       ["oauth", "OAuth sign-in"],
       ["invalid", "invalid sign-in"],
     ] as const
-  ).map(([replacing, previous]): [LoginChoiceDialog, ReturnType<typeof loginChoice>] => [
+  ).map(([replacing, previous]): [LoginChoiceDialog, LoginChoice] => [
     { kind: "replace", loginId: `replace-${replacing}`, providerName: "OpenRouter", replacing },
     {
       title: `Replace the saved ${previous} for OpenRouter?`,
@@ -77,13 +77,13 @@ describe("loginChoice", () => {
   }
 });
 
-describe("the @coding-agent/tui/login-dialog entry", () => {
+describe("the @coding-agent/tui/login-choice entry", () => {
   it("resolves from a dependent package and exports only loginChoice", () => {
     const dependent = join(packageRoot, "..", "coding-agent");
 
-    expect(Bun.resolveSync("@coding-agent/tui/login-dialog", dependent)).toBe(
-      join(packageRoot, "src", "login-dialog.ts"),
+    expect(Bun.resolveSync("@coding-agent/tui/login-choice", dependent)).toBe(
+      join(packageRoot, "src", "login-choice.ts"),
     );
-    expect(Object.keys(loginDialog)).toEqual(["loginChoice"]);
+    expect(Object.keys(loginChoiceEntry)).toEqual(["loginChoice"]);
   });
 });

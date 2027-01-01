@@ -1,5 +1,5 @@
 import type { ChildProcessLauncher } from "@coding-agent/tools";
-import { loginChoice } from "@coding-agent/tui/login-dialog";
+import { loginChoice } from "@coding-agent/tui/login-choice";
 import type { AuthLoginArgs } from "./auth-args.ts";
 import { readStartupCredentials } from "./credentials-file.ts";
 import { type AddOnlyRedactor, diagnostic } from "./diagnostics.ts";
@@ -227,8 +227,8 @@ async function signInOnTerminal(options: SignInOnTerminal): Promise<ExitCode> {
       case "method":
       case "replace": {
         const { title, options } = loginChoice(dialog);
-        // A question keeps its mark; any other title asks with a colon, as a terminal prompt does.
-        return await prompts.choose(title.endsWith("?") ? title : `${title}:`, options, asked);
+        const text = dialog.kind === "replace" ? title : `${title}:`;
+        return await prompts.choose(text, options, asked);
       }
       case "apiKey":
         return await prompts.readHidden(

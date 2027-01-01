@@ -26,7 +26,7 @@ const leafPackage = (name: string): RuntimeImportEntry => ({
 });
 
 // ADR 0004 §9: a leaf package imports its siblings for types only. ADR 0004 §10 (CDA-206): the
-// TUI's format, session-html and login-dialog entries, the headless path, `coding-agent auth`
+// TUI's format, session-html and login-choice entries, the headless path, `coding-agent auth`
 // (CDA-626) and the export path never load Ink or React, and neither does `openSession`, which
 // Clients without a TUI use too (ADR 0025 §2). ADR 0021 §1.3: the headless path never loads the MCP
 // client, not even lazily. `openSession` loads it, so that also keeps `coding-agent run` on a
@@ -52,8 +52,8 @@ export const RUNTIME_IMPORT_ENTRIES: readonly RuntimeImportEntry[] = [
     forbidden: [SIBLING_PACKAGE, RENDERER],
   },
   {
-    name: "@coding-agent/tui/login-dialog",
-    path: "packages/tui/src/login-dialog.ts",
+    name: "@coding-agent/tui/login-choice",
+    path: "packages/tui/src/login-choice.ts",
     forbidden: [SIBLING_PACKAGE, RENDERER],
   },
   {

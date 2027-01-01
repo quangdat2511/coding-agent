@@ -2,7 +2,7 @@ import type { LoginDialog } from "./types.ts";
 
 // The words of the Login dialogs that offer a choice. The TUI overlay shows them, and
 // `coding-agent auth login` asks them in the terminal (ADR 0004, Amendment CDA-626). This module
-// imports neither Ink nor React, so the CLI reads it through `@coding-agent/tui/login-dialog`
+// imports neither Ink nor React, so the CLI reads it through `@coding-agent/tui/login-choice`
 // without loading the TUI.
 
 export type LoginChoiceDialog = Extract<LoginDialog, { kind: "provider" | "method" | "replace" }>;
