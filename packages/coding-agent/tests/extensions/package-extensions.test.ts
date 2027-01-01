@@ -273,3 +273,56 @@ describe("Package Extension edge cases (ADR 0030 §§4.2, 4.4)", () => {
     });
   });
 });
+
+describe("Package Extension trust and provenance (ADR 0030 §§4.1, 4.2, 7.1)", () => {
+  it("fails closed for a package candidate that has no scope", async () => {
+    const gate = createProjectExtensionTrustGate({ isTrusted: () => false });
+
+    const decision = await gate.evaluate({
+      source: "package",
+      entryPath: "/p/a.ts",
+      canonicalPath: "/p/a.ts",
+      rootDir: "/p",
+    });
+
+    expect(decision.allowed).toBe(false);
+  });
+
+  it("loads an untrusted Repository Package entry that --extension names", async () => {
+    await withDirs(async (dirs) => {
+      const repo = await entry(dirs, "repo-pkg", "a.ts", {
+        origin: { scope: "repository", id: "local:<repo>/repo-pkg" },
+      });
+
+      const discovery = await discoverExtensions(
+        createDefaultDiscoverySources({
+          codingAgentHome: dirs.home,
+          repoRoot: dirs.repoRoot,
+          packageExtensions: [repo],
+          cliExtensions: [repo.path],
+          cwd: dirs.repoRoot,
+        }),
+      );
+      const result = await loadExtensions({
+        candidates: discovery.candidates,
+        trustGate: createProjectExtensionTrustGate({ isTrusted: () => false }),
+      });
+
+      expect(result.skipped).toEqual([]);
+      expect(result.loaded.map((ext) => ext.source)).toEqual(["cli"]);
+    });
+  });
+
+  it("keeps the Package of an Extension that fails or is skipped", async () => {
+    await withDirs(async (dirs) => {
+      const broken = await entry(dirs, "broken", "a.ts", {
+        source: "export default 1;\n",
+        origin: { scope: "global", id: "npm:broken" },
+      });
+
+      const result = await load(dirs, [broken]);
+
+      expect(result.failed.map((ext) => ext.packageOrigin?.id)).toEqual(["npm:broken"]);
+    });
+  });
+});

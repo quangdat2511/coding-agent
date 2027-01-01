@@ -48,10 +48,13 @@ export function createProjectExtensionTrustGate(
           return { allowed: true };
         // `PackageManager` never touches an untrusted Repository Package, so this is the second
         // check (ADR 0030 §4.1). It asks for `"packages"`, never for `"extensions"`.
-        case "package":
+        case "package": {
+          // A candidate without a known scope is refused like an untrusted one.
+          const scope = candidate.packageEntry?.origin.scope;
           if (
-            candidate.packageEntry?.origin.scope !== "repository" ||
-            projectTrust.isTrusted("packages")
+            scope === "global" ||
+            scope === "temporary" ||
+            (scope === "repository" && projectTrust.isTrusted("packages"))
           ) {
             return { allowed: true };
           }
@@ -60,6 +63,7 @@ export function createProjectExtensionTrustGate(
             code: "untrusted_repo_package",
             reason: UNTRUSTED_REPO_PACKAGE_REASON,
           };
+        }
         case "repo":
           if (projectTrust.isTrusted("extensions")) {
             return { allowed: true };

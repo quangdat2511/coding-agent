@@ -361,7 +361,7 @@ function collectExtensionLoadDiagnostics(
     if (winner === undefined) return { label: id };
     return {
       ...(winner.path === undefined ? { label: winner.id } : { path: winner.path }),
-      source: winner.source,
+      source: resourceSourceLabel(winner),
     };
   };
   const items: ResourceDiagnosticInput[] = [];
@@ -1469,6 +1469,7 @@ export async function openSession(
             }
             // Before the Extensions are torn down, so that a slow install keeps them running
             // (ADR 0030 §4.4).
+            // TODO(CDA-621): pass `onProgress` here, so that the Frame shows the install (§4.3).
             const packages = await sessionPackages.resolve("reload", signal);
             pendingReloadDiagnostics.push(...packages.diagnostics);
             pendingReloadSilentDiagnostics.push(...packages.silentDiagnostics);

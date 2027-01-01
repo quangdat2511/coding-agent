@@ -315,7 +315,7 @@ export function fromFailedExtension(
     entry.code,
     entry.message,
     entry.path,
-    entry.source,
+    resourceSourceLabel(entry),
     winner,
   );
   const message = entry.message.includes(entry.path)
@@ -328,7 +328,7 @@ export function fromFailedExtension(
     code: entry.code,
     message,
     path: entry.path,
-    source: entry.source,
+    source: resourceSourceLabel(entry),
     fatal: entry.fatal,
     ...(collision === undefined ? {} : { collision }),
   };
@@ -343,7 +343,7 @@ export function fromSkippedExtension(
     entry.code,
     entry.reason,
     entry.path,
-    entry.source,
+    resourceSourceLabel(entry),
     winner,
   );
   const message = entry.reason.includes(entry.path)
@@ -356,7 +356,7 @@ export function fromSkippedExtension(
     code: entry.code,
     message,
     path: entry.path,
-    source: entry.source,
+    source: resourceSourceLabel(entry),
     ...(collision === undefined ? {} : { collision }),
   };
 }

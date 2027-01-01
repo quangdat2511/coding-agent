@@ -27,6 +27,17 @@ export interface PackageOrigin {
 }
 
 // What a resource subsystem reads of one resolved Package entry (ADR 0030 §4.1).
+// Whether a Package's file resolves outside the Package, through a link for example.
+export function escapesPackage(
+  resource: PackageResource | undefined,
+  canonicalPath: string,
+  platform: NodeJS.Platform,
+): boolean {
+  return (
+    resource !== undefined && !isPathWithin(resource.canonicalPackageRoot, canonicalPath, platform)
+  );
+}
+
 export interface PackageResource {
   readonly path: string;
   readonly canonicalPackageRoot: string;

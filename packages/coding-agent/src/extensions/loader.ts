@@ -160,6 +160,8 @@ export type FailedExtensionCode =
 
 export interface FailedExtension {
   readonly source: ExtensionSource;
+  // Present when `source` is `"package"`.
+  readonly packageOrigin?: PackageExtensionResource["origin"];
   readonly code: FailedExtensionCode;
   readonly path: string;
   readonly canonicalPath?: string;
@@ -171,6 +173,8 @@ export type ExtensionSkipCode = TrustSkipCode | "duplicate_extension_id";
 
 export interface SkippedExtension {
   readonly source: ExtensionSource;
+  // Present when `source` is `"package"`.
+  readonly packageOrigin?: PackageExtensionResource["origin"];
   readonly path: string;
   readonly reason: string;
   readonly code: ExtensionSkipCode;
@@ -297,6 +301,7 @@ class LoadAccumulator {
 
   recordFailure(params: {
     readonly source: ExtensionSource;
+    readonly packageOrigin?: PackageExtensionResource["origin"];
     readonly code: FailedExtensionCode;
     readonly path: string;
     readonly canonicalPath?: string;
@@ -316,6 +321,7 @@ class LoadAccumulator {
   ): void {
     this.recordFailure({
       source: candidate.source,
+      ...originOf(candidate),
       code,
       path: candidate.entryPath,
       canonicalPath: candidate.canonicalPath,
@@ -369,6 +375,7 @@ class LoadAccumulator {
         error instanceof ExtensionTimeoutError ? "setup_timeout" : "setup_failed";
       this.recordFailure({
         source: params.source,
+        ...(params.packageOrigin === undefined ? {} : { packageOrigin: params.packageOrigin }),
         code,
         path: params.path,
         canonicalPath: params.canonicalPath,
@@ -468,6 +475,7 @@ async function prepareUserExtensions(
       } else {
         acc.skipped.push({
           source: candidate.source,
+          ...originOf(candidate),
           path: candidate.entryPath,
           reason: collisionMessage,
           code: "duplicate_extension_id",
@@ -493,6 +501,12 @@ async function prepareUserExtensions(
   }
 
   return prepared;
+}
+
+function originOf(candidate: ResolvedExtensionCandidate) {
+  return candidate.packageEntry === undefined
+    ? {}
+    : { packageOrigin: candidate.packageEntry.origin };
 }
 
 function builtinSetup(builtin: BuiltinExtensionDescriptor, initTimeoutMs: number) {
@@ -529,6 +543,7 @@ export async function loadExtensions(
     if (!decision.allowed) {
       acc.skipped.push({
         source: candidate.source,
+        ...originOf(candidate),
         path: candidate.entryPath,
         reason: decision.reason,
         code: decision.code,
@@ -602,6 +617,7 @@ export async function loadExtensions(
     await acc.executeTransactionalSetup({
       id: userExt.id,
       source: candidate.source,
+      ...originOf(candidate),
       fatalOnFailure: isExplicitCli(candidate),
       setup: userExt.setup,
       replaces: userExt.replaces,
@@ -609,9 +625,7 @@ export async function loadExtensions(
       entryPath: candidate.entryPath,
       canonicalPath: candidate.canonicalPath,
       rootDir: candidate.rootDir,
-      ...(candidate.packageEntry === undefined
-        ? {}
-        : { packageOrigin: candidate.packageEntry.origin }),
+      ...originOf(candidate),
       failurePrefix: `Extension "${userExt.id}" setup failed`,
       initTimeoutMs,
     });

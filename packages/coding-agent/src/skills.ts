@@ -8,7 +8,7 @@ import { canonicalPathKey, isPathWithin } from "./extensions/path-key.ts";
 import type { ResourcesDiscoverReason } from "./extensions/public.ts";
 import type { ResourcesDiscoverContribution } from "./extensions/runner.ts";
 import { type ParsedFrontmatter, parseFrontmatter } from "./frontmatter.ts";
-import type { PackageOrigin, PackageResource } from "./packages/manifest.ts";
+import { escapesPackage, type PackageOrigin, type PackageResource } from "./packages/manifest.ts";
 
 // Skills (ADR 0015 §§1–2): discoverable Markdown instruction units (either `<dir>/SKILL.md` with
 // optional bundled resources or root-level flat `*.md` in native Coding Agent discovery roots).
@@ -209,8 +209,7 @@ async function resolveConfinedPath(
     return undefined;
   }
 
-  const packageRoot = ctx.packageResource?.canonicalPackageRoot;
-  if (packageRoot !== undefined && !isPathWithin(packageRoot, canonicalPath, state.platform)) {
+  if (escapesPackage(ctx.packageResource, canonicalPath, state.platform)) {
     addDiagnostic(
       state,
       ctx,

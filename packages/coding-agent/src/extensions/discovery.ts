@@ -743,10 +743,12 @@ export async function discoverExtensions(
         // even when first discovered in user-global, while preserving first-occurrence load order.
         const existing = candidates[existingIndex];
         if (candidate.source === "cli" && existing !== undefined) {
-          candidates[existingIndex] =
-            existing.source === "repo"
-              ? { ...existing, source: "cli", explicitCli: true }
-              : { ...existing, explicitCli: true };
+          const repositoryOwned =
+            existing.source === "repo" ||
+            (existing.source === "package" && existing.packageEntry?.origin.scope === "repository");
+          candidates[existingIndex] = repositoryOwned
+            ? { ...existing, source: "cli", explicitCli: true }
+            : { ...existing, explicitCli: true };
         }
         continue;
       }

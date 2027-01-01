@@ -5,7 +5,7 @@ import { normalizeWindowsShellPath } from "@coding-agent/tools";
 import { errorMessage } from "./extensions/errors.ts";
 import { canonicalPathKey, isPathWithin } from "./extensions/path-key.ts";
 import { parseFrontmatter } from "./frontmatter.ts";
-import type { PackageOrigin, PackageResource } from "./packages/manifest.ts";
+import { escapesPackage, type PackageOrigin, type PackageResource } from "./packages/manifest.ts";
 
 // Prompt Templates (ADR 0014 §4): Markdown files discovered from CLI paths, user-global and
 // repository-local prompt directories, each registering a Slash Command whose arguments expand
@@ -211,8 +211,10 @@ class Diagnostics {
     source: PromptTemplateSource,
     path: string,
     message: string,
-    winnerPath?: string,
-    packageOrigin?: PackageOrigin,
+    {
+      winnerPath,
+      packageOrigin,
+    }: { readonly winnerPath?: string; readonly packageOrigin?: PackageOrigin } = {},
   ): void {
     const fatal = source === "cli" && this.mode === "startup" && code !== "collision";
     this.list.push({
@@ -378,7 +380,9 @@ export async function discoverPromptTemplates(
     // Records why this file failed to load and, when its name is valid and still free, makes it the
     // holder of that name.
     const recordFailure = (code: PromptTemplateDiagnosticCode, message: string): void => {
-      diagnostics.add(code, source, filePath, message, undefined, packageResource?.origin);
+      diagnostics.add(code, source, filePath, message, {
+        packageOrigin: packageResource?.origin,
+      });
       if (validName && !winners.has(name)) winners.set(name, { path: filePath, loaded: false });
     };
     const recordReadFailure = (error: unknown): void =>
@@ -396,8 +400,7 @@ export async function discoverPromptTemplates(
     // Only repository-local templates must stay inside the Repository Root (§4.2, control 4).
     // Checked before the duplicate check, so an escaping link is reported even when its file was
     // already loaded from another source.
-    const packageRoot = packageResource?.canonicalPackageRoot;
-    if (packageRoot !== undefined && !isPathWithin(packageRoot, canonicalPath, platform)) {
+    if (escapesPackage(packageResource, canonicalPath, platform)) {
       recordFailure(
         "path_escape",
         `Package Prompt Template resolves outside its Package: ${canonicalPath}`,
@@ -422,8 +425,7 @@ export async function discoverPromptTemplates(
         source,
         filePath,
         `Slash Command name "${name}" must match ${SLASH_COMMAND_NAME.source}`,
-        undefined,
-        packageResource?.origin,
+        { packageOrigin: packageResource?.origin },
       );
       continue;
     }
@@ -442,8 +444,7 @@ export async function discoverPromptTemplates(
         source,
         filePath,
         `Prompt Template /${name} at ${filePath} is hidden by ${winner.path}${why}`,
-        winner.path,
-        packageResource?.origin,
+        { winnerPath: winner.path, packageOrigin: packageResource?.origin },
       );
       continue;
     }

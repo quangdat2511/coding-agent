@@ -1454,6 +1454,18 @@ export class PackageManager {
       });
     };
 
+    const recordResolveFailure = (label: string, error: unknown, origin?: string): string => {
+      failed++;
+      const message = this.#redactMessage(`Failed to resolve ${label}: ${messageOf(error)}`);
+      diagnostics.push({
+        severity: "warning",
+        code: "resolve_failed",
+        message,
+        ...(origin === undefined ? {} : { origin }),
+      });
+      return message;
+    };
+
     // A throw that no step foresaw drops only its own Package (ADR 0030 §3.3).
     const resolveEntry = async (...args: Parameters<typeof processManagedEntry>): Promise<void> => {
       try {
@@ -1464,13 +1476,7 @@ export class PackageManager {
         const origin = parsed.ok
           ? this.#redactedIdentity(parsed.source.canonicalIdentity)
           : undefined;
-        failed++;
-        diagnostics.push({
-          severity: "warning",
-          code: "resolve_failed",
-          message: this.#redactMessage(`Failed to resolve a ${scope} Package: ${messageOf(error)}`),
-          ...(origin === undefined ? {} : { origin }),
-        });
+        recordResolveFailure(`a ${scope} Package`, error, origin);
       }
     };
 
@@ -1534,231 +1540,231 @@ export class PackageManager {
         diagnostics.push({ severity: "warning", code: "tmp_sweep_warning", message: warn });
       }
 
-      for (const rawTemp of temporarySources) {
-        try {
-          if (options.signal?.aborted) {
-            cancelled = true;
-            break;
-          }
-          const parsed = parsePackageSource(rawTemp, {
-            scope: "temporary",
-            cwd: this.#cwd,
-            codingAgentHome: this.#codingAgentHome,
-            repoRoot: this.#repoRoot,
-            platform: this.#platform,
+      const processTemporarySource = async (rawTemp: string): Promise<void> => {
+        const parsed = parsePackageSource(rawTemp, {
+          scope: "temporary",
+          cwd: this.#cwd,
+          codingAgentHome: this.#codingAgentHome,
+          repoRoot: this.#repoRoot,
+          platform: this.#platform,
+        });
+        if (!parsed.ok) {
+          temporaryFailures.push({ identity: rawTemp, message: parsed.error.message });
+          diagnostics.push({
+            severity: "error",
+            code: "invalid_source",
+            message: parsed.error.message,
           });
-          if (!parsed.ok) {
-            temporaryFailures.push({ identity: rawTemp, message: parsed.error.message });
-            diagnostics.push({
-              severity: "error",
-              code: "invalid_source",
-              message: parsed.error.message,
-            });
-            continue;
-          }
-          const source = parsed.source;
-          const redactedId = this.#redactedIdentity(source.canonicalIdentity);
-          let packageRoot: string | undefined;
+          return;
+        }
+        const source = parsed.source;
+        const redactedId = this.#redactedIdentity(source.canonicalIdentity);
+        let packageRoot: string | undefined;
 
-          if (source.kind === "local") {
-            const check = await this.#validateLocalPath(source, "global");
-            if (!check.ok) {
-              failed++;
-              temporaryFailures.push({ identity: redactedId, message: check.message });
+        if (source.kind === "local") {
+          const check = await this.#validateLocalPath(source, "global");
+          if (!check.ok) {
+            failed++;
+            temporaryFailures.push({ identity: redactedId, message: check.message });
+            diagnostics.push({
+              severity: "warning",
+              code: check.code,
+              message: check.message,
+              origin: redactedId,
+            });
+            return;
+          }
+          packageRoot = check.realPath;
+        } else {
+          const versionOrRef = source.kind === "npm" ? source.version : source.ref;
+          const tmpLayout = resolvePackageStoreLayout({
+            scope: "temporary",
+            codingAgentHome: this.#codingAgentHome,
+            kind: source.kind,
+            canonicalIdentity: source.canonicalIdentity,
+            ...(versionOrRef === undefined ? {} : { versionOrRef }),
+          });
+          const candidatePath = this.#installedPathFor(source, tmpLayout);
+          const hasCache = this.#isInstalledCleanSync(source, tmpLayout);
+          let isMatchingGitSha = false;
+          if (
+            hasCache &&
+            !offline &&
+            source.kind === "git" &&
+            source.ref !== undefined &&
+            FULL_SHA_PATTERN.test(source.ref)
+          ) {
+            const head = await runGit({
+              launcher: this.#launcher,
+              cwd: candidatePath,
+              args: ["rev-parse", "HEAD"],
+              signal: options.signal,
+              platform: this.#platform,
+              redact: this.#redact,
+              repoRoot: this.#repoRoot,
+              codingAgentHome: this.#codingAgentHome,
+            });
+            isMatchingGitSha =
+              head.ok && head.stdout.trim().toLowerCase() === source.ref.toLowerCase();
+          }
+          const canReuseOnline =
+            hasCache && ((source.kind === "npm" && source.pinned) || isMatchingGitSha);
+
+          if (offline) {
+            if (!hasCache) {
+              skippedOffline++;
+              const msg = `Temporary package ${redactedId} is not cached for offline use.`;
+              temporaryFailures.push({ identity: redactedId, message: msg });
               diagnostics.push({
                 severity: "warning",
-                code: check.code,
-                message: check.message,
+                code: "offline_missing",
+                message: msg,
                 origin: redactedId,
               });
-              continue;
+              return;
             }
-            packageRoot = check.realPath;
+            packageRoot = candidatePath;
+          } else if (canReuseOnline) {
+            packageRoot = candidatePath;
           } else {
-            const versionOrRef = source.kind === "npm" ? source.version : source.ref;
-            const tmpLayout = resolvePackageStoreLayout({
+            attempted++;
+            options.onProgress?.({
+              action: "resolve",
               scope: "temporary",
-              codingAgentHome: this.#codingAgentHome,
-              kind: source.kind,
-              canonicalIdentity: source.canonicalIdentity,
-              ...(versionOrRef === undefined ? {} : { versionOrRef }),
+              identity: redactedId,
+              message: `Preparing ${redactedId}...`,
             });
-            const candidatePath = this.#installedPathFor(source, tmpLayout);
-            const hasCache = this.#isInstalledCleanSync(source, tmpLayout);
-            let isMatchingGitSha = false;
-            if (
-              hasCache &&
-              !offline &&
-              source.kind === "git" &&
-              source.ref !== undefined &&
-              FULL_SHA_PATTERN.test(source.ref)
-            ) {
-              const head = await runGit({
-                launcher: this.#launcher,
-                cwd: candidatePath,
-                args: ["rev-parse", "HEAD"],
-                signal: options.signal,
-                platform: this.#platform,
-                redact: this.#redact,
-                repoRoot: this.#repoRoot,
-                codingAgentHome: this.#codingAgentHome,
-              });
-              isMatchingGitSha =
-                head.ok && head.stdout.trim().toLowerCase() === source.ref.toLowerCase();
-            }
-            const canReuseOnline =
-              hasCache && ((source.kind === "npm" && source.pinned) || isMatchingGitSha);
-
-            if (offline) {
-              if (!hasCache) {
-                skippedOffline++;
-                const msg = `Temporary package ${redactedId} is not cached for offline use.`;
-                temporaryFailures.push({ identity: redactedId, message: msg });
+            const locked = await withPackageStoreLock(
+              tmpLayout.lockDir,
+              async () =>
+                source.kind === "npm"
+                  ? await this.#installNpmToDisk(source, tmpLayout, {
+                      offline: false,
+                      signal: options.signal,
+                    })
+                  : await this.#installGitToDisk(source, tmpLayout, {
+                      offline: false,
+                      signal: options.signal,
+                    }),
+              { ...this.#lockOptions, signal: options.signal, platform: this.#platform },
+            );
+            if (locked.ok && locked.value.ok) {
+              installedCount++;
+              packageRoot = locked.value.installedPath;
+            } else {
+              const errMsg = !locked.ok
+                ? locked.message
+                : !locked.value.ok
+                  ? locked.value.message
+                  : "Temporary package install failed.";
+              const isAbort =
+                (!locked.ok && locked.code === "aborted") ||
+                (locked.ok && !locked.value.ok && locked.value.code === "aborted");
+              if (isAbort) cancelled = true;
+              if (hasCache && !isAbort) {
+                // Fall back to existing valid cache with a warning.
                 diagnostics.push({
                   severity: "warning",
-                  code: "offline_missing",
-                  message: msg,
+                  code: "temporary_refresh_fallback",
+                  message: `Could not refresh ${redactedId}; using cached copy (${errMsg}).`,
                   origin: redactedId,
                 });
-                continue;
-              }
-              packageRoot = candidatePath;
-            } else if (canReuseOnline) {
-              packageRoot = candidatePath;
-            } else {
-              attempted++;
-              options.onProgress?.({
-                action: "resolve",
-                scope: "temporary",
-                identity: redactedId,
-                message: `Preparing ${redactedId}...`,
-              });
-              const locked = await withPackageStoreLock(
-                tmpLayout.lockDir,
-                async () =>
-                  source.kind === "npm"
-                    ? await this.#installNpmToDisk(source, tmpLayout, {
-                        offline: false,
-                        signal: options.signal,
-                      })
-                    : await this.#installGitToDisk(source, tmpLayout, {
-                        offline: false,
-                        signal: options.signal,
-                      }),
-                { ...this.#lockOptions, signal: options.signal, platform: this.#platform },
-              );
-              if (locked.ok && locked.value.ok) {
-                installedCount++;
-                packageRoot = locked.value.installedPath;
+                packageRoot = candidatePath;
               } else {
-                const errMsg = !locked.ok
-                  ? locked.message
-                  : !locked.value.ok
-                    ? locked.value.message
-                    : "Temporary package install failed.";
-                const isAbort =
-                  (!locked.ok && locked.code === "aborted") ||
-                  (locked.ok && !locked.value.ok && locked.value.code === "aborted");
-                if (isAbort) cancelled = true;
-                if (hasCache && !isAbort) {
-                  // Fall back to existing valid cache with a warning.
-                  diagnostics.push({
-                    severity: "warning",
-                    code: "temporary_refresh_fallback",
-                    message: `Could not refresh ${redactedId}; using cached copy (${errMsg}).`,
-                    origin: redactedId,
-                  });
-                  packageRoot = candidatePath;
-                } else {
-                  failed++;
-                  temporaryFailures.push({ identity: redactedId, message: errMsg });
-                  diagnostics.push({
-                    severity: "warning",
-                    code: isAbort ? "aborted" : "temporary_install_failed",
-                    message: errMsg,
-                    origin: redactedId,
-                  });
-                  continue;
-                }
+                failed++;
+                temporaryFailures.push({ identity: redactedId, message: errMsg });
+                diagnostics.push({
+                  severity: "warning",
+                  code: isAbort ? "aborted" : "temporary_install_failed",
+                  message: errMsg,
+                  origin: redactedId,
+                });
+                return;
               }
             }
-
-            await touchTemporaryEntry(tmpLayout.entryDir).catch(() => {});
-            storeRoots.add(tmpLayout.entryDir);
           }
 
-          const discovered = await discoverPackageResources({
-            packageRoot,
-            sourceKind: source.kind,
-            scope: "temporary",
-            canonicalRepoRoot,
-            platform: this.#platform,
+          await touchTemporaryEntry(tmpLayout.entryDir).catch(() => {});
+          storeRoots.add(tmpLayout.entryDir);
+        }
+
+        const discovered = await discoverPackageResources({
+          packageRoot,
+          sourceKind: source.kind,
+          scope: "temporary",
+          canonicalRepoRoot,
+          platform: this.#platform,
+        });
+        for (const diag of discovered.diagnostics) {
+          diagnostics.push({
+            severity: diag.severity,
+            code: diag.code,
+            message: diag.message,
+            origin: redactedId,
+            ...(diag.path === undefined ? {} : { path: diag.path }),
           });
-          for (const diag of discovered.diagnostics) {
-            diagnostics.push({
-              severity: diag.severity,
-              code: diag.code,
-              message: diag.message,
-              origin: redactedId,
-              ...(diag.path === undefined ? {} : { path: diag.path }),
-            });
-          }
-          if (discovered.canonicalPackageRoot === undefined) {
-            failed++;
-            temporaryFailures.push({
-              identity: redactedId,
-              message: discovered.diagnostics[0]?.message ?? "Package has nothing to load.",
-            });
-            continue;
-          }
-          if (source.kind === "local") storeRoots.add(discovered.canonicalPackageRoot);
-          // A temporary clone sits in a folder named `repo`, so the name comes from the source.
-          const packageName =
-            discovered.packageName ??
-            (source.kind === "git" ? basename(source.canonicalIdentity) : undefined);
-
-          const origin: PackageOrigin = { scope: "temporary", id: redactedId };
-          const pushTemp = (
-            target: ResolvedPackageResource[],
-            list: readonly PackageResourceEntry[],
-          ) => {
-            for (const item of list) {
-              target.push({
-                ...item,
-                origin,
-                canonicalPackageRoot: discovered.canonicalPackageRoot ?? packageRoot,
-                ...(packageName === undefined ? {} : { packageName }),
-                offeredCount: list.length,
-                ...(discovered.replaces === undefined ? {} : { replaces: discovered.replaces }),
-              });
-            }
-          };
-          pushTemp(extensions, discovered.offered.extensions);
-          pushTemp(skills, discovered.offered.skills);
-          pushTemp(prompts, discovered.offered.prompts);
-
-          packages.push({
-            scope: "temporary",
-            canonicalIdentity: source.canonicalIdentity,
-            redactedIdentity: redactedId,
-            sourceType: source.kind,
-            status: source.pinned ? "pinned" : "installed",
-            pinned: source.pinned,
-            filtered: false,
-            counts: {
-              extensions: discovered.offered.extensions.length,
-              skills: discovered.offered.skills.length,
-              prompts: discovered.offered.prompts.length,
-            },
-            installedPath: discovered.canonicalPackageRoot,
-          });
-        } catch (error) {
+        }
+        if (discovered.canonicalPackageRoot === undefined) {
           failed++;
-          const message = this.#redactMessage(
-            `Failed to resolve a --package source: ${messageOf(error)}`,
-          );
+          temporaryFailures.push({
+            identity: redactedId,
+            message: discovered.diagnostics[0]?.message ?? "Package has nothing to load.",
+          });
+          return;
+        }
+        if (source.kind === "local") storeRoots.add(discovered.canonicalPackageRoot);
+        // A temporary clone sits in a folder named `repo`, so the name comes from the source.
+        const packageName =
+          discovered.packageName ??
+          (source.kind === "git" ? basename(source.canonicalIdentity) : undefined);
+
+        const origin: PackageOrigin = { scope: "temporary", id: redactedId };
+        const pushTemp = (
+          target: ResolvedPackageResource[],
+          list: readonly PackageResourceEntry[],
+        ) => {
+          for (const item of list) {
+            target.push({
+              ...item,
+              origin,
+              canonicalPackageRoot: discovered.canonicalPackageRoot ?? packageRoot,
+              ...(packageName === undefined ? {} : { packageName }),
+              offeredCount: list.length,
+              ...(discovered.replaces === undefined ? {} : { replaces: discovered.replaces }),
+            });
+          }
+        };
+        pushTemp(extensions, discovered.offered.extensions);
+        pushTemp(skills, discovered.offered.skills);
+        pushTemp(prompts, discovered.offered.prompts);
+
+        packages.push({
+          scope: "temporary",
+          canonicalIdentity: source.canonicalIdentity,
+          redactedIdentity: redactedId,
+          sourceType: source.kind,
+          status: source.pinned ? "pinned" : "installed",
+          pinned: source.pinned,
+          filtered: false,
+          counts: {
+            extensions: discovered.offered.extensions.length,
+            skills: discovered.offered.skills.length,
+            prompts: discovered.offered.prompts.length,
+          },
+          installedPath: discovered.canonicalPackageRoot,
+        });
+      };
+
+      for (const rawTemp of temporarySources) {
+        if (options.signal?.aborted) {
+          cancelled = true;
+          break;
+        }
+        try {
+          await processTemporarySource(rawTemp);
+        } catch (error) {
+          const message = recordResolveFailure("a --package source", error);
           temporaryFailures.push({ identity: this.#redactMessage(rawTemp), message });
-          diagnostics.push({ severity: "warning", code: "resolve_failed", message });
         }
       }
     }
