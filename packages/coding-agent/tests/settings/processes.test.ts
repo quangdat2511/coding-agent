@@ -4,8 +4,7 @@ import { dirname, join } from "node:path";
 import { SETTINGS_LOCK_WAIT_MS } from "../../src/settings/lock.ts";
 import { SettingsManager } from "../../src/settings/manager.ts";
 import { deadPid, lockRecord, startIdleChild } from "../support/lock-holders.ts";
-import { onWindows } from "../support/platform.ts";
-import { bunLikeShebang, runProcess } from "../support/process.ts";
+import { bunLikeShebang, compileExecutable } from "../support/process.ts";
 import { type SettingsLayout, withSettingsLayout } from "./support.ts";
 
 // ADR 0016 §2.2 and its unrun assumptions: the `wx` lock of a Settings File with real Bun
@@ -18,24 +17,9 @@ const PROCESS_TEST_MS = 30_000;
 // `bun build --compile` takes several seconds, most on Windows.
 const COMPILED_TEST_MS = 90_000;
 
-// The flags of the shipped executable (see `packages/coding-agent/README.md`), so the compiled
-// writer runs as the Coding Agent does.
-async function compileWriter(directory: string): Promise<readonly string[]> {
-  const outfile = join(directory, onWindows ? "write-settings.exe" : "write-settings");
-  const build = await runProcess([
-    process.execPath,
-    "build",
-    writer,
-    "--compile",
-    "--no-compile-autoload-dotenv",
-    "--no-compile-autoload-bunfig",
-    "--compile-autoload-package-json",
-    "--outfile",
-    outfile,
-  ]);
-  if (build.exitCode !== 0) throw new Error(`bun build --compile failed:\n${build.stderr}`);
-  return [outfile];
-}
+const compileWriter = async (directory: string): Promise<readonly string[]> => [
+  await compileExecutable(writer, join(directory, "write-settings")),
+];
 
 // How a writer child starts. Each gets the temporary folder of its test, beside the layout.
 const writerLaunches = [

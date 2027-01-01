@@ -56,6 +56,8 @@ This is a Bun workspace monorepo (`packages/*`). Run all commands from the repo 
   checks that CI runs (see `scripts/README.md`)
 - `bun run build` — emits `packages/ai`, the only package with a build step. The others run from
   TypeScript source
+- `bun run build:executable` — compiles `dist/coding-agent` for the machine it runs on. The flags that
+  compile `coding-agent` live only in `scripts/build-executable.ts`
 - `bun run build:artifact` — compiles the evaluation executables; it refuses a dirty tree
 
 `evaluation/terminalbench/` is the Harbor adapter for TerminalBench (ADR 0005 §6). It is a Python
@@ -78,9 +80,8 @@ is skipped there with `skipIf` and a comment giving the reason, usually on its g
 the package's `platform.ts` (`packages/tools/tests/platform.ts`,
 `packages/coding-agent/tests/support/platform.ts`). The `coding-agent` bin
 entry does not start on Windows: Bun's Windows bin shim cannot run its `env -S` shebang, and Bun
-there accepts no empty device as `--config`. On Windows, run the executable compiled with
-`--no-compile-autoload-dotenv --no-compile-autoload-bunfig --compile-autoload-package-json` instead (see
-`packages/coding-agent/README.md`).
+there accepts no empty device as `--config`. On Windows, run the `dist/coding-agent.exe` that
+`bun run build:executable` writes instead (see `packages/coding-agent/README.md`).
 
 ## Architecture
 
@@ -95,7 +96,9 @@ there accepts no empty device as `--config`. On Windows, run the executable comp
     only
   - `tui` — the Full-screen TUI (Ink); depends on no sibling
   - `coding-agent` — composes the four into the executable, and owns Sessions and Extensions
-    (public API at `@coding-agent/coding-agent/extensions`)
+    (public API at `@coding-agent/coding-agent/extensions`). Its `docs/` holds the pages for people
+    who use it, such as `docs/rpc.md` for programs that drive `coding-agent rpc`, and `examples/` the
+    programs that those pages link to, which `tests/examples.test.ts` runs
   ADR 0004 defines the package APIs and this dependency direction.
 - **Imports**: within a package, import its own files by relative path with the source extension
   (`./types.ts`, `../api/openai-responses.ts`, `./render.tsx`, `./anthropic.models.json`); import

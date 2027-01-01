@@ -29,7 +29,7 @@ Hệ thống được thiết kế **language-agnostic** — dựa trên khả n
 ## Tính năng chính
 
 - **Tác vụ lập trình đa năng:** sinh code mới, sửa lỗi và hỗ trợ review qua cùng một vòng lặp agent.
-- **Hai cách chạy:** TUI toàn màn hình để làm việc tương tác, và `coding-agent run` chạy headless cho script và benchmark.
+- **Ba cách chạy:** TUI toàn màn hình để làm việc tương tác, `coding-agent run` chạy headless cho script và benchmark, và `coding-agent rpc` để chương trình khác điều khiển một Session ([hướng dẫn](packages/coding-agent/docs/rpc.md)).
 - **Công cụ:** mặc định gồm `read`, `grep`, `find`, `ls` để đọc codebase và `write`, `edit`, `bash` để thay đổi; có thể tuỳ chọn bật/tắt Built-in Tool qua `defaultTools` hoặc `--tools`, bao gồm `powershell` (chỉ trên Windows).
 - **Ngữ cảnh:** nạp `AGENTS.md` hoặc `CLAUDE.md` của repository, phần còn lại agent tự đọc khi cần.
 - **Planning:** system prompt yêu cầu agent lập kế hoạch đánh số trước khi gọi tool thay đổi đầu tiên; đây là chỉ dẫn cho model, runtime không chặn nếu model bỏ qua.
@@ -74,7 +74,7 @@ Bật Verification bằng lệnh kiểm tra của bạn:
 export CODING_AGENT_VERIFICATION_COMMAND="bun test"
 ```
 
-Chạy được trên Linux, macOS và Windows. Trên Windows vẫn cần Git Bash (vì `bash` bật mặc định và Verification Runner luôn dùng Bash; `powershell` là tool tuỳ chọn) và phải chạy bản compile thay vì file `cli.ts`, xem [hướng dẫn của `coding-agent`](packages/coding-agent/README.md#configuring-a-run). Toàn bộ flag, phím tắt và biến môi trường có trong [README của `coding-agent`](packages/coding-agent/README.md).
+Chạy được trên Linux, macOS và Windows. Trên Windows vẫn cần Git Bash (vì `bash` bật mặc định và Verification Runner luôn dùng Bash; `powershell` là tool tuỳ chọn) và phải chạy `dist/coding-agent.exe` do `bun run build:executable` tạo ra thay vì file `cli.ts`, xem [hướng dẫn của `coding-agent`](packages/coding-agent/README.md#configuring-a-run). Toàn bộ flag, phím tắt và biến môi trường có trong [README của `coding-agent`](packages/coding-agent/README.md).
 
 ### Phát triển
 
@@ -138,6 +138,7 @@ Các hạng mục dưới đây nằm trong đề xuất ban đầu hoặc đã 
 
 ## Tài liệu
 
+- [Driving Coding Agent over RPC](packages/coding-agent/docs/rpc.md): cách viết chương trình điều khiển Coding Agent, bằng ngôn ngữ nào cũng được, kèm [ví dụ Python](packages/coding-agent/examples/rpc.py).
 - [CONTEXT-MAP.md](CONTEXT-MAP.md): thuật ngữ và quan hệ giữa các package.
 - [docs/adr](docs/adr): các quyết định kiến trúc.
 - [docs/research](docs/research): ghi chép khảo sát.

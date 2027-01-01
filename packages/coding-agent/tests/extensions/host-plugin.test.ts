@@ -9,8 +9,12 @@ import {
   registerExtensionHostPlugin,
 } from "../../src/extensions/host-plugin.ts";
 import { defineExtension, Type } from "../../src/extensions/public.ts";
-import { onWindows } from "../support/platform.ts";
-import { bunLikeShebang, runProcess, withTemporaryDirectory } from "../support/process.ts";
+import {
+  bunLikeShebang,
+  compileExecutable,
+  runProcess,
+  withTemporaryDirectory,
+} from "../support/process.ts";
 
 const hostPluginModulePath = join(
   import.meta.dir,
@@ -135,19 +139,7 @@ describe("registerExtensionHostPlugin (ADR 0011 §2.3)", () => {
         ].join("\n"),
       );
 
-      const outfile = join(directory, onWindows ? "compiled-host.exe" : "compiled-host");
-      const build = await runProcess([
-        process.execPath,
-        "build",
-        harnessEntry,
-        "--compile",
-        "--no-compile-autoload-dotenv",
-        "--no-compile-autoload-bunfig",
-        "--compile-autoload-package-json",
-        "--outfile",
-        outfile,
-      ]);
-      expect(build.exitCode).toBe(0);
+      const outfile = await compileExecutable(harnessEntry, join(directory, "compiled-host"));
 
       // Place the extension and its local node_modules in an isolated directory outside the repo.
       const extDir = join(directory, "ext-root");
