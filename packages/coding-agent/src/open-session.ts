@@ -442,6 +442,8 @@ export async function openSession(
   const skipExtensions =
     options.args.noExtensions === true &&
     (options.args.extensions?.length ?? 0) === 0 &&
+    // `--package` Extensions still load under `--no-extensions` (ADR 0030 §4.1).
+    (options.args.packages?.length ?? 0) === 0 &&
     (options.builtins?.length ?? 0) === 0;
   if (given !== undefined) {
     const fixedProvider = providerOfModelReference(

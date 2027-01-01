@@ -642,4 +642,61 @@ describe("PackageManager update and resolve", () => {
     expect(offlineResolved.temporaryFailures).toHaveLength(1);
     expect(offlineResolved.temporaryFailures[0]?.message).toContain("offline");
   });
+
+  test("keeps the other Packages when resolving one of them throws", async () => {
+    const localPkg = join(root, "local-pkg");
+    await mkdir(join(localPkg, "extensions"), { recursive: true });
+    await writeFile(join(localPkg, "extensions", "ok.ts"), "export default () => {};\n");
+    await writeFile(
+      join(home, "settings.json"),
+      JSON.stringify({ packages: ["npm:throws", localPkg] }),
+    );
+    const manager = new PackageManager({
+      codingAgentHome: home,
+      repoRoot,
+      launcher: createFakeLauncher(() => ({ exitCode: 0 })).launcher,
+      settings: await SettingsManager.create({ home, repoRoot }),
+      isRepositoryTrusted: () => true,
+      env: {},
+    });
+
+    const resolved = await manager.resolve({
+      mode: "startup",
+      onProgress: () => {
+        throw new Error("boom");
+      },
+    });
+
+    expect(resolved.extensions.map((entry) => entry.relativePath)).toEqual(["extensions/ok.ts"]);
+    expect(resolved.diagnostics).toContainEqual(
+      expect.objectContaining({ code: "resolve_failed", origin: "npm:throws" }),
+    );
+  });
+
+  test("names a --package git source without a package name after its repository", async () => {
+    const { launcher } = createFakeLauncher(async (argv) => {
+      if (argv.includes("clone")) {
+        const dest = argv[argv.length - 1] ?? "";
+        await mkdir(join(dest, ".git"), { recursive: true });
+        await mkdir(join(dest, "extensions"), { recursive: true });
+        await writeFile(join(dest, "extensions", "a.ts"), "export default () => {};\n");
+      }
+      return { exitCode: 0 };
+    });
+    const manager = new PackageManager({
+      codingAgentHome: home,
+      repoRoot,
+      launcher,
+      settings: await SettingsManager.create({ home, repoRoot }),
+      isRepositoryTrusted: () => true,
+      env: {},
+    });
+
+    const resolved = await manager.resolve({
+      mode: "startup",
+      temporarySources: ["git:github.com/acme/tools"],
+    });
+
+    expect(resolved.extensions.map((entry) => entry.packageName)).toEqual(["tools"]);
+  });
 });

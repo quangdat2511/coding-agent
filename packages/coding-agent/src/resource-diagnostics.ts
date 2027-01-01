@@ -489,7 +489,6 @@ export function fromProjectionDiagnostic(
   };
 }
 
-// 7. Skills (`SkillDiagnostic`)
 // A Package's resource is named by its redacted Canonical Identity (ADR 0030 §7.1).
 export function resourceSourceLabel(resource: {
   readonly source: string;
@@ -500,6 +499,7 @@ export function resourceSourceLabel(resource: {
     : `package:${resource.packageOrigin.id}`;
 }
 
+// 7. Skills (`SkillDiagnostic`)
 export function fromSkillDiagnostic(
   diag: SkillDiagnostic,
   phase: "startup" | "reload",

@@ -116,7 +116,10 @@ const MAX_ID_SEGMENT = 64;
 // `<packageName>--<sanitized-relative-stem>`. The part after `@scope/` is kept within 64
 // characters, with a hash of the whole id so that two long ids stay distinct.
 export function derivePackageExtensionId(entry: PackageExtensionResource): string {
-  const name = entry.packageName ?? basename(entry.canonicalPackageRoot);
+  const root = entry.canonicalPackageRoot;
+  // A single-file `local` Package is its own root, so its name is the file's stem.
+  const fileStem = basename(root) === entry.relativePath ? extname(root) : "";
+  const name = entry.packageName ?? basename(root, fileStem);
   const stem = entry.relativePath.slice(0, -extname(entry.relativePath).length || undefined);
   const full =
     entry.offeredCount > 1 ? `${name}--${stem.replaceAll("\\", "/").replaceAll("/", ".")}` : name;
@@ -285,6 +288,11 @@ class LoadAccumulator {
 
   constructor(createTransaction?: ExtensionTransactionFactory) {
     this.createTransaction = createTransaction ?? ((params) => createStagingTransaction(params.id));
+  }
+
+  // Takes back a replacement that turned out not to happen, before the Built-in is set up.
+  restoreBuiltin(id: string): void {
+    this.replacedBuiltins.splice(this.replacedBuiltins.indexOf(id), 1);
   }
 
   recordFailure(params: {
@@ -469,7 +477,13 @@ async function prepareUserExtensions(
     }
 
     claimedUserIds.add(resolvedId);
-    const combinedReplaces = [...new Set([...manifestReplaces, ...validatedExport.replaces])];
+    // A Package replaces only what its Package Manifest declares (ADR 0030 §4.2).
+    const combinedReplaces = [
+      ...new Set([
+        ...manifestReplaces,
+        ...(candidate.packageEntry === undefined ? validatedExport.replaces : []),
+      ]),
+    ];
     prepared.push({
       id: resolvedId,
       candidate,
@@ -610,7 +624,7 @@ export async function loadExtensions(
       (ext) => ext.source === "package" && ext.replaces.includes(builtin.id),
     );
     if (replaced) continue;
-    acc.replacedBuiltins.splice(acc.replacedBuiltins.indexOf(builtin.id), 1);
+    acc.restoreBuiltin(builtin.id);
     await acc.executeTransactionalSetup(builtinSetup(builtin, initTimeoutMs));
   }
 

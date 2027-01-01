@@ -740,6 +740,33 @@ describe("Packages (ADR 0030 §§3.3, 4)", () => {
     expect(await locksHeld()).toEqual([]);
   });
 
+  it("refuses the start when a --package file is not an Extension", async () => {
+    const file = join(agentHome, "notes.md");
+    await writeFile(file, "notes\n");
+
+    const result = await refused({ args: { packages: [file] } });
+
+    expect(result.code).toBe("package_failed");
+  });
+
+  it("loads a --package Extension's provider under --no-extensions before checking --model", async () => {
+    const file = join(agentHome, "provider.ts");
+    await writeFile(
+      file,
+      `export default (api) => { api.registerProvider({ id: "packaged", variant: "chat_completions", baseUrl: "http://127.0.0.1:1", apiKeyEnv: "GOOGLE_API_KEY", models: [{ id: "m" }] }); };\n`,
+    );
+
+    const session = await opened({
+      args: {
+        model: { provider: "packaged", id: "m" },
+        noExtensions: true,
+        packages: [file],
+      },
+      prepareAgentRuns: undefined,
+    });
+    await session.close();
+  });
+
   it("keeps the Session when a --package source disappears before /reload", async () => {
     await writeSamplePackage(packageDir(), "one");
     const session = await opened({

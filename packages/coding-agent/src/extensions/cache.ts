@@ -1,4 +1,4 @@
-import type { Dirent } from "node:fs";
+import { type Dirent, realpathSync } from "node:fs";
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
 import { isSupportedExtensionFile, type ResolvedExtensionCandidate } from "./discovery.ts";
@@ -39,6 +39,14 @@ function ancestorsOf(start: string): string[] {
   const dirs = [start];
   for (let dir = start; dirname(dir) !== dir; dir = dirname(dir)) dirs.push(dirname(dir));
   return dirs;
+}
+
+function realPathOrSame(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
 }
 
 function isHostModule(key: string, platform: NodeJS.Platform): boolean {
@@ -213,7 +221,8 @@ export function evictExtensionCaches(
   let storeRoots: readonly string[] = [];
 
   if (isEvictionPlan(rootsOrPlan)) {
-    storeRoots = rootsOrPlan.storeRoots ?? [];
+    // `require.cache` keys are real paths, and a store may be reached through a symlink.
+    storeRoots = (rootsOrPlan.storeRoots ?? []).map(realPathOrSame);
     roots = rootsOrPlan.roots;
     exactPaths = [...rootsOrPlan.modules, ...rootsOrPlan.failedPaths];
     platform = typeof failedPathsOrPlatform === "string" ? failedPathsOrPlatform : process.platform;

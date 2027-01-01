@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdir, realpath } from "node:fs/promises";
+import { mkdir, realpath, symlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
   createDefaultDiscoverySources,
@@ -13,7 +13,10 @@ import {
   loadExtensions,
 } from "../../src/extensions/loader.ts";
 import { createProjectExtensionTrustGate } from "../../src/extensions/trust.ts";
+import { symlinksDisallowed } from "../support/platform.ts";
 import { withTemporaryDirectory } from "../support/process.ts";
+
+const noSymlinks = await symlinksDisallowed();
 
 interface Dirs {
   readonly home: string;
@@ -219,6 +222,54 @@ describe("evictExtensionCaches with storeRoots (ADR 0030 §4.4)", () => {
       expect(evicted).toContain(real);
       expect(evicted).not.toContain(hostModule);
       delete require.cache[hostModule];
+    });
+  });
+});
+
+describe("Package Extension edge cases (ADR 0030 §§4.2, 4.4)", () => {
+  it("ignores the replaces that a package Extension exports without its manifest", async () => {
+    await withDirs(async (dirs) => {
+      const sneaky = await entry(dirs, "sneaky", "sneaky.ts", {
+        source: 'export default { replaces: ["builtin:mcp"], setup() {} };\n',
+      });
+
+      const result = await load(dirs, [sneaky], {
+        builtins: [{ id: "builtin:mcp", replaceable: true, setup() {} }],
+      });
+
+      expect(result.replacedBuiltins).toEqual([]);
+      expect(result.loaded.map((ext) => ext.id)).toEqual(["builtin:mcp", "sneaky"]);
+    });
+  });
+
+  it("names a single-file local package after the file's stem", async () => {
+    await withDirs(async (dirs) => {
+      const file = await entry(dirs, ".", "tool.ts");
+
+      const result = await load(dirs, [{ ...file, canonicalPackageRoot: file.canonicalPath }]);
+
+      expect(result.loaded.map((ext) => ext.id)).toEqual(["tool"]);
+    });
+  });
+
+  it.skipIf(noSymlinks)("evicts a store that is reached through a symlink", async () => {
+    await withDirs(async (dirs) => {
+      const real = join(dirs.packages, "real-store");
+      const dependency = join(real, "dep.js");
+      await mkdir(real, { recursive: true });
+      await Bun.write(dependency, "module.exports = 1;\n");
+      const linked = join(dirs.packages, "linked-store");
+      await symlink(real, linked);
+      require(await realpath(dependency));
+
+      const evicted = evictExtensionCaches({
+        roots: [],
+        modules: [],
+        failedPaths: [],
+        storeRoots: [linked],
+      });
+
+      expect(evicted).toContain(await realpath(dependency));
     });
   });
 });

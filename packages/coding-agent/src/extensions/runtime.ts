@@ -1083,8 +1083,9 @@ export async function createStartupExtensionRuntime(
       loadedHandles = [];
 
       // The stores of the last load and of this one, so that a dropped Package goes too.
-      const storeRoots = [...lastStoreRoots, ...(options.packages?.().storeRoots ?? [])];
-      lastStoreRoots = options.packages?.().storeRoots ?? [];
+      const nextStoreRoots = options.packages?.().storeRoots ?? [];
+      const storeRoots = [...lastStoreRoots, ...nextStoreRoots];
+      lastStoreRoots = nextStoreRoots;
       if (lastEvictionPlan !== undefined || storeRoots.length > 0) {
         evictExtensionCaches({
           ...(lastEvictionPlan ?? { roots: [], modules: [], failedPaths: [] }),
