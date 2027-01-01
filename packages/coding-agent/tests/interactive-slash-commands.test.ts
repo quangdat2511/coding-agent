@@ -535,6 +535,57 @@ describe("interactive extension commands and argument completions", () => {
   });
 });
 
+describe("interactive cancel of an Extension Command that runs alone", () => {
+  // The TUI sends `run.cancel` without a run id while only a command runs (ADR 0025 §6, CDA-624).
+  it("mirrors the running command, stops it on run.cancel without a run id, and shows no failure", async () => {
+    let aborted = false;
+    const waiter: BuiltinExtensionDescriptor = {
+      id: "builtin:waiter",
+      setup(api) {
+        api.registerCommand("wait", {
+          description: "Waits until it is cancelled",
+          handler(_args, ctx: ExtensionCommandContext) {
+            return new Promise<void>((_resolve, reject) => {
+              ctx.signal.addEventListener("abort", () => {
+                aborted = true;
+                reject(new Error("waiting stopped"));
+              });
+            });
+          },
+        });
+      },
+    };
+    const run = await startInteractive({ builtins: [waiter] });
+    await run.ready;
+    const noticesBefore = noticesOf(run.tui.latest()).length;
+
+    expect(await submit(run.tui, "/wait")).toMatchObject({ ok: true, handled: true });
+    await waitFor(
+      () => (run.tui.latest().extensionCommands?.length ?? 0) > 0,
+      "the TUI model lists the running command",
+    );
+    expect(run.tui.latest().extensionCommands).toEqual([
+      expect.objectContaining({ extensionId: "builtin:waiter", command: "wait" }),
+    ]);
+    expect(run.tui.latest().run).toBeUndefined();
+
+    expect(await run.tui.act("run.cancel", {})).toEqual({ ok: true });
+    await waitFor(
+      () => run.tui.latest().extensionCommands === undefined,
+      "the command left the TUI model",
+    );
+    expect(aborted).toBe(true);
+    expect(noticesOf(run.tui.latest()).length).toBe(noticesBefore);
+
+    // With nothing left to stop, the cancel is settled.
+    expect(await run.tui.act("run.cancel", {})).toMatchObject({
+      ok: false,
+      reason: { code: "settled" },
+    });
+    expect(await run.quit()).toBe(0);
+  });
+});
+
 const submit = (tui: FakeTui, text: string, kind: "steer" | "followUp" = "steer") =>
   tui.act("session.submit", { text, kind });
 

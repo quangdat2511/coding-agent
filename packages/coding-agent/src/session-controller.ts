@@ -4073,6 +4073,9 @@ export function createSessionController(options: SessionControllerOptions): Sess
   }: ControllerActions["compaction.cancel"]["args"]): HandlerReply<"compaction.cancel"> {
     if (stopping) return refused("stopping");
     if (compaction?.id !== compactionId) return refused("settled");
+    // A command that started or waits for this compaction would otherwise go on, for example to
+    // start an Agent Run, as `cancel({ runId })` does for a run (CDA-624).
+    abortCommands();
     compaction.abort.abort();
     return ok;
   }

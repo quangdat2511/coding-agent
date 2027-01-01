@@ -16,6 +16,10 @@ export interface TuiModel {
   readonly compaction?: TuiCompaction;
   // The Agent Run shown, from its start until it settles. The cancel keys name it.
   readonly run?: TuiRun;
+  // The Extension Commands that run, in the order they started, from the Session Controller's
+  // extensionCommands (ADR 0025 §6). Absent while none runs. With no run and no Manual Compaction
+  // shown, the cancel keys stop them.
+  readonly extensionCommands?: readonly TuiExtensionCommand[];
   // The latest Extension text for the Frame's running indicator (ADR 0017 §4).
   readonly workingMessage?: string;
   // The Prompt Queue, which the Queue strip shows above the Prompt.
@@ -297,6 +301,14 @@ export interface TuiCompaction {
   readonly id: string;
   // Epoch ms.
   readonly startedAt: number;
+}
+
+// Not exported from index.ts. Consumers derive it with NonNullable<TuiModel["extensionCommands"]>.
+export interface TuiExtensionCommand {
+  readonly id: string;
+  readonly extensionId: string;
+  // The name it was invoked by.
+  readonly command: string;
 }
 
 // Not exported from index.ts. Consumers derive it with NonNullable<TuiModel["run"]>.
@@ -820,8 +832,10 @@ export interface TuiActions {
     readonly args: Readonly<Record<string, never>>;
     readonly reply: TuiReply<{ readonly texts: readonly string[] }, Editing | Stopping>;
   };
+  // With `runId`, cancels that run. Without it, stops whatever runs or is about to start, as the
+  // Extension Commands that run while no run is shown (ADR 0025 §6).
   readonly "run.cancel": {
-    readonly args: { readonly runId: string };
+    readonly args: { readonly runId?: string };
     readonly reply: Promise<TuiReply<object, Settled | Failed | Stopping>>;
   };
   // Mirrors ADR 0002's resolve_approval command.

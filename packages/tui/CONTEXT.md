@@ -146,7 +146,8 @@ _Avoid_: Hotkey, keybinding
 **Quit**:
 The person's own ending of the Full-screen TUI, made while no run is active and no Manual
 Compaction is under way by pressing an effective `run.cancel` key twice. The first press asks
-for confirmation and gives the number of waiting Follow-ups it discards.
+for confirmation and gives the number of waiting Follow-ups it discards. While an Extension
+Command runs, the first press cancels it, and the next two quit if it has not stopped.
 _Avoid_: Exit, close, abort, cancel
 
 ## Session view scrolling

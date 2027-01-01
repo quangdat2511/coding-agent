@@ -568,7 +568,7 @@ selecting already copies the text. Other terminals may use a different selection
 | `Shift+Enter` or `Ctrl+J` | starts a new line in the Prompt | starts a new line in the Prompt |
 | `Shift+Up` | starts the Queue selection mode | starts the Queue selection mode |
 | `Alt+Up`, or `Alt+Q` on Windows and WSL | puts the queue back in the Prompt | puts the queue back in the Prompt |
-| `Esc` or `Ctrl+C` | cancels the Agent Run shown | the first press asks to press again and gives the number of waiting Follow-ups that Quit discards; a second press, as the next key, quits |
+| `Esc` or `Ctrl+C` | cancels the Agent Run shown | while an Extension Command runs, cancels it and anything about to start, and a second press, as the next key, asks to quit if it still runs; otherwise the first press asks to press again and gives the number of waiting Follow-ups that Quit discards; a second press, as the next key, quits |
 | `Ctrl+N` | refused with a notice | starts a new Session; with Follow-ups waiting, the first press asks first |
 | `Ctrl+R` | refused with a notice | opens the Session picker |
 | `Ctrl+L` | opens the physical Model selector | opens the physical Model selector |
@@ -581,7 +581,7 @@ selecting already copies the text. Other terminals may use a different selection
 | `Alt+T` | shows the model's reasoning or collapses it to one line | shows the model's reasoning or collapses it to one line |
 | `Enter`, `Up`, `Down` and `Esc` in the Session picker | the picker does not open during a run | resumes the selected Session, moves, closes the picker |
 | `Esc` in the Queue selection mode or an edit | leaves the mode only | leaves the mode only |
-| `Ctrl+C` in the Queue selection mode or an edit | cancels the Agent Run shown | a Quit press, as at the Prompt |
+| `Ctrl+C` in the Queue selection mode or an edit | cancels the Agent Run shown | as at the Prompt: cancels a running Extension Command, otherwise a Quit press |
 | `SIGINT`, `SIGTERM` or `SIGHUP` | cancels the active Agent Run, discards the Prompt Queue, waits for the run to settle, then unmounts and releases the Session lock | discards the Prompt Queue, unmounts and releases the Session lock |
 
 The table lists the default keys. The hints on the bottom border show the first key of each action
