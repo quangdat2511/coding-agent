@@ -16,6 +16,14 @@ import {
   parseInteractiveArgs,
 } from "./interactive-args.ts";
 import { MODELS_COMMAND, MODELS_USAGE, type ModelsArgs, parseModelsArgs } from "./models-args.ts";
+import {
+  PACKAGES_COMMAND,
+  PACKAGES_USAGE,
+  type PackagesArgs,
+  packagesHelpTarget,
+  packagesUsageFor,
+  parsePackagesArgs,
+} from "./packages-args.ts";
 import { parseRpcArgs, RPC_COMMAND, RPC_USAGE, type RpcArgs } from "./rpc-args.ts";
 import { parseRunArgs, type RunArgs, USAGE } from "./run-args.ts";
 import {
@@ -37,10 +45,11 @@ export type ParseCommandLineResult =
   | { readonly ok: true; readonly command: "bug-report"; readonly args: BugReportArgs }
   | { readonly ok: true; readonly command: "models"; readonly args: ModelsArgs }
   | { readonly ok: true; readonly command: "auth"; readonly args: AuthArgs }
+  | { readonly ok: true; readonly command: "packages"; readonly args: PackagesArgs }
   | { readonly ok: true; readonly command: "help"; readonly usage: string }
   | CommandLineError;
 
-export const COMMAND_LINE_USAGE = `${INTERACTIVE_USAGE}\n\n${RPC_USAGE}\n\n${USAGE}\n\n${SESSIONS_USAGE}\n\n${EXPORT_USAGE}\n\n${BUG_REPORT_USAGE}\n\n${MODELS_USAGE}\n\n${AUTH_USAGE}`;
+export const COMMAND_LINE_USAGE = `${INTERACTIVE_USAGE}\n\n${RPC_USAGE}\n\n${USAGE}\n\n${SESSIONS_USAGE}\n\n${EXPORT_USAGE}\n\n${BUG_REPORT_USAGE}\n\n${MODELS_USAGE}\n\n${AUTH_USAGE}\n\n${PACKAGES_USAGE}`;
 
 export function parseCommandLine(
   argv: readonly string[],
@@ -104,6 +113,16 @@ export function parseCommandLine(
     return parsed.ok
       ? { ok: true, command: "auth", args: parsed.args }
       : { ...parsed, usage: AUTH_USAGE };
+  }
+  if (first === PACKAGES_COMMAND) {
+    const helpUsage = packagesHelpTarget(rest);
+    if (helpUsage !== undefined) {
+      return { ok: true, command: "help", usage: helpUsage };
+    }
+    const parsed = parsePackagesArgs(rest, cwd, platform);
+    return parsed.ok
+      ? { ok: true, command: "packages", args: parsed.args }
+      : { ...parsed, usage: packagesUsageFor(rest) };
   }
   const parsed = parseRunArgs(argv, cwd, platform);
   if (parsed.ok) return { ok: true, command: "run", args: parsed.args };

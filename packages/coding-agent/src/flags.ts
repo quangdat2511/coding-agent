@@ -51,6 +51,8 @@ export const SKILL_FLAG = "--skill";
 export const NO_SKILLS_FLAG = "--no-skills";
 export const NO_MCP_FLAG = "--no-mcp";
 export const TOOLS_FLAG = "--tools";
+export const PACKAGE_FLAG = "--package";
+export const OFFLINE_FLAG = "--offline";
 
 export const extensionFlagHelp = {
   extension: [
@@ -116,6 +118,16 @@ export const noMcpFlagHelp = [
 export const toolsFlagHelp = [
   `${TOOLS_FLAG} <list>`,
   "optional  select Built-in Tools (comma-separated names or +name/-name deltas; use --tools=-... for leading '-')",
+] as const;
+
+export const packageFlagHelp = [
+  `${PACKAGE_FLAG} <source>`,
+  "optional  load a temporary Package for this process without changing settings (repeatable)",
+] as const;
+
+export const offlineFlagHelp = [
+  OFFLINE_FLAG,
+  "optional  disable network package operations and Install Telemetry for this process",
 ] as const;
 
 // A usage's list of flags, each followed by its description, in aligned columns.

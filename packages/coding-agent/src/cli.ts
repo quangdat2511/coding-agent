@@ -291,6 +291,28 @@ async function main(
       process.off("SIGINT", cancel).off("SIGTERM", cancel);
     }
   }
+  if (parsed.command === "packages") {
+    const { runPackagesCommand } = await import("./packages-command.ts");
+    const cancelled = new AbortController();
+    const cancel = () => cancelled.abort();
+    process.once("SIGINT", cancel).once("SIGTERM", cancel);
+    try {
+      const code = await runPackagesCommand({
+        args: parsed.args,
+        cwd,
+        home,
+        env,
+        launcher: children.launcher,
+        stdout: stdout.write,
+        stderr: stderr.write,
+        redact: redactor.redact,
+        signal: cancelled.signal,
+      });
+      return cancelled.signal.aborted ? 130 : code;
+    } finally {
+      process.off("SIGINT", cancel).off("SIGTERM", cancel);
+    }
+  }
   const cancellation = sessionCancellation ?? listenForCancellation(false, boundary.force);
   try {
     const providerDirectory = createProviderDirectoryStartup(credentials, {
