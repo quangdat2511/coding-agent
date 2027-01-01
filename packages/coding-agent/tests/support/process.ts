@@ -144,23 +144,18 @@ export function startOnTerminal(
   };
 }
 
-// Compiles an entry as scripts/build-artifact.ts does, for this host, and hands back the path of the
-// executable, which Windows gives a suffix.
-export async function compileExecutable(entry: string, outfile: string): Promise<string> {
-  const executable = process.platform === "win32" ? `${outfile}.exe` : outfile;
-  const build = await runProcess([
-    process.execPath,
-    "build",
-    entry,
-    "--compile",
-    "--no-compile-autoload-dotenv",
-    "--no-compile-autoload-bunfig",
-    "--compile-autoload-package-json",
-    "--outfile",
-    executable,
-  ]);
+const buildExecutable = join(import.meta.dir, "../../../../scripts/build-executable.ts");
+
+// Compiles an entry as `bun run build:executable` compiles the Coding Agent, and hands back the path
+// of the executable, which Windows gives a suffix.
+export async function compileExecutable(
+  entry: string,
+  outfile: string,
+  flags: readonly string[] = [],
+): Promise<string> {
+  const build = await runProcess([process.execPath, buildExecutable, entry, outfile, ...flags]);
   if (build.exitCode !== 0) {
-    throw new Error(`bun build --compile failed (exit ${build.exitCode}):\n${build.stderr}`);
+    throw new Error(`${buildExecutable} failed (exit ${build.exitCode}):\n${build.stderr}`);
   }
-  return executable;
+  return process.platform === "win32" ? `${outfile}.exe` : outfile;
 }

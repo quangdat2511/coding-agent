@@ -725,35 +725,12 @@ such a Session as usable until its resume is refused. Only a bug or a hand edit 
 
 ## Driving a Session from a program
 
-`coding-agent rpc` runs RPC mode, in which another program drives one Session. The two speak
-JSON-RPC 2.0, one message per line, on standard input and output
-([ADR 0025](../../docs/adr/0025-rpc-mode.md)). It takes every flag of the TUI except `--resume`,
-which opens the Session picker, and connects to [MCP Servers](#mcp-servers) like the TUI. It answers
-requests today, and does not report the progress of a run (`session.update`) yet.
+`coding-agent rpc` runs RPC mode, in which a program in any language drives one Session over standard
+input and output. [Driving Coding Agent over RPC](docs/rpc.md) has the protocol, what to watch out for,
+the exit codes and a [Python example](examples/rpc.py).
 
-- **Keep standard input open until the run is done.** Closing it cancels the run and ends the
-  Session.
-- **Always read standard error.** It carries the notices and everything that is not the protocol,
-  and a full pipe can block Coding Agent.
-- **Skip empty lines and lines that are not JSON.** On macOS and Linux, standard output carries only
-  the protocol: what an Extension or a child process prints goes to standard error. On Windows, some
-  printed text can still reach standard output, so there each protocol line also starts with a line
-  end.
-- **On Windows, start the compiled `coding-agent.exe` by its full path.** The bin entry does not
-  start there.
-
-| Exit code | Meaning |
-| --- | --- |
-| 0 | standard input ended, `/quit`, or the program closed its end of standard output, which Coding Agent notices at its next message |
-| 2 | invalid invocation or configuration, a refused `initialize`, or standard output that cannot be written, for example on a full disk |
-| 130 | ended by a signal, or the shutdown took 8 seconds, whatever started it |
-| 70 | internal Coding Agent error, with a Crash Log |
-
-Each of these endings cancels a run that is still going, saves the Session and releases its lock,
-except a crash, a second signal and the 8 second limit. The next open of such a Session marks the
-run as interrupted. With `--worktree`, exit code 0 cleans the Worktree up as a Quit does and says so
-on standard error, and a signal keeps it. On Windows, no signal handler runs: `SIGTERM` ends
-the process at once.
+It takes every flag of the TUI except `--resume`, which opens the Session picker, and connects to
+[MCP Servers](#mcp-servers) like the TUI.
 
 ## Settings Files
 
@@ -1499,7 +1476,9 @@ compares this line with `artifact-manifest.json` before each trial
 ([ADR 0005 §6](../../docs/adr/0005-terminalbench-evaluation-protocol.md)). `--version` must be the
 only argument. After `run`, it is an unknown flag.
 
-`bun run build:artifact` builds the evaluation executables and their manifest. The procedure is in
+`bun run build:executable` builds `dist/coding-agent` for the machine it runs on, or
+`dist\coding-agent.exe` on Windows. It has no commit either. `bun run build:artifact` builds the
+evaluation executables and their manifest. The procedure is in
 [Evaluation artifact build](../../scripts/README.md#evaluation-artifact-build).
 
 ### Cancelling a run
@@ -1724,11 +1703,10 @@ repository or the working directory can configure the agent: the executable does
 `.env` or `bunfig.toml`.
 
 On Linux and macOS the `coding-agent` bin entry does this through its shebang,
-`bun --no-env-file --config=/dev/null --no-install`. On Windows, run the executable compiled with the ADR 0005 §2
-autoload flags (`bun build src/cli.ts --compile --no-compile-autoload-dotenv
---no-compile-autoload-bunfig --compile-autoload-package-json`). The bin entry cannot start there, because Bun's Windows bin shim
-does not understand `env -S`, and Bun 1.3.14 on Windows accepts no empty device as `--config`
-(`/dev/null` fails to open and `NUL` crashes Bun). A `bun src/cli.ts` run there loads a
+`bun --no-env-file --config=/dev/null --no-install`. On Windows, run the executable that
+`bun run build:executable` writes, `dist\coding-agent.exe`. The bin entry cannot start there, because
+Bun's Windows bin shim does not understand `env -S`, and Bun 1.3.14 on Windows accepts no empty device
+as `--config` (`/dev/null` fails to open and `NUL` crashes Bun). A `bun src/cli.ts` run there loads a
 `bunfig.toml` preload from the working directory.
 
 Relative paths in `--task-file`, `--output-dir` and `--repo-root` resolve against the working

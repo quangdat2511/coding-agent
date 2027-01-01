@@ -17,6 +17,7 @@
     "ci:check": "biome ci .",
     "check:import-boundaries": "bun run scripts/check-import-boundaries.ts",
     "check:runtime-imports": "bun run scripts/check-runtime-imports.ts",
+    "build:executable": "bun run scripts/build-executable.ts",
     "build:artifact": "bun run check:model-catalogs && bun run scripts/build-artifact.ts",
     "check:model-catalogs": "bun run scripts/check-model-catalogs.ts",
     "update:telemetry-schema": "bun run scripts/generate-telemetry-schema-doc.ts",

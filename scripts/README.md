@@ -137,6 +137,17 @@ export const bunChild = () => Bun.spawn(["echo", "probe"]);
 `noRestrictedGlobals` errors. The same rules run in the existing CI lint step and staged-file
 pre-commit check. Remove the probe afterwards; `child-process.ts` itself passes the lint check.
 
+## Executable build
+
+Run `bun run build:executable` from the repository root. `scripts/build-executable.ts` compiles the
+`coding-agent` executable for the machine it runs on into `dist/coding-agent`, or
+`dist\coding-agent.exe` on Windows. It accepts a dirty tree and sets no commit.
+
+The flags that compile `coding-agent` live only in that script. With them, a `.env` or `bunfig.toml`
+file in the working directory cannot configure the agent, while extension-local `node_modules` still
+resolve `package.json` `exports`, `main`, and `type`. The artifact build below and the tests of
+`packages/coding-agent` that compile an entry go through the same script.
+
 ## Evaluation artifact build
 
 A recorded TerminalBench job runs a standalone executable, not a source checkout
@@ -179,12 +190,9 @@ The manifest does not list `THIRD_PARTY_NOTICES.md`, and the adapter does not re
 bundled package whose license requires a notice to the file at the repository root, not to the
 build.
 
-Each executable needs glibc 2.17 or newer and no other runtime. Both builds use
-`--no-compile-autoload-dotenv`, `--no-compile-autoload-bunfig`, and
-`--compile-autoload-package-json`. A `.env` or `bunfig.toml` file
-in the working directory of a task therefore cannot configure the agent, while extension-local
-`node_modules` still resolve `package.json` `exports`, `main`, and `type`. The build sets the commit
-with `--define CODING_AGENT_COMMIT`, so `run.json` and `--version` both name it.
+Each executable needs glibc 2.17 or newer and no other runtime. Both builds use the compile flags of
+the [executable build](#executable-build). The build sets the commit with
+`--define CODING_AGENT_COMMIT`, so `run.json` and `--version` both name it.
 
 `artifact-manifest.json` has this shape:
 

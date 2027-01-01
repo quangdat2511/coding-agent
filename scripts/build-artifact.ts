@@ -10,6 +10,7 @@ import { PROVIDER_CREDENTIAL_ENV_VARS, readEnvCredential } from "@coding-agent/a
 // build reads these two modules from its source. Both are production code that the CLI runs.
 import { checkAncestorCredentials } from "../packages/coding-agent/src/ancestor-credentials.ts";
 import { formatVersion } from "../packages/coding-agent/src/build-info.ts";
+import { compileCommand } from "./build-executable.ts";
 
 export const MANIFEST_FILE = "artifact-manifest.json";
 
@@ -37,15 +38,6 @@ export const TARGETS = [
 ] as const;
 
 export type Target = (typeof TARGETS)[number];
-
-// Autoloading of `.env` and `bunfig.toml` stays off so a task's working directory cannot configure
-// the agent; `--compile-autoload-package-json` stays on so extension-local `node_modules` resolve
-// `package.json` `exports`/`main`/`type` (ADR 0005 §2, ADR 0011 §2.3).
-export const AUTOLOAD_FLAGS = [
-  "--no-compile-autoload-dotenv",
-  "--no-compile-autoload-bunfig",
-  "--compile-autoload-package-json",
-] as const;
 
 const repoRoot = resolve(import.meta.dir, "..");
 const packageRoot = join(repoRoot, "packages", "coding-agent");
@@ -347,18 +339,11 @@ async function main(argv: readonly string[]): Promise<number> {
       const outfile = join(outDir, file);
       process.stderr.write(`build-artifact: building ${file} for ${target}\n`);
       const build = await spawnAndCollect(
-        [
-          process.execPath,
-          "build",
-          entry,
-          "--compile",
+        compileCommand(entry, outfile, [
           `--target=${target}`,
-          ...AUTOLOAD_FLAGS,
           "--define",
           `CODING_AGENT_COMMIT=${JSON.stringify(commit)}`,
-          "--outfile",
-          outfile,
-        ],
+        ]),
         repoRoot,
       );
       return { file, target, outfile, build };

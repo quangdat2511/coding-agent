@@ -14,6 +14,7 @@ import {
 import { noModeBits, noSignalHandlers, onWindows, symlinksDisallowed } from "./support/platform.ts";
 import {
   bunLikeShebang,
+  compileExecutable,
   firstLine,
   runProcess,
   startProcess,
@@ -52,31 +53,13 @@ const hangAgentRunFactory = join(import.meta.dir, "support", "hang-agent-run-fac
 // Windows cannot start a file by its shebang or mode bits, so there the bin runs under this Bun.
 const command = onWindows ? [...bunLikeShebang, bin] : [bin];
 
-// The autoload flags of ADR 0005 §2, built for this host rather than the evaluation targets.
-async function compileExecutable(
-  directory: string,
-  extraFlags: readonly string[] = [],
-): Promise<string[]> {
-  const outfile = join(directory, onWindows ? "coding-agent.exe" : "coding-agent");
-  const build = await runProcess([
-    process.execPath,
-    "build",
-    bin,
-    "--compile",
-    "--no-compile-autoload-dotenv",
-    "--no-compile-autoload-bunfig",
-    "--compile-autoload-package-json",
-    ...extraFlags,
-    "--outfile",
-    outfile,
-  ]);
-  if (build.exitCode !== 0) throw new Error(`bun build --compile failed:\n${build.stderr}`);
-  return [outfile];
-}
+const compileCli = async (directory: string, flags?: readonly string[]): Promise<string[]> => [
+  await compileExecutable(bin, join(directory, "coding-agent"), flags),
+];
 
 const launchPaths = [
   ...(onWindows ? [] : [{ name: "the bin entry", launch: async () => [bin] }]),
-  { name: "the compiled executable", launch: compileExecutable },
+  { name: "the compiled executable", launch: compileCli },
 ];
 
 const required = [
@@ -262,10 +245,7 @@ describe("the coding-agent executable", () => {
 
   it("prints the commit that the build defines with --version", async () => {
     await withTemporaryDirectory(async (directory) => {
-      const command = await compileExecutable(directory, [
-        "--define",
-        'CODING_AGENT_COMMIT="0123abc"',
-      ]);
+      const command = await compileCli(directory, ["--define", 'CODING_AGENT_COMMIT="0123abc"']);
       const result = await runProcess([...command, "--version"], { cwd: directory });
       expect(result).toMatchObject({
         exitCode: 0,
@@ -1057,7 +1037,7 @@ describe("extension CLI startup", () => {
             }),
         });
         try {
-          const executable = await compileExecutable(directory);
+          const executable = await compileCli(directory);
           const compiled = await runProcess(
             [
               ...executable,
