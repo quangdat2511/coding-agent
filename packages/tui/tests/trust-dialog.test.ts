@@ -86,7 +86,7 @@ describe("the Trust dialog", () => {
         "    +2 more",
         "  Repository Settings File",
         "    .coding-agent/settings.json",
-        "Skills, Prompt Templates and AGENTS.md load either way.",
+        "Standalone Skills, Prompt Templates and AGENTS.md load either way.",
         "",
         "  Trust — load them now and remember for this folder",
         "  Trust this session only — load them now, ask again next time",
@@ -126,8 +126,8 @@ describe("the Trust dialog", () => {
       "  Extensions",
       "    .coding-agent/extensions/deploy-to-sta",
       "    ging.ts",
-      "Skills, Prompt Templates and AGENTS.md",
-      "load either way.",
+      "Standalone Skills, Prompt Templates and",
+      "AGENTS.md load either way.",
       "",
       "  Trust",
       "  Trust this session only",
@@ -160,7 +160,7 @@ describe("the Trust dialog", () => {
     expect(viewport(terminal)).toEqual([
       "   Repository Settings File",
       "     .coding-agent/settings.json",
-      " Skills, Prompt Templates and AGENTS.md load either way.",
+      " Standalone Skills, Prompt Templates and AGENTS.md load either way.",
       " Rows 8-10 of 10 · PageUp/PageDown scroll",
       ...options,
     ]);

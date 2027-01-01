@@ -46,11 +46,11 @@ export function resolveSetting(
 ): ResolveResult {
   const segments = keySegments(descriptor.key);
   const env = checkVariable(descriptor, tiers.env);
-  const global = checkValue(descriptor, readPath(tiers.global, segments));
+  const global = checkValue(descriptor, readPath(tiers.global, segments), "global");
   const repo =
     descriptor.globalOnly || tiers.repo === undefined
       ? ABSENT
-      : checkValue(descriptor, readPath(tiers.repo, segments));
+      : checkValue(descriptor, readPath(tiers.repo, segments), "repo");
 
   const [source, selected]: readonly [SettingSource, unknown] =
     env.state === "valid"
@@ -130,9 +130,13 @@ function checkVariable(
     : { state: "invalid", rule: validation.rule };
 }
 
-function checkValue(descriptor: SettingKeyDescriptor, value: unknown): TierCheck {
+function checkValue(
+  descriptor: SettingKeyDescriptor,
+  value: unknown,
+  scope: SettingScope,
+): TierCheck {
   if (value === undefined) return ABSENT;
-  const validation = descriptor.validate(value);
+  const validation = descriptor.validate(value, scope);
   if (value === null || value === NOT_AN_OBJECT) {
     const fallbackRule = value === null ? "must not be null" : "must be inside an object";
     return { state: "invalid", rule: validation.ok ? fallbackRule : validation.rule };

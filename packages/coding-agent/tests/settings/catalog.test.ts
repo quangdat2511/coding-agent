@@ -34,6 +34,7 @@ describe("Stage 4 settings catalog", () => {
       { id: "models", title: "Models", parentObjectKey: undefined },
       { id: "project-trust", title: "Project Trust", parentObjectKey: undefined },
       { id: "tools", title: "Tools", parentObjectKey: undefined },
+      { id: "packages", title: "Packages", parentObjectKey: undefined },
       { id: "telemetry", title: "Telemetry", parentObjectKey: undefined },
     ]);
   });
@@ -200,6 +201,15 @@ describe("Stage 4 settings catalog", () => {
         headlessRelevant: false,
         envVar: undefined,
         applies: "next_run",
+        kind: "readonly",
+      },
+      {
+        key: "packages",
+        defaultValue: [],
+        globalOnly: false,
+        headlessRelevant: false,
+        envVar: undefined,
+        applies: "next_startup",
         kind: "readonly",
       },
       {
@@ -673,9 +683,11 @@ describe("Stage 4 typed Effective Settings", () => {
       enableInstallTelemetry: false,
       enableLocalTelemetryTrace: true,
       defaultTools: ["-bash", "+powershell"],
+      packages: ["npm:a"],
     });
     const settings = manager.getSettings() as unknown as Readonly<Record<string, unknown>>;
-    for (const { key } of keysOf()) {
+    // `packages` is read for each file by `getPackages()`, never as one Effective Setting.
+    for (const { key } of keysOf().filter(({ key }) => key !== "packages")) {
       expect({ key, source: manager.inspect(key).source }).toEqual({ key, source: "global" });
       expect({ key, value: readPath(settings, keySegments(key)) }).toEqual({
         key,

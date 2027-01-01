@@ -25,6 +25,7 @@ import {
   SCOPED_MODELS_SETTING,
   type ScopedModel,
 } from "../model-settings.ts";
+import { PACKAGES_SECTION } from "../packages/settings.ts";
 import type { PromptQueueMode } from "../prompt-queue.ts";
 import {
   DEFAULT_PROMPT_QUEUE_MODE,
@@ -66,10 +67,12 @@ export const SETTINGS_CATALOG: readonly SettingsSectionDescriptor[] = [
   MODELS_SECTION,
   PROJECT_TRUST_SECTION,
   TOOLS_SECTION,
+  PACKAGES_SECTION,
   TELEMETRY_SECTION,
 ];
 
-// Effective Settings with the type of each key in the catalog.
+// Effective Settings with the type of each key in the catalog, except `packages`, which
+// `SettingsManager.getPackages()` reads for each file.
 export interface EffectiveSettings {
   readonly cacheWarming: CacheWarmingMode;
   readonly notices: { readonly cacheWarming: boolean };

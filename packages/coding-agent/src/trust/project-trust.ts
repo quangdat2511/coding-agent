@@ -6,7 +6,7 @@ import { type SavedTrust, type TrustStore, trustKeyOf } from "./store.ts";
 // Other features register their own Gated Resource before the first resolve, and Group 2 builds
 // on `GatedResource`, so keep that type stable.
 
-export type GatedResourceId = "extensions" | "settings" | (string & {});
+export type GatedResourceId = "extensions" | "settings" | "packages" | (string & {});
 
 export interface GatedResource {
   readonly id: GatedResourceId;

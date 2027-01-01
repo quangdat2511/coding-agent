@@ -83,8 +83,9 @@ together exit 2. Each `--trust-repo-*` flag trusts only its own resource, and ne
 other.
 
 Project Trust ([ADR 0020](../../docs/adr/0020-project-trust.md), `src/trust/`) decides whether the
-repository's Gated Resources load: the repository Extensions, the Repository Settings File and the
-Repository [MCP Configuration File](#mcp-servers).
+repository's Gated Resources load: the repository Extensions, the Repository Settings File, the
+repository [Packages](#settings-files) and the Repository [MCP Configuration File](#mcp-servers).
+Repository Packages need full Project Trust: no `--trust-repo-*` flag allows them.
 The first rule that matches decides: `--no-trust-project`, `--trust-project`, a `--trust-repo-*` flag
 for its own resource, the decision saved in `<CODING_AGENT_HOME>/trust.json` for the Repository
 Root, and then `defaultProjectTrust` from the Global Settings File. Under `--worktree`, the decision
@@ -772,6 +773,7 @@ files. Together these resolved values form the Effective Settings.
 | `defaultModel` | a Model Reference | none | | yes | at the next start |
 | `defaultThinkingLevel` | `off`, `low`, `medium`, `high`, `max` | none | | yes | at the next Session opening without a Model Turn |
 | `scopedModels` | Model References, or objects with `model` and `thinkingLevel` | `[]` | | yes | at once |
+| `packages` | Package Sources, or objects with `source` and optional `autoload`, `extensions`, `skills`, `prompts` | `[]` | | yes | at the next start or `/reload` |
 | `defaultProjectTrust` | `ask`, `always`, `never` | `ask` | | no | at the next start or `/reload` |
 | `defaultTools` | Built-in Tool names, or a list of `+name` and `-name` entries | `read`, `grep`, `find`, `ls`, `write`, `edit`, `bash` | | yes | after loading Settings Files |
 | `enableInstallTelemetry` | boolean | `true` | `CODING_AGENT_TELEMETRY` | no | in the next Agent Run |
@@ -790,6 +792,12 @@ A Scoped Model that cannot be used now stays in the list and is skipped. One sta
 position, the entries that are not valid, are not a known model, name more than one model or repeat an
 earlier entry. `/reload` checks the entries again, so an entry works once its Extension registers the
 model. While that model is gone, the entry never moves to another provider's model. `scopedModels` never chooses the model that a Session starts with.
+
+`packages` lists the Packages to load ([ADR 0030](../../docs/adr/0030-package-manager.md)). Coding Agent
+does not install or load them yet. Both files apply together, so their lists are read apart, not
+merged. An entry that is not valid is skipped, and one notice for each file names the skipped
+positions. `autoload: false` is valid only in the Repository Settings File. Extensions cannot read
+the setting.
 
 `defaultProjectTrust` decides for a repository that has no flag and no saved decision. With `ask`,
 the repository stays untrusted until you answer the [Trust dialog](#running-interactively).
@@ -823,8 +831,8 @@ goes on. After you repair the file, the next `/reload` reads it and writes to it
 
 `/settings` shows each setting with its value in every tier, and works during an Agent Run too. It
 changes a setting in the Global Settings File, or in a trusted Repository Settings File if the
-Repository column says yes. The last column says when a change takes effect. `scopedModels` is
-read-only there: edit it in the file. A change that a variable or the Repository Settings File still
+Repository column says yes. The last column says when a change takes effect. `scopedModels` and
+`packages` are read-only there: edit them in the file. A change that a variable or the Repository Settings File still
 overrides is saved, and the view says what overrides it. A change to a file that Coding Agent could
 not load applies until Quit, but the file stays as it is. If a write fails for another reason, such
 as a missing permission, the setting goes back to its last saved value. The TUI reads and changes
