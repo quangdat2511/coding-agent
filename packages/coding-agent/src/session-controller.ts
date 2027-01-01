@@ -747,7 +747,15 @@ export interface SessionController {
   // leaves the running Extension Commands alone, so that a command can cancel a run and go on.
   // False when no run is active or the cancel was not accepted.
   cancelRunForExtension(): Promise<boolean>;
+  // Resolves once the handler of the Extension Command `commandId`, which a `session.submit` reply
+  // named, has ended. It is not an Action: One-shot mode reads it for its exit code (ADR 0026 §5).
+  // Undefined for an id that this controller never issued.
+  extensionCommandEnd(commandId: string): Promise<ExtensionCommandEnd> | undefined;
 }
+
+// How an Extension Command ended: "failed" when its handler threw, "cancelled" when its signal was
+// aborted first.
+export type ExtensionCommandEnd = "succeeded" | "failed" | "cancelled";
 
 export type SessionNoticeInput = string | { readonly text: string; readonly tone?: ExtensionTone };
 
@@ -1438,6 +1446,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
     { readonly shown: RunningExtensionCommand; readonly abort: AbortController }
   >();
   let commandCount = 0;
+  // How each Extension Command of this controller ended, by id, once its handler ends.
+  const commandEnds = new Map<string, Promise<ExtensionCommandEnd>>();
   // The `idle` of the last state published, so that a change that publishes nothing else still
   // reaches the Clients.
   let shownIdle: boolean | undefined;
@@ -2781,27 +2791,30 @@ export function createSessionController(options: SessionControllerOptions): Sess
       abort,
     });
     publishState();
-    void Promise.resolve()
+    const ended = Promise.resolve()
       .then(() => options.extensions?.dispatchCommand?.(invocation))
       .then(
-        (end) => {
+        (end): ExtensionCommandEnd => {
           // A command that the person cancelled did not fail. Otherwise this is the same row as
           // the Extension diagnostic that the TUI showed before.
-          if (end?.ok === false && !abort.signal.aborted) {
-            notify(`[${invocation.extensionId}] ${end.message}`);
-          }
+          if (end?.ok !== false) return "succeeded";
+          if (abort.signal.aborted) return "cancelled";
+          notify(`[${invocation.extensionId}] ${end.message}`);
+          return "failed";
         },
-        (error: unknown) => {
+        (error: unknown): ExtensionCommandEnd => {
           notify(
             `Extension "${invocation.extensionId}" command "/${invocation.invokedName}" failed: ${messageOf(error)}`,
             "error",
           );
+          return "failed";
         },
       )
       .finally(() => {
         runningCommands.delete(id);
         publishState();
       });
+    commandEnds.set(id, ended);
     return id;
   }
 
@@ -4663,5 +4676,6 @@ export function createSessionController(options: SessionControllerOptions): Sess
     cacheWarmingStatus: () => cacheWarmer.status,
     commandActions,
     cancelRunForExtension,
+    extensionCommandEnd: (commandId) => commandEnds.get(commandId),
   };
 }

@@ -130,7 +130,8 @@ ignoring Settings Files; rejected under `--profile terminalbench`),
   `run.json`, `events.jsonl` or `result.json`. It saves a [Session file](#session-files) instead.
 - **No `--profile`.** It runs the `default` Run Limits.
 - **A terminal is required.** Without one on both standard input and output it exits 2 and points to
-  `coding-agent run`.
+  One-shot mode, `coding-agent -p "<prompt>"`, which runs one prompt without the TUI
+  ([ADR 0026 §1](../../docs/adr/0026-one-shot-mode.md)).
 
 The interactive path keeps one Session for as long as it runs. Each Coding Task opens a new Agent
 Run over the Session's Transcript, so the model sees the earlier Coding Tasks, its work on them and
@@ -1206,7 +1207,8 @@ asks `confirm` blocks, `notify` goes to standard error, and working messages, st
 shortcuts, and renderers do nothing.
 
 `ctx.hasUI` says only whether the Client can answer dialogs. It is always `true` in the Full-screen
-TUI, and under `coding-agent rpc` the program says it in `initialize`. When the Client cannot answer, each dialog gets its no-answer value at once, and `input` hooks
+TUI and always `false` in One-shot mode (`coding-agent -p`), and under `coding-agent rpc` the program
+says it in `initialize`. When the Client cannot answer, each dialog gets its no-answer value at once, and `input` hooks
 and Extension Commands still run. Only `coding-agent run` never runs them.
 
 ### Extension state and reload
@@ -1230,7 +1232,8 @@ says.
 
 ## MCP Servers
 
-The Full-screen TUI and `coding-agent rpc` connect to Model Context Protocol servers and offer their
+The Full-screen TUI, One-shot mode (`coding-agent -p`) and `coding-agent rpc` connect to Model
+Context Protocol servers and offer their
 tools to the model ([ADR 0021](../../docs/adr/0021-mcp.md)). The Built-in Extension `builtin:mcp` in
 `src/mcp/extension.ts` does this. `coding-agent run` never reads an MCP Configuration File.
 

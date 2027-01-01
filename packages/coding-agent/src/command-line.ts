@@ -17,6 +17,13 @@ import {
 } from "./interactive-args.ts";
 import { MODELS_COMMAND, MODELS_USAGE, type ModelsArgs, parseModelsArgs } from "./models-args.ts";
 import {
+  allowWithoutPrint,
+  asksForOneShot,
+  ONE_SHOT_USAGE,
+  type OneShotArgs,
+  parseOneShotArgs,
+} from "./one-shot-args.ts";
+import {
   PACKAGES_COMMAND,
   PACKAGES_USAGE,
   type PackagesArgs,
@@ -40,6 +47,7 @@ export type ParseCommandLineResult =
   | { readonly ok: true; readonly command: "run"; readonly args: RunArgs }
   | { readonly ok: true; readonly command: "interactive"; readonly args: InteractiveArgs }
   | { readonly ok: true; readonly command: "rpc"; readonly args: RpcArgs }
+  | { readonly ok: true; readonly command: "one-shot"; readonly args: OneShotArgs }
   | { readonly ok: true; readonly command: "sessions"; readonly args: SessionsArgs }
   | { readonly ok: true; readonly command: "export"; readonly args: ExportArgs }
   | { readonly ok: true; readonly command: "bug-report"; readonly args: BugReportArgs }
@@ -49,7 +57,7 @@ export type ParseCommandLineResult =
   | { readonly ok: true; readonly command: "help"; readonly usage: string }
   | CommandLineError;
 
-export const COMMAND_LINE_USAGE = `${INTERACTIVE_USAGE}\n\n${RPC_USAGE}\n\n${USAGE}\n\n${SESSIONS_USAGE}\n\n${EXPORT_USAGE}\n\n${BUG_REPORT_USAGE}\n\n${MODELS_USAGE}\n\n${AUTH_USAGE}\n\n${PACKAGES_USAGE}`;
+export const COMMAND_LINE_USAGE = `${INTERACTIVE_USAGE}\n\n${ONE_SHOT_USAGE}\n\n${RPC_USAGE}\n\n${USAGE}\n\n${SESSIONS_USAGE}\n\n${EXPORT_USAGE}\n\n${BUG_REPORT_USAGE}\n\n${MODELS_USAGE}\n\n${AUTH_USAGE}\n\n${PACKAGES_USAGE}`;
 
 export function parseCommandLine(
   argv: readonly string[],
@@ -58,6 +66,15 @@ export function parseCommandLine(
 ): ParseCommandLineResult {
   const [first, ...rest] = argv;
   if (first === undefined || first.startsWith("-")) {
+    // `-p` can come after other flags, and a value never starts with "-" (ADR 0026 §1).
+    if (asksForOneShot(argv)) {
+      const parsed = parseOneShotArgs(argv, cwd, platform);
+      return parsed.ok
+        ? { ok: true, command: "one-shot", args: parsed.args }
+        : { ...parsed, usage: ONE_SHOT_USAGE };
+    }
+    const allowAlone = allowWithoutPrint(argv);
+    if (allowAlone !== undefined) return { ...allowAlone, usage: ONE_SHOT_USAGE };
     const parsed = parseInteractiveArgs(argv, cwd, platform);
     return parsed.ok
       ? { ok: true, command: "interactive", args: parsed.args }

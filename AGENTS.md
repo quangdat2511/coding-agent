@@ -13,11 +13,12 @@ Verification, Safety, and Memory, and is designed to be language-agnostic (relie
 LLM's code understanding rather than per-language parsers).
 
 The codebase is a working Bun/TypeScript monorepo of five packages: the `coding-agent` executable
-runs a Full-screen TUI, a headless `coding-agent run` command and `coding-agent rpc`, through which
-another program drives one Session, with seven default Built-in Tools
+runs a Full-screen TUI, a headless `coding-agent run` command, One-shot mode (`coding-agent -p`),
+which runs one prompt in a saved Session, and `coding-agent rpc`, through which another program
+drives one Session, with seven default Built-in Tools
 (`read`, `grep`, `find`, `ls`, `write`, `edit`, `bash`) plus opt-in Windows `powershell`, saved
 Sessions, Worktrees and TypeScript Extensions. The
-Full-screen TUI and `rpc` also connect to MCP Servers, which `run` never does. Context Intelligence is so far
+Full-screen TUI, `-p` and `rpc` also connect to MCP Servers, which `run` never does. Context Intelligence is so far
 Project Instructions plus on-demand reads: there is no embedding, retrieval or LSP support.
 
 ### Reference architecture: Pi

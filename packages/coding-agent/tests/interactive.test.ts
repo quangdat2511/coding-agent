@@ -5737,7 +5737,7 @@ describe("refusing to start", () => {
 
     expect(await run.exited).toBe(2);
     expect(run.stderr.join("")).toContain("needs a terminal");
-    expect(run.stderr.join("")).toContain("coding-agent run");
+    expect(run.stderr.join("")).toContain('coding-agent -p "<prompt>"');
     expect(run.tui.mounted()).toBe(false);
   });
 });

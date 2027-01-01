@@ -464,12 +464,12 @@ describe("the coding-agent executable on the interactive path", () => {
     15_000,
   );
 
-  it("exits 2 and points to coding-agent run when its output is not a terminal", async () => {
+  it("exits 2 and points to coding-agent -p when its output is not a terminal", async () => {
     const { exitCode, stdout, stderr } = await run(provider, { GOOGLE_API_KEY: secret });
 
     expect(exitCode).toBe(2);
     expect(firstLine(stderr)).toContain("needs a terminal");
-    expect(firstLine(stderr)).toContain("coding-agent run");
+    expect(firstLine(stderr)).toContain('coding-agent -p "<prompt>"');
     expect(stdout).toBe("");
     expect(stderr).not.toContain(secret);
   });

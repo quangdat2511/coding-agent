@@ -1,6 +1,6 @@
 #!/usr/bin/env -S bun --no-env-file --config=/dev/null --no-install
-// Usage errors are decided before any configuration I/O. Headless `run`, the interactive entry point
-// and `rpc` open Agent Runs. `sessions`, `export` and `models` dispatch to separate CLI commands.
+// Usage errors are decided before any configuration I/O. Headless `run`, the interactive entry point,
+// One-shot mode (`-p`) and `rpc` open Agent Runs. `sessions`, `export` and `models` dispatch to separate CLI commands.
 import { resolve } from "node:path";
 import { isatty } from "node:tty";
 import { errnoOf } from "@coding-agent/tools";
@@ -114,7 +114,8 @@ async function main(
     return 0;
   }
   // Cover interactive startup too, including a stall before the TUI can accept input.
-  const savesSession = parsed.command === "interactive" || parsed.command === "rpc";
+  const savesSession =
+    parsed.command === "interactive" || parsed.command === "rpc" || parsed.command === "one-shot";
   if (savesSession) sessionCancellation = listenForCancellation(true, boundary.force);
   if (parsed.command === "interactive") {
     // Bun can deliver SIGHUP before a failed write, then throw a code-less errno 5 from
@@ -339,6 +340,22 @@ async function main(
           signal: cancellation.signal,
           isTerminal: Boolean(process.stdin.isTTY && process.stdout.isTTY),
           boundary: boundary.tui,
+        },
+        providerDirectory,
+      );
+    }
+    if (parsed.command === "one-shot") {
+      const { runOneShot } = await import("./one-shot.ts");
+      return await runOneShot(
+        {
+          args: parsed.args,
+          cwd,
+          env,
+          stdout: stdout.write,
+          stderr: stderr.write,
+          launcher: children.launcher,
+          signal: cancellation.signal,
+          progress: process.stderr.isTTY === true,
         },
         providerDirectory,
       );
