@@ -30,6 +30,12 @@ _Avoid_: Enabled model, model allowlist, favorite model, model scope
 The person's own file of model declarations: Custom Providers, and changes to the models of built-in Model Providers. It is read once when Coding Agent starts, it is separate from the Settings File, and a repository never supplies one. If any part of it is invalid, none of it is used.
 _Avoid_: models.json, model config, custom models file
 
+<!-- Amendment (CDA-695) -->
+
+**Model Cache**:
+The local persistent cache under `<CODING_AGENT_HOME>` holding runtime-fetched model entries and freshness metadata across runs, used to restore known models offline and never downgrading a newer bundled Model Catalog. A repository never supplies one.
+_Avoid_: models-cache.json, models store, catalog cache, remote catalog
+
 <!-- Amendment (CDA-374, CDA-381, CDA-421) -->
 
 **Credentials File**:
@@ -418,11 +424,14 @@ in the Session file, included in the Transcript and Compaction, and optionally d
 Session view.
 _Avoid_: Custom message, Extension Entry, system note
 
+<!-- Amendment (CDA-695) -->
+
 **Extension Reload**:
 The runtime operation (`/reload`) that reloads Settings Files, shuts down active Extensions,
 invalidates stale handles, clears module caches, reloads Extensions into a fresh Extension Runner,
-and reloads Skills (`Skill Catalog` and `read_skill`), Prompt Templates and the Keybindings File
-without ending the Session.
+restores the Model Cache and starts a background Catalog Refresh when online, and reloads Skills
+(`Skill Catalog` and `read_skill`), Prompt Templates and the Keybindings File without ending the
+Session.
 _Avoid_: Resume, restart, refresh
 
 **Extension Shortcut**:

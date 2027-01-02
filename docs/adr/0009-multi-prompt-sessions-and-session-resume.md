@@ -2537,6 +2537,31 @@ On 2026-12-31, [CDA-624](https://datn-fit-hcmus.atlassian.net/browse/CDA-624) am
   Compaction is shown, also when a command started the compaction, and a command that waits for
   the compaction to end would otherwise start an Agent Run after it.
 
+On 2027-01-02, [Wayfinder: Dynamic Model Catalog and Runtime Refresh](https://datn-fit-hcmus.atlassian.net/browse/CDA-686) ([ADR 0032](./0032-dynamic-model-catalog-and-runtime-refresh.md), [CDA-695](https://datn-fit-hcmus.atlassian.net/browse/CDA-695)) amended this record:
+
+- **`coding-agent models --refresh` and `--offline`** (§9.1, §9.5): `coding-agent models` restores
+  the **Model Cache** by default (offline/read-only) and adds opt-in synchronous `--refresh`
+  (scoped to `--provider <id>` when supplied) plus `--offline`; `--refresh` under `--offline` or
+  `CODING_AGENT_OFFLINE` and unknown `--provider` exit `2` before network I/O, while online network
+  failures or corrupt-cache recovery warn and exit `0` with fallback models; `--json` stays
+  `schemaVersion: 1` with an additive top-level `refresh` summary when `--refresh` is passed.
+- **Dynamic Models File composition and relaxed diagnostics** (§9.5): `catalog_model` (`models[]`
+  shadowing a catalog id) and `unknown_model` (dormant `modelOverrides`) become non-blocking
+  `"models"` **Resource Diagnostics** across all modes (including headless `coding-agent run`),
+  while declaring the same `modelId` in both `models[]` and `modelOverrides` stays a parse-time
+  `declaration_error` and post-refresh `checkComposedModel` override conflicts are isolated per
+  override.
+- **Session lifecycle, `model.refresh`, and live TUI updates** (§7.2, §7.3, §8.1, §8.5, §9.5):
+  `openSession` runs two-stage awaited Phase 1 **Model Cache** restore (5s) + background TTL-gated
+  Phase 2 refresh (15s/20s, aborted on `close()`, skipped under `--offline` /
+  `CODING_AGENT_OFFLINE`) with a targeted 15s cold-miss `--model` fallback on online non-`run`
+  starts; `projectDirectory` immediately syncs idle `session.contextWindow` and
+  `carryThinkingLevel`; **Session Controller** adds `model.refresh`, `ControllerState.directoryRevision`,
+  and optional `catalogRefreshing` (never changing `idle`); `/model` and `/scoped-models` show
+  inline header refresh status, re-query on `directoryRevision` preserving search/cursor, and
+  trigger `model.refresh` via `ctrl+r`; `/reload` stays quiet while its `/help` copy adds the
+  **Models File**. See ADR 0032 §§3–5.
+
 ## Considered options
 
 - **A `steer` command that pushes Steers into the Agent Run**, as the proposal named it. A pushed

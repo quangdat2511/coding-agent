@@ -1897,6 +1897,22 @@ On 2027-01-01, [CDA-626](https://datn-fit-hcmus.atlassian.net/browse/CDA-626) am
   covers it, and `check:runtime-imports` bundles `./login-choice` and the auth path and fails when
   either imports `ink`, `react` or the main `@coding-agent/tui` entry.
 
+On 2027-01-02, [Wayfinder: Dynamic Model Catalog and Runtime Refresh](https://datn-fit-hcmus.atlassian.net/browse/CDA-686) ([ADR 0032](./0032-dynamic-model-catalog-and-runtime-refresh.md), [CDA-695](https://datn-fit-hcmus.atlassian.net/browse/CDA-695)) amended this record:
+
+- **AI catalog refresh contracts and stateless helpers** (§2): `@coding-agent/ai` exports the
+  refresh contract types (`ModelsStore`, `ModelsStoreEntry`, `ModelsSourceState`,
+  `ModelsStoreBatchUpdate`, `RefreshModelsContext`, `ModelsPublication`, `RefreshError`,
+  `RefreshResult`, and optional `Provider.refreshModels`), pure upstream mappers,
+  `catalog-overlays.json`, `catalog-manifest.json`, and stateless HTTP fetch helpers (`models.dev`
+  and OpenRouter) accepting injectable `fetch` and `AbortSignal`, while preserving zero sibling
+  dependencies, zero filesystem I/O, and zero process spawning.
+- **Coding Agent Model Cache and refresh orchestration** (§6): `@coding-agent/coding-agent` owns
+  the disk-backed **Model Cache** (`<CODING_AGENT_HOME>/models-cache.json`) and two-phase
+  credential-free **Catalog Refresh** coordinator publishing through `ProviderDirectoryOwner`.
+- **TUI refresh projection and action** (§5): `@coding-agent/tui` adds `directoryRevision`,
+  optional `catalogRefreshing`, and `model.refresh` on `TuiModel` / `TuiActions` without adding
+  any `@coding-agent/ai` or network dependencies. See ADR 0032 §§2, 4, 5.
+
 ## Consequences
 
 - `ai` tests against recorded provider fixtures with no other package present. Agent Core tests use

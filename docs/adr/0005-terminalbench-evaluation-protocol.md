@@ -1069,6 +1069,13 @@ them and decides neither.
     does not serve with HTTP 400, which §7 does not list. The status Go returns once an allowance
     window is exhausted has not been observed, and the smoke job records it (ADR 0007 §2).
 
+On 2027-01-02, [Wayfinder: Dynamic Model Catalog and Runtime Refresh](https://datn-fit-hcmus.atlassian.net/browse/CDA-686) ([ADR 0032](./0032-dynamic-model-catalog-and-runtime-refresh.md), [CDA-695](https://datn-fit-hcmus.atlassian.net/browse/CDA-695)) amended this record:
+
+- **Headless and TerminalBench Model Catalog isolation** (§5): `coding-agent run` (all profiles,
+  including `--profile terminalbench`) uses only the bundled **Model Catalog** baseline and never
+  reads `<CODING_AGENT_HOME>/models-cache.json` or performs network **Catalog Refresh** requests.
+  See ADR 0032 §4.1.
+
 ## Consequences
 
 - `coding-agent run`'s flags, exit codes, and three files become a versioned external contract. A
