@@ -271,6 +271,41 @@ describe("a handler that fails", () => {
     TEST_MS,
   );
 
+  it.each([
+    { what: "a command", prompt: "/ask" },
+    { what: "a Tool Call", prompt: "List the files" },
+  ])(
+    "is not asked the other questions of $what that the cancel closes",
+    async ({ prompt }) => {
+      await withRpcFixture(async (fixture) => {
+        const asks = `await Promise.all(["1", "2", "3"].map((title) => ctx.ui.confirm(title)));`;
+        const path = await writeExtension(
+          fixture,
+          "asks",
+          `api.registerCommand("ask", { description: "Asks", async handler(args, ctx) { ${asks} } });
+           api.on("tool_call", async (event, ctx) => { ${asks} });`,
+        );
+        fixture.model.willReply({ tool: "ls", input: {} }, { text: "Done." });
+        const asked: string[] = [];
+        await using session = await startIn(fixture, {
+          args: ["--extension", path],
+          onDialog: ({ title }) => {
+            asked.push(title);
+            return Promise.reject(broken);
+          },
+        });
+
+        expect(await thrownBy(session.prompt(prompt))).toMatchObject({
+          code: "cancelled",
+          cause: broken,
+        });
+        await eventually(() => session.state.idle, "end of the cancel");
+        expect(asked).toEqual(["1"]);
+      });
+    },
+    TEST_MS,
+  );
+
   it(
     "reports each of its errors only through the prompt, as long as the command runs",
     async () => {

@@ -76,10 +76,11 @@ async function checkAnswer(
 export function createQuestions(
   agent: AgentProcess,
   { allow = [], onApproval, onDialog }: QuestionOptions,
-  onFailure: (error: unknown) => void,
+  onFailure: (error: unknown) => Promise<void>,
 ): Questions {
   const open = new Map<string, OpenQuestion>();
   let asking: OpenQuestion | undefined;
+  let failuresUnderWay = 0;
 
   function ruleFor(toolName: string): ApprovalAnswer | undefined {
     if (allow.includes(toolName)) return { decision: "allow", decidedBy: "policy" };
@@ -159,7 +160,9 @@ export function createQuestions(
       if (signal.aborted) return;
       question.isAnswered = true;
       void question.sayNo().catch(() => undefined);
-      onFailure(error);
+      failuresUnderWay += 1;
+      await onFailure(error);
+      failuresUnderWay -= 1;
     } finally {
       if (asking === question) asking = undefined;
       askNext();
@@ -167,7 +170,8 @@ export function createQuestions(
   }
 
   function askNext(): void {
-    if (asking !== undefined) return;
+    // The cancel after a failure closes other questions too, and those are not asked.
+    if (asking !== undefined || failuresUnderWay > 0) return;
     asking = [...open.values()].find(({ isAsked }) => !isAsked);
     if (asking !== undefined) void ask(asking);
   }

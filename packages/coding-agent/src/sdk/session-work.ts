@@ -30,7 +30,8 @@ export interface SessionWork {
   /** It counts as active until a state has shown it and a later one does not. */
   expectRun(id: string): void;
   command(id: string): Command;
-  takeUnusedRouting(): readonly RpcLogEntry[];
+  routedWithoutRun(): readonly string[];
+  takeRoutingCalls(submissionId: string): readonly RpcLogEntry[];
   takeState(state: RpcState): void;
   takeEntry(entry: RpcLogEntry): void;
   forgetEnded(): void;
@@ -64,11 +65,12 @@ function endOf({ data: { result } }: RunSettled): WorkEnd {
 export function createSessionWork(): SessionWork {
   const tracked = new Map<string, TrackedWork>();
   const commands = new Map<string, Command>();
-  let routing: RpcLogEntry[] = [];
+  const routingCalls = new Map<string, RpcLogEntry[]>();
+  let routedNow: string | undefined;
 
-  function takeUnusedRouting(): RpcLogEntry[] {
-    const taken = routing;
-    routing = [];
+  function takeRoutingCalls(submissionId: string): RpcLogEntry[] {
+    const taken = routingCalls.get(submissionId) ?? [];
+    routingCalls.delete(submissionId);
     return taken;
   }
 
@@ -82,7 +84,7 @@ export function createSessionWork(): SessionWork {
       itemIds: new Set(),
       text: "",
       deniedCalls: [],
-      requests: kind === "run" ? takeUnusedRouting() : [],
+      requests: kind === "run" && routedNow !== undefined ? takeRoutingCalls(routedNow) : [],
       end: undefined,
       shown: false,
       messageId: undefined,
@@ -155,8 +157,9 @@ export function createSessionWork(): SessionWork {
       ),
     expectRun: (id) => void track("run", id),
     command,
-    takeUnusedRouting,
-    takeState({ run, compaction, extensionCommands = [] }) {
+    routedWithoutRun: () => [...routingCalls.keys()],
+    takeRoutingCalls,
+    takeState({ run, compaction, routing, extensionCommands = [] }) {
       takeCommands(extensionCommands);
       if (run !== undefined) {
         const work = track("run", run.id);
@@ -169,12 +172,15 @@ export function createSessionWork(): SessionWork {
         const hasOpened = work.shown || work.end !== undefined;
         if (hasOpened && current?.id !== work.id) work.active = false;
       }
+      routedNow = routing?.submissionId;
+      if (routedNow !== undefined && !routingCalls.has(routedNow)) routingCalls.set(routedNow, []);
     },
     takeEntry(entry) {
       if ("sequence" in entry) {
         takeRunEntry(entry);
       } else if (entry.type === "routing_call") {
-        routing.push(entry);
+        const { submissionId } = entry;
+        routingCalls.set(submissionId, [...(routingCalls.get(submissionId) ?? []), entry]);
       } else if (entry.type === "session_notice" && entry.commandId !== undefined) {
         commands.set(entry.commandId, { ...command(entry.commandId), failure: entry.text });
       } else if (entry.type === "compaction") {
@@ -191,6 +197,7 @@ export function createSessionWork(): SessionWork {
     forgetEnded() {
       for (const { id, active } of tracked.values()) if (!active) tracked.delete(id);
       for (const [id, { isRunning }] of commands) if (!isRunning) commands.delete(id);
+      routingCalls.clear();
     },
   };
 }

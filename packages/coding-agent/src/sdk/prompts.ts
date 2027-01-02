@@ -32,7 +32,7 @@ export interface Prompts {
   submit(params: SubmitParams): Promise<SubmitOutcome>;
   cancel(): Promise<void>;
   close(): Promise<void>;
-  giveUp(error: unknown): void;
+  giveUp(error: unknown): Promise<void>;
   take(update: RpcUpdate): void;
 }
 
@@ -50,6 +50,7 @@ interface Reply {
 interface Prompt {
   readonly ended: PromiseWithResolvers<PromptResult>;
   readonly cancelledIds: Set<string>;
+  routedBefore: readonly string[];
   isSent: boolean;
   isRemoving: boolean;
   isRemoved: boolean;
@@ -136,6 +137,15 @@ export function createPrompts(agent: AgentProcess, state: () => RpcState): Promp
     return state().queue.items.flatMap(({ id }) => (startedIds.includes(id) ? [id] : []));
   }
 
+  // The agent ends the routing of a prompt before it refuses that prompt.
+  function takeRoutingCallsOf(prompt: Prompt, code: CodingAgentErrorCode): readonly RpcLogEntry[] {
+    const routedNow = code === "ended" ? undefined : state().routing?.submissionId;
+    return work
+      .routedWithoutRun()
+      .filter((id) => id !== routedNow && !prompt.routedBefore.includes(id))
+      .flatMap(work.takeRoutingCalls);
+  }
+
   // A prompt that was stopped throws `cancelled`, whatever came of it.
   function fail(
     prompt: Prompt,
@@ -145,7 +155,7 @@ export function createPrompts(agent: AgentProcess, state: () => RpcState): Promp
   ): void {
     live.delete(prompt);
     const own = workOf(prompt);
-    const routing = prompt.isSent && own.length === 0 ? work.takeUnusedRouting() : [];
+    const routing = prompt.isSent && own.length === 0 ? takeRoutingCallsOf(prompt, code) : [];
     const { stop } = prompt;
     if (stop !== undefined) {
       const error = { code: "cancelled", message: stop.message };
@@ -224,8 +234,11 @@ export function createPrompts(agent: AgentProcess, state: () => RpcState): Promp
     // A Follow-up has left the Prompt Queue a moment before its run is there.
     const isMissing = startedIdsOf(prompt).some((id) => work.startedAs([id]).length === 0);
     if (isMissing && !prompt.isRemoved) {
-      if (state().idle) fail(prompt, "cancelled", TAKEN_OUT);
-      return;
+      if (!state().idle) return;
+      if (own.every(({ end }) => end?.outcome === "succeeded")) {
+        fail(prompt, "cancelled", TAKEN_OUT);
+        return;
+      }
     }
     conclude(prompt, reply, own);
   }
@@ -272,6 +285,7 @@ export function createPrompts(agent: AgentProcess, state: () => RpcState): Promp
     const sendNow = async (): Promise<void> => {
       if (!live.has(prompt)) return;
       prompt.isSent = true;
+      prompt.routedBefore = work.routedWithoutRun();
       const compactionBefore = state().compaction?.id;
       const outcome = await submitNow(params);
       const compactionId = state().compaction?.id;
@@ -323,6 +337,7 @@ export function createPrompts(agent: AgentProcess, state: () => RpcState): Promp
       const prompt: Prompt = {
         ended: Promise.withResolvers(),
         cancelledIds: new Set(),
+        routedBefore: [],
         isSent: false,
         isRemoving: false,
         isRemoved: false,
@@ -367,10 +382,10 @@ export function createPrompts(agent: AgentProcess, state: () => RpcState): Promp
       await agent.close();
     },
 
-    giveUp(cause) {
+    async giveUp(cause) {
       const stopped = stopRunning({ message: NOT_ANSWERED, cause });
-      cancelEverything().catch(ignore);
       if (stopped.length === 0) void Promise.reject(cause);
+      await cancelEverything().catch(ignore);
     },
 
     take(update) {

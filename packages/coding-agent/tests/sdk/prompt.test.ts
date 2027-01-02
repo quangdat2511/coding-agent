@@ -198,6 +198,32 @@ describe("a prompt that is a Slash Command", () => {
   );
 
   it(
+    "throws `failed` when the program takes the second message of a command out after the first failed",
+    async () => {
+      await withRpcFixture(async (fixture) => {
+        const path = await withCommand(
+          fixture,
+          `await ctx.sendUserMessage("first"); await ctx.sendUserMessage("second");`,
+        );
+        const held = heldReply();
+        fixture.model.willReply({ streamError: "The stream broke.", heldUntil: held.released });
+        await using session = await startIn(fixture, { args: ["--extension", path] });
+
+        const error = thrownBy(session.prompt("/go"));
+        await eventually(() => session.state.queue.items.length === 1, "waiting Follow-up");
+        await session.request("queue.dequeue");
+        held.release();
+        expect(await error).toMatchObject({
+          code: "failed",
+          message: expect.stringContaining("The stream broke."),
+          result: { outcome: "failed", usage: { inputTokens: expect.any(Number) } },
+        });
+      });
+    },
+    TEST_MS,
+  );
+
+  it(
     "gives two commands at once the result of their own run, or none",
     async () => {
       await withRpcFixture(async (fixture) => {
@@ -207,15 +233,18 @@ describe("a prompt that is a Slash Command", () => {
            await Bun.sleep(Number(ms));
            if (text !== "nothing") void ctx.sendUserMessage(text);`,
         );
-        fixture.model.willReply({ text: "One.", heldUntil: Bun.sleep(800) }, { text: "Two." });
+        const held = heldReply();
+        fixture.model.willReply({ text: "One.", heldUntil: held.released }, { text: "Two." });
         await using session = await startIn(fixture, { args: ["--extension", path] });
 
-        const results = await Promise.all([
+        const results = Promise.all([
           session.prompt("/go one 50"),
           session.prompt("/go nothing 400"),
           session.prompt("/go two 300"),
         ]);
-        expect(results).toMatchObject([
+        await eventually(() => session.state.queue.items.length === 1, "waiting Follow-up");
+        held.release();
+        expect(await results).toMatchObject([
           { outcome: "succeeded", text: "One.", usage: { inputTokens: 1 } },
           { outcome: "handled", text: "", usage: { inputTokens: 0 } },
           { outcome: "succeeded", text: "Two.", usage: { inputTokens: 1 } },
@@ -267,6 +296,91 @@ describe("a prompt that is a Slash Command", () => {
           code: "failed",
           message: expect.stringContaining("No summary today."),
         });
+      });
+    },
+    TEST_MS,
+  );
+});
+
+describe("a prompt on a Virtual Model", () => {
+  const withRouter = (fixture: Parameters<typeof writeExtension>[0]) =>
+    writeExtension(
+      fixture,
+      "router",
+      `api.registerCommand("go", {
+         description: "Goes",
+         async handler(args, ctx) {
+           await ctx.sendUserMessage(args);
+           await ctx.waitForIdle();
+         },
+       });
+       api.registerVirtualModels({
+         provider: "router",
+         models: [{ id: "auto", async route({ callModel, prompt }) {
+           const model = { provider: "anthropic", id: "claude-haiku-4-5" };
+           await callModel({ model, prompt });
+           if (prompt.includes("lost")) throw new Error("No model fits.");
+           await callModel({ model, prompt });
+           return model;
+         } }],
+       });`,
+    );
+
+  it(
+    "does not take the routing calls of a command when it is refused during them",
+    async () => {
+      await withRpcFixture(async (fixture) => {
+        const path = await withRouter(fixture);
+        const held = heldReply();
+        fixture.model.willReply(
+          { text: "Small." },
+          { text: "Small.", heldUntil: held.released },
+          { text: "Shipped." },
+        );
+        let routingCalls = 0;
+        await using session = await startIn(fixture, {
+          model: "router/auto",
+          args: ["--extension", path],
+          onUpdate: (update) => {
+            if (update.type === "appended" && update.entry.type === "routing_call") {
+              routingCalls += 1;
+            }
+          },
+        });
+
+        const command = session.prompt("/go ship it");
+        await eventually(() => routingCalls === 1, "first routing call");
+        expect(await thrownBy(session.prompt("Two"))).toMatchObject({
+          code: "refused",
+          result: { usage: { inputTokens: 0 } },
+        });
+        held.release();
+        expect(await command).toMatchObject({ text: "Shipped.", usage: { inputTokens: 3 } });
+      });
+    },
+    TEST_MS,
+  );
+
+  it(
+    "has the routing calls of its own start, and not those of a start before it",
+    async () => {
+      await withRpcFixture(async (fixture) => {
+        const path = await withRouter(fixture);
+        fixture.model.willReply({ text: "Small." });
+        await using session = await startIn(fixture, {
+          model: "router/auto",
+          args: ["--extension", path],
+        });
+
+        const submit = session.request("session.submit", { text: "lost one", kind: "followUp" });
+        const prompts = [" ", "lost two", "Three"].map((text) => session.prompt(text));
+        expect(await thrownBy(submit)).toMatchObject({ code: "refused" });
+        expect(await Promise.all(prompts.map(thrownBy))).toMatchObject([
+          { code: "refused", result: { usage: { inputTokens: 0 } } },
+          { code: "refused", result: { usage: { inputTokens: 1 } } },
+          undefined,
+        ]);
+        expect(await prompts[2]).toMatchObject({ usage: { inputTokens: 3 } });
       });
     },
     TEST_MS,
