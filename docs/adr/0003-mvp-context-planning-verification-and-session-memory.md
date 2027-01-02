@@ -48,6 +48,10 @@ Explicit planning is implemented at the model prompt layer rather than as a stat
 
 ### 3. Post-Change Verification Policy and Feedback Loop
 
+**Amendment (CDA-636, CDA-646).** Verification and its evidence are unchanged.
+A successful decision leads to the optional Advisor Review before settlement
+([ADR 0031](./0031-advisor-review.md)). Returned points can lead to another Verification.
+
 When a model turn completes without tool calls, Agent Core detects a `Candidate Completion` and enters the `verifying` state, invoking the injected `VerificationPolicy`:
 
 - **Automated Command Execution and Discriminated Runner Result**: In environments where a verification command is provided (via task configuration, user input, or benchmark harness), the command executes non-interactively in `repoRoot` under standard command timeout constraints. The underlying runner produces a discriminated result:
@@ -83,7 +87,7 @@ When a model turn completes without tool calls, Agent Core detects a `Candidate 
 
   The verification policy evaluates the discriminated runner result without overlapping outcomes:
   1. **Byte-Exact Output Budget**: The captured output budget is **40 KiB (40,960 UTF-8 bytes)** applied to combined stdout and stderr. It strictly reuses the dynamic head+tail split algorithm, marker, and valid UTF-8 boundary rules defined in [ADR 0001](./0001-tool-contracts-and-safety-policy.md) before recording evidence or injecting into feedback. Citing ADR-0001 directly avoids duplicating the algorithm formula while preserving both initial test execution context and final assertion failure diagnostics for model self-correction.
-  2. **Pass (`status === "completed"` with `exitCode === 0`)**: The policy returns `outcome: "succeeded"`, transitioning the Agent Run to `succeeded`.
+  2. **Pass (`status === "completed"` with `exitCode === 0`)**: The policy returns `outcome: "succeeded"`, subject to the review step above before settlement.
   3. **Test Assertion Failures (`status === "completed"` with `exitCode !== 0`, excluding launch errors)**: The command ran to completion but test assertions failed. The policy returns `outcome: "continue"`. A structured user message containing the bounded output is injected into the next Model Turn:
      ```text
      [Verification Failed]
@@ -128,6 +132,9 @@ When a model turn completes without tool calls, Agent Core detects a `Candidate 
   ```
 
 ### 4. In-Run Memory and Bounded Limits
+
+**Amendment (CDA-636, CDA-646).** The Advisor Review counts toward cost and duration,
+never `maxModelTurns`. A limit during review ends only the review (ADR 0002 §4).
 
 Memory management in the MVP is strictly bounded to one in-memory Agent Run:
 

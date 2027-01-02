@@ -293,7 +293,10 @@ a `Repository Settings File`, even when the repository is trusted:
 
 ### 3. Complete Stage 4 `#9` settings schema, precedence, new core keys, and runtime application
 
-#### 3.1 Formal 13-key Stage 4 schema
+#### 3.1 Stage 4 schema and amendments
+
+**Amendment (CDA-638).** The Scoped Models list saves the complete `scopedModels` array to
+the Global Settings File. Only the flag accepts level suffixes (ADR 0009 §9.1).
 
 The Stage 4 `#9` schema contains **only** keys backed by implemented or Stage 4 behavior (no no-op
 keys). Unknown keys are preserved verbatim on write. Explicit JSON `null` is rejected on read for
@@ -310,6 +313,8 @@ every key.
 | `retry.maxRetries` | safe integer `0..10` | `2` | Global-only | — | Read & validated (exit 2) | `next_run` |
 | `cacheWarming` | `"off" \| "streaming" \| "idle"` | `"idle"` | Global-only | `CODING_AGENT_CACHE_WARMING` | Ignored (fixed `"off"`) | `immediate` |
 | `notices.cacheWarming` | `boolean` | `false` | Repo-overridable (trusted) | `CODING_AGENT_CACHE_WARMING_NOTICES` (`true`/`1`/`false`/`0`, case-insensitive; blank = unset) | Ignored | `immediate` |
+| `advisor.model` (CDA-636) | Full physical Model Reference (ADR 0031) | Unset, off | Global-only | — | Ignored | `next_run` |
+| `advisor.thinkingLevel` (CDA-636) | Optional Thinking Level | Unset | Global-only | — | Ignored | `next_run` |
 | `scopedModels` | Ordered array of `Model Reference` strings or `{ model, thinkingLevel? }` (exact keys only, no globs, colons literal) | `[]` | Repo-overridable (trusted) | — | Ignored | `immediate` |
 | `defaultThinkingLevel` | `"off" \| "low" \| "medium" \| "high" \| "max"` | `undefined` | Repo-overridable (trusted) | — | Ignored | `immediate` |
 | `defaultModel` | Single `Model Reference` string (`hasModelReferenceSyntax`, no globs, colons literal) | `undefined` | Repo-overridable (trusted) | — | Ignored (`--model` required) | `next_startup` |
@@ -405,6 +410,10 @@ applies at startup only.
     original order with original `id`s and sets `waiting = "failed"`.
 
 #### 3.5 Precedence, env-override editing, provenance, and runtime application matrix
+
+**Amendment (CDA-638).** For Scoped Models, `--models` outranks the trusted Repository
+Settings File, which outranks the Global Settings File. The flag survives `/reload` without
+writing either file and has no role in choosing the startup model.
 
 - **Precedence**: `CLI flags > valid env override (only the 3 existing CODING_AGENT_* vars; no new
   env vars) > trusted Repository Settings File (repo-overridable keys only) > Global Settings File >
@@ -564,7 +573,7 @@ export interface SettingsSnapshot {
     `clearable` keys such as `defaultThinkingLevel`); integers (`compaction.*`, `retry.maxRetries`)
     and `defaultModel` (`Model Reference`) open an inline edit buffer with `Enter` save / `Esc`
     cancel and value-free validation errors; `scopedModels` displays read-only with its configured
-    entries and directs users to `settings.json` / `#17`.
+    entries and points to `/scoped-models` for editing (CDA-638).
   - **Fixed modal keybindings**: mirroring `Approval overlay`, `Extension Dialog`, and
     `Slash-command autocomplete`, `/settings` modal keys stay fixed outside `keybindings.json`
     (Group 3 `#17`).
@@ -981,7 +990,7 @@ On 2026-12-30, [Wayfinder: Stage 6 Group 2, Package manager](https://datn-fit-hc
   `packages/tui/CONTEXT.md`, `packages/agent-core/CONTEXT.md`, and root `CONTEXT-MAP.md` require no
   changes.
 - **Accepted costs**: `defaultModel` changes take effect on next startup rather than mid-`Session`;
-  `scopedModels` remains read-only in `/settings` (editable in `settings.json`); `isProjectTrusted()`
+  `scopedModels` remains read-only in `/settings` (editable through `/scoped-models`, §4.3); `isProjectTrusted()`
   and `project_trust` wait for Stage 5 `#16 Project trust`.
 - Implementation tickets for Stage 4 `#9 Settings` can now be cut directly from §§1–5 without
   further design ambiguity.

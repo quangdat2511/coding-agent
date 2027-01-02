@@ -16,7 +16,7 @@ route, or CLI impersonation is added.
 | --- | --- | --- | --- | --- |
 | `openrouter` | PKCE (`S256`) with loopback callback and pasted URL/code | `permanent` | no | enabled (`CDA-377`) |
 | `xai` | RFC 8628 device code (`xai-device`) | `expiring` | yes | disabled (gated, `CDA-386`) |
-| `openai` | "Sign in with ChatGPT" PKCE (`openai-pkce`) | `expiring` | yes | disabled (gated: Responses API scope, participating apps only) |
+| `openai` | "Sign in with ChatGPT" PKCE (`openai-pkce`) | `expiring` | yes | dynamic registration, disabled pending [release checks](../adr/0024-login-storage.md) (CDA-634, CDA-645) |
 | `anthropic` | Claude Pro/Max PKCE | `expiring` | yes | refused (impersonates Claude Code; disallowed for third-party apps) |
 | `google`, `opencode` | none | n/a | n/a | Environment Credential only (`opencode` keeps its provider-level subscription marker) |
 

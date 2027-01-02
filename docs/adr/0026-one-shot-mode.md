@@ -29,9 +29,13 @@ and telemetry (ADR 0025 §§7.3 to 7.5) and MCP Servers (ADR 0025 §8).
 
 ### 1. The command
 
+**Amendment (CDA-636, CDA-646).** Use the global Advisor settings (ADR 0031). Keep
+stdout for the answer and send verdict, points and cost to stderr. With `--json` the review
+appears in Session log entries and `result` includes its cost.
+
 - `coding-agent -p "<prompt>"`, long form `--print`. The prompt comes right after `-p`. A second one
   is a usage error.
-- It takes every flag of the TUI except `--resume`, and adds `--allow` (§3) and `--json` (§4.3).
+- It takes every flag of the TUI except `--resume` and `--models` (CDA-638, usage error, exit 2), and adds `--allow` (§3) and `--json` (§4.3).
 - Without a terminal and without `-p`, `coding-agent` still exits 2, and the message points to `-p`.
 
 ### 2. Standard input

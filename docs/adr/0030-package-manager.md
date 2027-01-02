@@ -485,19 +485,21 @@ with `temporary` (`--package`) ahead of auto-discovery for Skills and Prompt Tem
 
 #### 4.4 `/reload` Sequence and Package Store Module Cache Eviction
 
-`SessionController` executes `/reload` in this fixed order:
+**Amendment (CDA-637).** `SessionController` executes `/reload` in this fixed order.
+`extensions.cancelReload` stops only step 4. It leaves the published Models File in place.
 
 1. `reloadSettings()` (re-reads Global and trusted Repository `Settings File`s and current
    `Project Trust`).
-2. `reloadCredentials()`.
-3. `PackageManager.resolve({ mode: "reload", signal })` (auto-installs missing or
+2. Re-read and publish the Models File (ADR 0011 §2.7).
+3. `reloadCredentials()`.
+4. `PackageManager.resolve({ mode: "reload", signal })` (auto-installs missing or
    `.update-incomplete` packages when online, fail-open per package; refreshes unpinned, branch, or
    tag `--package` sources with cache fallback; returns fresh `ResolvedPackages` + `storeRoots`).
-4. `extensions.reload(sessionId)`: shuts down old runner, invalidates stale handles, runs extended
-   cache eviction, discovers and loads Extensions and Skills from the new snapshot, and rebuilds
-   the system prompt.
-5. `reloadPromptTemplates()` using the same `ResolvedPackages` snapshot.
-6. `reloadKeybindings()` -> `rebuildSlashCommands()` -> `publishResourceDiagnostics()` (replacing
+5. `extensions.reload(sessionId)`: shuts down old runner, invalidates stale handles, runs extended
+   cache eviction, discovers and loads Extensions and Skills from the new snapshot, and schedules
+   the prompt comparison before the next Agent Run (CDA-635, ADR 0009 §4.7).
+6. `reloadPromptTemplates()` using the same `ResolvedPackages` snapshot.
+7. `reloadKeybindings()` -> `rebuildSlashCommands()` -> `publishResourceDiagnostics()` (replacing
    resource diagnostics including `subsystem: "package"` in `DiagnosticStore`).
 
 To prevent stale transitive dependencies after a package update (`CDA-568`),

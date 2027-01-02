@@ -35,6 +35,9 @@ editor".
 
 ### 1. The process
 
+**Amendment (CDA-636, CDA-646).** ACP uses the global Advisor settings (ADR 0031).
+Show verdict and points as thread text, including on reopen, and count the review in total cost.
+
 - `coding-agent acp` speaks ACP to one editor over standard input and output. It is a thin process:
   it starts one child, `coding-agent rpc`, for each thread, and one thread is one Session. It runs
   no Extensions and no tools. It protects its own memory like any other start
@@ -184,6 +187,9 @@ prototype did. It applies the edit itself to show the diff, reads the exit code 
 the model, and compares each progress update with the one before.
 
 ### 10. MCP Servers and sign-in
+
+**Amendment (CDA-639, CDA-645).** Like `coding-agent auth login`, `coding-agent acp --login`
+loads no Extensions. Sign in to their Model Providers through TUI `/login`.
 
 - **MCP Servers of the editor** are passed on to the child (ADR 0025 §8).
   - The agent converts the editor's free-form names to our rule, so `My Server` becomes `My_Server`.

@@ -546,10 +546,10 @@ This rule was grounded in Linux experiments (Docker, kernel 6.12, same-uid child
 
 Two rules hold on every entry point and under both policies:
 
-1. **Non-inheritance.** Every process started for a Tool Call or by the Verification Runner is launched with the startup credential-name set removed from its environment. Coding Agent builds that set from `PROVIDER_CREDENTIAL_ENV_VARS` in `@coding-agent/ai` and every well-formed, non-reserved `apiKeyEnv` name collected from the Models File, including when declaration errors cause Coding Agent to ignore the file. The built-in export includes all supported providers, regardless of the selected model, and includes `OPENCODE_API_KEY` from [ADR 0007](./0007-evaluation-provider-and-model.md). Variables outside the combined set retain their values.
+1. **Non-inheritance.** Every process started for a Tool Call or by the Verification Runner is launched with the current credential-name set removed from its environment. Coding Agent builds that set from `PROVIDER_CREDENTIAL_ENV_VARS` in `@coding-agent/ai` and every well-formed, non-reserved `apiKeyEnv` name collected from the Models File, including when declaration errors cause Coding Agent to ignore the file. The built-in export includes all supported providers, regardless of the selected model, and includes `OPENCODE_API_KEY` from [ADR 0007](./0007-evaluation-provider-and-model.md). Variables outside the combined set retain their values.
 2. **Agent non-recovery.** Because a same-user child can read a launcher's `/proc/<pid>/environ`, `/proc/<pid>/mem`, and `/proc/<pid>/fd`, where the credential remains after an in-process delete, item 1 alone is insufficient. On Linux the Coding Agent process marks itself non-dumpable (`prctl(PR_SET_DUMPABLE, SUID_DUMP_DISABLE)`) before it starts the first Tool Call or Verification child, so a same-uid child without `CAP_SYS_PTRACE` cannot read those files of the Coding Agent process. This closes the Coding Agent process as a vector; it does not affect any other process. Under `"auto-approve"` on Linux, `coding-agent run` also removes `CAP_SYS_PTRACE` from the thread that starts every child, and refuses to run if it remains (CDA-121, §7), because a child that holds that capability reads a non-dumpable process of the same user.
 
-**Amendment (CDA-257, CDA-256, CDA-360) — Models File credentials.** The combined startup set applies to credential snapshotting, `process.env` scrubbing, non-inheritance and the `"auto-approve"` ancestor check, closing the original Custom Provider residual. A Key Command runs only lazily under `"ask"`, through the scrubbed child launcher with `CODING_AGENT_HOME` as its working directory, direct `argv` / `PATH` resolution (no shell), closed `stdin`, a 30-second timeout then kill, `stdout` capped at 64 KiB of strict UTF-8 (trimmed first line only, rejecting empty output or nonzero exit), and `stderr` discarded. Under `"auto-approve"` a Models File that declares one is a configuration error at startup (exit code 2), and the runner itself refuses to spawn. Every resolved value joins the add-only redactor (retaining replaced values, with one first-use notice for values shorter than 8 characters), and diagnostics name only the provider and `argv[0]`. When declaration errors cause Coding Agent to ignore the Models File, built-in Model Providers whose entries set credentials, endpoints or headers are blocked from use for that start (CDA-256).
+**Amendment (CDA-257, CDA-256, CDA-360) — Models File credentials.** The combined startup set applies to credential snapshotting, `process.env` scrubbing, non-inheritance and the `"auto-approve"` ancestor check, closing the original Custom Provider residual. A Key Command runs only lazily under `"ask"`, through the scrubbed child launcher with `CODING_AGENT_HOME` as its working directory, direct `argv` / `PATH` resolution (no shell), closed `stdin`, a 30-second timeout then kill, `stdout` capped at 64 KiB of strict UTF-8 (trimmed first line only, rejecting empty output or nonzero exit), and `stderr` discarded. Under `"auto-approve"` a Models File that declares one is a configuration error at startup (exit code 2), and the runner itself refuses to spawn. Every resolved value joins the add-only redactor (retaining replaced values, with one first-use notice for values shorter than 8 characters), and diagnostics name only the provider and `argv[0]`. When declaration errors cause Coding Agent to ignore the Models File, built-in Model Providers whose entries set credentials, endpoints or headers are blocked until a successful Models File reload or restart (CDA-256).
 
 **Amendment (CDA-374) — Provider Logins.** A Provider Login is read from the Credentials File
 into the startup credential snapshot and never enters `process.env`, so non-inheritance holds.
@@ -566,19 +566,34 @@ cancellation, another refresh, or sign-out. Refresh keeps the values out of `pro
 Session records and Extension API projections. Sign-in and sign-out wait up to 20 seconds for the
 shared lock so they can finish after a refresh releases it.
 
-**Amendment (CDA-377) — Signing in and out.** Only `/login` creates the Credentials File, with mode
+**Amendment (CDA-377) — Signing in and out.** The sign-in steps of `/login` (including ADR 0025 §9) create the Credentials File, with mode
 `0600`, and a folder that it creates gets mode `0700`; Windows keeps the folder's inherited access
 rules. A write holds `credentials.json.lock`, which is created exclusively and is stale after 30
 seconds, finds and reads the file again under it, and replaces it atomically. When a link moved the
 file during the wait, the write starts over at the new place. A file that cannot be read is
 never overwritten, and neither is a link to a missing file. `/logout` removes the entry, deletes the
-file with its last entry, and revokes nothing at the provider. A new token joins the redactor before
+file with its last entry, and attempts revocation only for ChatGPT (CDA-634, ADR 0024 §7). A new token joins the redactor before
 it is saved. No token or response body enters the login dialog, a Session notice, the Session file or
 an error message. The code field of the dialog shows what the person types or pastes until they send
 it, so they can check it; a code appears nowhere else, and is useless without the verifier that
 Coding Agent keeps in memory. The sign-in listens on `127.0.0.1` with a free port, checks a random
 `state`, and has no option to bind another address. The browser gets the sign-in URL as one
 argument, without a shell and without credentials in its environment.
+
+**Amendment (CDA-637, CDA-640).** At startup and on every Models File reload, collect well-formed,
+non-reserved names from both `apiKeyEnv` and Secret Header `env` declarations, even on declaration
+errors. Before restarting Extensions or MCP Servers, snapshot newly named values, register them
+with the redactor and remove them from `process.env`. The child launcher, scrubbed environment
+and Extension provider checks use this growing set. Removing a declaration never releases a name
+or discards its value. Earlier commands may already have inherited it.
+
+Secret Header Key Commands follow the same rules as `apiKeyCommand`, including exit 2 under
+`"auto-approve"`. Environment sources remain allowed. Redact resolved values before the literal
+prefix is added, with the same short-value notice. Also redact literal values of at least eight
+characters for `Authorization`, `Proxy-Authorization`, `Cookie` and names containing `key`, `token`,
+`secret`, `password` or `auth` (case-insensitive). Warn once at startup with the Model Provider and
+header name only. Recommend a Secret Header, or `apiKeyEnv` or `apiKeyCommand` on the API key
+header. Extension declarations get the same redaction without a warning.
 
 **Verification parity.** Verification Runner commands follow every rule in this section identically to `bash`.
 

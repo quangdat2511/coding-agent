@@ -312,14 +312,21 @@ move on after it succeeds.
 
 #### 4.2 Lines and versions
 
-Every line is a JSON object with `schemaVersion` and `record`. The version is 1, except on the
-three compaction lines that the last bullet below names:
+Every line is a JSON object with `schemaVersion` and `record`. Version 1 is the default
+unless a record specifies another version.
+
+**Amendment (CDA-636, CDA-646).** Save every Advisor Review, skip and failure for redraw on
+Resume. Only the line carrying points actually returned to the working model requires version
+5. An older reader must refuse Resume instead of omitting that message from the Transcript.
+Use the lowest readable version for other review lines. Sessions without reviews keep their
+versions. The reader accepts versions 1 through 5 together, including version 4 for pruning
+(ADR 0013 §18.7).
 
 | `record` | Fields beside `schemaVersion` and `record` | Written |
 | --- | --- | --- |
 | `header` | `sessionId`, `createdAt`, `repoRoot` (canonical) | as line 1 |
 | `event` | ADR 0002's envelope: `runId`, `sequence`, `occurredAt`, `type`, `data` | for each Run Event of §4.1 |
-| `system_prompt` | `occurredAt`, `text`, `codingAgent` (`version`, `commit`), `tools` (the sorted registered tool names) | at creation, and when rebuilt (§4.7) |
+| `system_prompt` | `occurredAt`, `text`, `codingAgent` (`version`, `commit`), `tools` (sorted names), optional declaration hash and redaction mark (CDA-635) | at creation and on the changes in §4.7 |
 | `name` | `occurredAt`, `name`, `usage` (the naming request's) | when the model names the Session (§4.10) |
 | `interrupted` | `occurredAt`, `runId`, `toolResults` (one `{ providerToolCallId, message }` per call it closes), `outcomeNote` | once for each run a crash cut off (§4.8) |
 | `compaction` | `occurredAt`, then the data of `compaction_completed`: `compactionId`, `outcome`, `summary` and `cutPoint` on `completed`, `failure` on `failed`, `usage?`, `details?` and `subscriptionBacked?` (**Amendment (CDA-389)**) | at the end of each Manual Compaction, whatever its outcome (§12) |
@@ -343,14 +350,12 @@ three compaction lines that the last bullet below names:
   on `tool_call_completed`, as optional JSON beside the rest of the Tool Result, as
   [CDA-155](https://datn-fit-hcmus.atlassian.net/browse/CDA-155) decided for saved Sessions. The
   model never sees them, so the Transcript does not depend on them.
-- The `compaction` record and the `event` lines of `compaction_started` and `compaction_completed`
-  carry `schemaVersion: 2`. Every other line keeps `schemaVersion: 1`, and the reader's
-  `SCHEMA_VERSION` is 2 (§12, 2026-12-08 amendment).
-- **Amendment (CDA-372).** The reader's `SCHEMA_VERSION` is 3. The five records above, and a
-  `run_started` `event` line that carries `submissionId` beside the envelope, are version 3; the Run
-  Event in it keeps its meaning. None of them enters the Transcript. The reader accepts versions 1,
-  2 and 3 in one file and keeps the compaction lines at version 2. Version is per line, so a version
-  1 or 2 file is upgraded by appending: nothing before the first version 3 line is rewritten, and
+- Summary compaction records and their start and completion events retain version 2. See §12
+  for the later pruning amendment.
+- **Amendment (CDA-372).** The five records above and a `run_started` event line carrying
+  `submissionId` beside the envelope use version 3. The Run Event keeps its meaning. None of
+  these additions enters the Transcript. Version is per line, so a version 1
+  or 2 file is upgraded by appending: nothing before the first version 3 line is rewritten, and
   listing and inspecting a Session never write. A build that reads only version 2 sees a version 3
   line, lists the Session as newer and refuses its resume (above), so it never resumes with a model
   other than the selected one.
@@ -421,18 +426,27 @@ Note.
 
 - A new Session builds its system prompt from the current files and keeps it in a `system_prompt`
   record.
-- Resume reuses the latest `system_prompt` unchanged, since it continues the same conversation, so
-  an `AGENTS.md` edit takes effect only in a new Session.
-- Resume rebuilds the prompt, appends a new `system_prompt` and adds a Session notice only when
-  Coding Agent's `version`, its `commit` or the tool names differ, or when the file has no
-  `system_prompt`. A run from source has `commit: null`, and `null` equals `null`.
+- **Amendment (CDA-635, CDA-644).** Hash the ordered, provider-neutral Tool Declarations as
+  sent, including names, descriptions and parameters. For Resume, `/reload` and registry changes,
+  compare just before the next Agent Run after any MCP wait (ADR 0021 §5.1). Fall back to
+  comparing names only on records without a hash.
+- Equal declarations preserve the saved prompt and Reasoning Blocks on Resume or a registry
+  change. Editing `AGENTS.md` alone has no effect there. On `/reload`, rebuild with the tools
+  then present and compare text even if declarations match. Changed text or declarations, a
+  missing record or a different version or commit on Resume require a fresh prompt record.
+  Source builds compare `null` commits as equal. Give the notice when rebuilding.
+- Mark a stored line only when redaction changed its message or system prompt text. Live requests
+  keep the original. On Resume, a mark on or after the latest `system_prompt` causes one new
+  `system_prompt` with the stored text unchanged. It already contains `[redacted]`, so it gets
+  no mark and later Resumes do not repeat the break. A later rebuild reads the files again and
+  may earn a new mark. Both hash and mark are optional without migration or a version bump.
+
 - **Amendment (CDA-531).** Newer Claude models bind each thinking block to the system prompt and the
   tools it was produced with, and refuse it with HTTP 400 after either changes. So each time a
   Session with messages gets a new `system_prompt` (`/reload`, a tool registry change or Resume),
   the Reasoning Blocks of Claude models before it are emptied in the Transcript. Resume applies the
   same rule to the entries before the latest stored `system_prompt`, which repairs Sessions saved
-  before this change. The Session file keeps the blocks. A tool whose description or parameters
-  change while the system prompt text and the tool names stay the same is not detected.
+  before this change. The Session file keeps the blocks.
 
 #### 4.8 After a crash
 
@@ -898,6 +912,10 @@ Every git command Coding Agent starts for a Worktree runs with the environment t
 
 ### 7. Session Controller
 
+**Amendment (CDA-638).** A dedicated Action replaces the whole Scoped Models list, since
+`settings.update` takes single values. It shares that Action's refusals and, like `model.cycle`,
+is unavailable in RPC mode.
+
 #### 7.1 Controller and clients
 
 - Coding Agent's Session Controller owns the current Session, its Prompt Queue and its active Agent
@@ -1213,10 +1231,11 @@ export interface TuiModel {
 - `keySet` and `hints` default to what `tui` detects: the Windows set on `win32` or under WSL
   (`WSL_DISTRO_NAME` or `WSL_INTEROP` set), symbols on macOS and words elsewhere. Tests pass them.
 
-- **Amendment (CDA-387).** `TuiActions` mirrors `model.cycle {direction}`. In `model.list`, each of the
-  ordered `scopedEntries` has its own redacted text, its position in the file, its Thinking Level or
+- **Amendment (CDA-387).** `TuiActions` mirrors `model.cycle {direction}`
+  and the whole-list edit Action (§7, CDA-638). In `model.list`, each of the
+  ordered `scopedEntries` has its own redacted text, its position in the effective list, its Thinking Level or
   `null` to carry the current one, the model it names or `null`, and `skipped`, the code and words of
-  why the cycle skips it, or `null`. `scopeFile` names the Settings File the entries come from, and
+  why the cycle skips it, or `null`. The list identifies the source (Settings File or `--models`), and
   each model's `scoped` is the position of the first entry that names it, or `null`. The TUI resolves
   and removes nothing itself.
 - **Amendment (CDA-379).** `TuiActions` mirrors `model.list {}` and
@@ -1292,13 +1311,13 @@ export interface TuiModel {
   reason in the bottom border instead of changing the Thinking Level.
 - **Amendment (CDA-379).** The Footer's main row shows Session Usage and occupies the last
   interior row. It shows `↑ ↓ R W CH% $` and Context Tokens.
-  **Amendment (CDA-389).** Fold Model Turns, Automatic and Manual Compactions, Cache Warming
-  refreshes and routing calls once each, live and on Resume. Use the physical request's Turn
+  **Amendment (CDA-389, CDA-636).** Fold Model Turns, Automatic and Manual Compactions, Cache Warming
+  refreshes, routing calls and Advisor Reviews (§12, CDA-636) once each, live and on Resume. Use the physical request's Turn
   Cost. Incomplete routing accounting or any unknown Turn Cost hides the cumulative cost.
   Show `(sub)` when all requests with recorded costs were subscription-backed and `(part sub)`
   when only some were. The optional `subscriptionBacked` on Compaction completions and Cache
-  Warming records comes from the summary or replay binding, as it does for Model Turns and
-  routing calls. Missing evidence on any costed request suppresses both suffixes. Never infer
+  Warming records comes from the summary or replay binding, as it does for Model Turns,
+  routing calls and Advisor Reviews. Missing evidence on any costed request suppresses both suffixes. Never infer
   historical status from current credentials.
   Narrow context, drop cache hit rate, then cache writes and reads. If needed, drop context and
   retain cost alone when usage still cannot fit. Truncate remaining text with `…`.
@@ -1394,7 +1413,7 @@ and its rows show the full reference. It keeps a model that cannot be used now, 
 line of a model that cannot be used starts with the full reason. When the group is all there is to
 show, `No available models.` and its hint stand under it. An entry that names no listed model or
 repeats an earlier one appears only in the Scoped Models list (§8.5c). In its provider section a
-Scoped Model carries `★<position>`, its position in the file. The selector opens on the current
+Scoped Model carries `★<position>`, its position in the effective list. The selector opens on the current
 model in its provider section, and Tab keeps the selected row in its group.
 
 #### 8.5b Thinking Level mode
@@ -1426,8 +1445,8 @@ model's carried Thinking Level adjustment.
 
 **Amendment (CDA-387).** The Scoped Models list fills the Frame in place of the Session view and
 Queue strip, and keeps the Prompt draft and the Session Usage row. Approvals and dialogs keep
-priority in the overlay slot (§8.2). It shows every valid `scopedModels` entry in Settings File
-order: its position in the file, its own text, its Thinking Level or `carry current`, and whether the
+priority in the overlay slot (§8.2). It shows every valid `scopedModels` entry in effective
+order: its position in the list, its own text, its Thinking Level or `carry current`, and whether the
 cycle uses it. A skipped entry stays, dimmed, with its reason in words: not a known model, names more
 than one model, no credential, blocked (configuration), or duplicate. An `Inspect:` line repeats the
 selected entry's text, the model it names and the full reason, because a narrow terminal cuts or
@@ -1437,11 +1456,19 @@ loading and of a failed `model.list`.
 
 Up, Down, Page Up and Page Down move without wrapping. While the terminal is too short for the whole
 `Inspect:` text, or for the text shown in place of a list, Page Up and Page Down scroll that text
-instead, and Up and Down still move. Enter selects and edits nothing. It says that the list is read
-only and names the Settings File to edit. Esc closes, and Ctrl+C follows the Session picker. An
-empty scope, loading and a failed `model.list` have distinct text. The TUI writes no Settings File
-here. An edit of the file applies at `/reload` or the next start (ADR 0016), not only at the next
-start as CDA-270 planned.
+instead, and Up and Down still move. Ctrl+C follows the Session picker. Empty scope, loading and
+a failed `model.list` have distinct text.
+
+**Amendment (CDA-638, CDA-646).** Show the source, current entries in order, then other
+Available Models. Filter both groups. Skipped and duplicate entries remain removable. Add one
+model at a time by full Model Reference at the end without a level. Keep disabled rows until
+close so re-enabling restores the same position, text and level. Save each edit immediately to
+the Global Settings File, undoing it and showing the error if saving fails. Concurrent writers
+use last write wins. Editing leaves the active Agent Run, selected model and Thinking Level alone.
+
+Explain read-only cases in the list. For a trusted Repository Settings File, edit that file
+and `/reload`. For `--models`, the process fixes the list. For malformed Settings File entries,
+show their positions and never discard them.
 
 The Built-in Slash Command `/scoped-models` opens the list through a Client Action (ADR 0014), also
 during an Agent Run.
@@ -1491,6 +1518,8 @@ set. Each binding is named by an Action id or by a TUI command id: `prompt.submi
 | Prompt (**Amendment (CDA-387)**) | `model.openScoped` | alt+l | alt+l |
 | Prompt (**Amendment (CDA-387)**) | `model.cycleForward` | ctrl+p | ctrl+p |
 | Prompt (**Amendment (CDA-387)**) | `model.cycleBackward` | alt+p, ctrl+shift+p | alt+p |
+| Scoped Models list (CDA-638) | Toggle, move when unfiltered, change level including `carry current` | Enter, Shift+Up/Down, Left/Right | Enter, Shift+Up/Down, Left/Right |
+| Scoped Models list (CDA-638) | Filter both groups, clear filter before closing | typing, Esc | typing, Esc |
 | Scoped Models list (**Amendment (CDA-387)**) | `mode.leave`, `run.cancel` | escape, ctrl+c | escape, ctrl+c |
 | Prompt (**Amendment (CDA-383)**) | `thinking.open` | ctrl+t | ctrl+t |
 | Prompt (**Amendment (CDA-383)**) | `thinking.step` | shift+tab | shift+tab |
@@ -1558,7 +1587,7 @@ set. Each binding is named by an Action id or by a TUI command id: `prompt.submi
   when it fits. On narrow terminals, drop the hint before shortening the model reference, and
   retain the level value when the label no longer fits. The Prompt's bottom-border hints stay as
   above.
-- **Amendment (CDA-387).** The Scoped Models list shows move and close, and Page Up/Page Down first
+- **Amendment (CDA-387).** The Scoped Models list shows applicable edit, move and close keys (CDA-638), and Page Up/Page Down first
   while they scroll a text that does not fit. The keys of the cycle and of the list are on the scope
   row (§8.2), not in the Prompt's bottom-border hints.
 
@@ -1566,10 +1595,20 @@ set. Each binding is named by an Action id or by a TUI command id: `prompt.submi
 
 #### 9.1 Flags
 
+**Amendment (CDA-638, CDA-646).** Only the interactive TUI accepts `--models`. All other
+modes including `run`, one-shot, RPC and ACP refuse it with exit 2. Supply comma-separated
+Model References, for example `--models anthropic/claude-sonnet-5:high,openrouter/some-model`.
+A final colon followed by `off`, `low`, `medium`, `high` or `max` always sets the level here
+only. Use the Settings File for a literal id ending that way. Empty or malformed entries exit
+2. After Extensions load, unknown or ambiguous references exit 2 with suggestions. Keep the
+first occurrence of a repeated model and give a notice. Keep entries without credentials or
+blocked by an ignored Models File, skipping them in the cycle.
+
 ```text
 coding-agent [--repo-root <dir>] [--worktree [name]]
              [-c | --continue | -r | --resume | --session <id>]
              [--model <model-reference>] [--provider <provider>] [--thinking <level>]
+             [--models <list>]
              [--extension <path>]... [--no-extensions] [--trust-repo-extensions]
 coding-agent sessions [--repo-root <dir>] [--worktree <name>] [--json]
 ```
@@ -1709,9 +1748,10 @@ for inspection does not advance its activity (§4.12).
   select a replacement. When a later reload restores the registration, the retained selection can
   run again. An already active Agent Run keeps its captured physical Model and credential binding.
 
-- **Amendment (CDA-382).** Scoped Models take no part in the order above and do not limit which
+- **Amendment (CDA-382, CDA-638).** `--models` replaces the saved list for the process, even
+  across `/reload`, without writing it. Scoped Models take no part in the order above and do not limit which
   models can be selected. A cycle moves through the entries that resolve to an Available Model, in
-  file order, and wraps. From a model outside that set, `next` takes the first entry and `previous`
+  effective list order, and wraps. From a model outside that set, `next` takes the first entry and `previous`
   the last. A cycle is a deliberate selection, with the checks, the persistence and the effect on
   the next Agent Run that `model.select` has. With no usable entry it is refused with
   `no_scoped_models`, and with only the current model with `no_other_scoped_model`. It never moves
@@ -1880,6 +1920,10 @@ ID        ACTIVE   TASKS  MODEL                        STATUS                   
   locks or Worktrees.
 
 ### 12. Amendments
+
+**Amendment (CDA-636, CDA-646).** Include each Advisor Review once in Session Usage
+both live and on Resume. Preserve its separate cost, subscription backing and unknown cost on
+incomplete Usage. See [ADR 0031](./0031-advisor-review.md) for display and §4.2 for persistence.
 
 On 2026-11-26, [CDA-130](https://datn-fit-hcmus.atlassian.net/browse/CDA-130) amended this record:
 
@@ -2272,12 +2316,9 @@ On 2026-12-16, [CDA-437](https://datn-fit-hcmus.atlassian.net/browse/CDA-437)
   whitespace-delimited token after `/` starts with `skill:` and does not match a registered
   command, refusing immediately (including during an active `Agent Run`, before `Prompt Queue`
   enqueue) and restoring the `Prompt`.
-- **`system_prompt` record persistence on `/reload`** (§4.7): when `/reload` succeeds and either
-  `systemPrompt` text or sorted `toolNames` changed, `Session Controller` updates
-  `session.systemPrompt` for the next `Agent Run` and persists an updated `system_prompt` record
-  without bumping `schemaVersion: 1` (updating the buffered `held` record before the first
-  `run_started`, or appending a new `system_prompt` record once on disk, falling back to
-  `stopSaving()` on I/O error per §4.5). `Resume` prompt freezing (§4.7) remains unchanged.
+- **`system_prompt` persistence (CDA-635)** (§4.7). Compare before the next Agent Run.
+  Update the held record before the first `run_started`, otherwise append on disk with
+  `stopSaving()` on I/O error per §4.5.
 
 On 2026-12-17, [CDA-448](https://datn-fit-hcmus.atlassian.net/browse/CDA-448)
 ([ADR 0016](./0016-settings-manager.md) §3.3, §3.4, §4.1, §4.2) amended this record:
@@ -2450,10 +2491,10 @@ On 2026-12-30, [Wayfinder: Stage 6 Group 1, RPC mode, SDK and ACP](https://datn-
 - **Reasoning record** (§4.9): it is written now, for each Assistant Message whose readable
   reasoning streamed. It replaces "Reasoning Blocks stay out of the Session view" for readable text.
   See ADR 0029 §5.
-- **Flags** (§9.1): RPC mode and one-shot mode take the flags of the TUI except `--resume`, and
-  one-shot mode adds `--allow` and `--json`. ADR 0028 §1 lists those of the ACP agent. Where §9.1 or
-  a later amendment says that a flag is interactive only, it means every command but
-  `coding-agent run`.
+- **Flags (CDA-638)** (§9.1). RPC and one-shot modes take the TUI flags except `--resume`
+  and `--models`. One-shot adds `--allow` and `--json`. ADR 0028 §1 lists the ACP flags.
+  The older “interactive only” convention covers every command except `coding-agent run`.
+  It does not apply to `--models`, which requires the interactive TUI.
 - **No model** (§9.5): RPC mode opens without one, and refuses a prompt with `no_model`. One-shot
   mode exits 2. A start of the TUI off a terminal still exits 2, and points to `-p`. See ADR 0025 §9
   and ADR 0026 §§1, 6.

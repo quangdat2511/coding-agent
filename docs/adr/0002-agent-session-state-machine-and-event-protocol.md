@@ -160,7 +160,7 @@ executing_tool
   -> streaming_model         current call completes, then no queued call remains
 
 verifying
-  -> succeeded               Verification policy returns succeed
+  -> succeeded               Verification succeeds and no Advisor work remains (§4)
   -> streaming_model         Verification policy returns continue with feedback
   -> failed                  Verification policy returns fail
 
@@ -244,6 +244,17 @@ context only when represented as a Tool Result or as explicit Verification feedb
 
 ### 4. Candidate Completion, Verification, and stop conditions
 
+**Amendment (CDA-636, CDA-646).** Before settling successful Verification, apply the
+Advisor Review step in [ADR 0031](./0031-advisor-review.md). Its started, completed and
+skipped Run Events are separate from Verification. A request for changes can return to a Model
+Turn once, followed by Verification again. This qualifies the success transitions throughout
+this record, including the late Steer rule.
+
+**Exception to §4 (CDA-636, CDA-646 B3).** During the review a Run Limit, including duration
+exhaustion, ends only the review. Give a notice and succeed without `runtime_limit_reached` or
+`LIMIT_EXCEEDED`. Ordinary limits resume with the working model. Cancellation still cancels the
+run and a Steer follows the Verification rule.
+
 A successfully completed model response containing no client-executed Tool Calls is a Candidate
 Completion, not immediate success. Agent Core invokes an injected Verification/completion policy.
 The Coding Agent composition root supplies this policy; the downstream Verification design owns
@@ -251,7 +262,7 @@ its exact checks, evidence, and feedback representation.
 
 The policy returns exactly one decision:
 
-- `succeed`: enter `succeeded`;
+- `succeed`: apply the Advisor Review rule above before entering `succeeded`;
 - `continue`: append explicit feedback and begin another Model Turn;
 - `fail`: enter `failed` with `VERIFICATION_FAILED`.
 
@@ -274,7 +285,7 @@ deliberately excluded from the MVP as redundant configuration.
 Active execution time includes model streaming, Tool Call execution, and Verification. It excludes
 `ready` and human time in `awaiting_approval`. Cancellation uses its own injected grace period.
 Limits are checked before launching each effect; active-duration exhaustion also aborts an in-flight
-effect. A breached limit emits `runtime_limit_reached` and settles with `LIMIT_EXCEEDED`. Concrete
+effect. Outside Advisor Review a breached limit emits `runtime_limit_reached` and settles with `LIMIT_EXCEEDED`. Concrete
 defaults belong to Coding Agent configuration.
 
 The terminal failure codes are:
@@ -389,7 +400,11 @@ wall clock and is informational. Durations and deadlines use an injected monoton
 come from an injected ID generator so tests can be deterministic. Provider-issued IDs are optional
 metadata, never primary correlation keys.
 
-The closed MVP event union is:
+**Amendment (CDA-636, CDA-646).** The Advisor Review events in §4 extend the MVP union
+below. Completion includes outcome, points, model and Usage. Only points actually returned
+to the working model extend the Transcript (§8, ADR 0031).
+
+The original closed MVP event union is:
 
 ```text
 Run
@@ -556,7 +571,8 @@ each of its Coding Tasks as a new Agent Run over one Transcript; ADR 0004 §10 g
   message appended to the Transcript is carried by exactly one Run Event: the Coding Task by
   `run_started`, a completed Assistant Message by `assistant_message_completed`, a Tool Result or
   Closing Tool Result by `tool_call_completed`, Verification feedback by `verification_completed`, a
-  Steer by `steer_taken`, and an Outcome Note by `run_settled`.
+  Steer by `steer_taken`, an Outcome Note by `run_settled` and returned Advisor points by the
+  completed Advisor Review (CDA-636).
 - **Closing Tool Results** (§3, §5): each Tool Call that ends without a result of its own gets a
   Closing Tool Result with `isError: true`, committed to the Transcript and carried on
   `tool_call_completed`. A skipped call gets one, the call of a pending Approval at cancellation
@@ -601,7 +617,7 @@ each of its Coding Tasks as a new Agent Run over one Transcript; ADR 0004 §10 g
   from `streaming_model` to `streaming_model` on a Candidate Completion when a Steer is taken. When
   another Model Turn would breach a limit, the run enters Verification without calling `take`, so a
   late Steer never turns a verifiable run into `LIMIT_EXCEEDED`. A decided Verification is final:
-  `succeeded` and `failed` settle, and a waiting Steer stays in the Prompt Queue. §4's "No automatic
+  `succeeded` proceeds through §4 and `failed` settles, and a waiting Steer stays in the Prompt Queue. §4's "No automatic
   retry, steering, prompt queue, pause, resume, or recovery exists in this MVP" drops steering and
   the prompt queue. An Agent Run is still never resumed: a resumed Session opens a new one.
 - **`steer_taken`** (§6): the union gains a twentieth type, `steer_taken`, with payload

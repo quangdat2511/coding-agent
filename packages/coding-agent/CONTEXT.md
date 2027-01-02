@@ -21,13 +21,16 @@ _Avoid_: Model pattern, model spec, model alias, model string
 <!-- Amendment (CDA-373) -->
 
 **Scoped Model**:
-One of the models the person lists, in order, in the Settings File to switch between with one
-Action. It may carry its own Thinking Level. It does not limit which models can be selected and
-does not decide the model a Session starts with.
+One of the models listed in order in the Settings File or for one process with `--models`, with
+an optional Thinking Level, to switch between with one Action. The list neither restricts model
+selection nor chooses the startup model.
 _Avoid_: Enabled model, model allowlist, favorite model, model scope
 
 **Models File**:
-The person's own file of model declarations: Custom Providers, and changes to the models of built-in Model Providers. It is read once when Coding Agent starts, it is separate from the Settings File, and a repository never supplies one. If any part of it is invalid, none of it is used.
+The person's own file of Custom Providers and changes to built-in Model Providers, separate from
+the Settings File and never supplied by a repository. Coding Agent reads it at startup and on
+Extension Reload, ignoring an invalid file at startup and keeping the previous declarations on
+an invalid reload.
 _Avoid_: models.json, model config, custom models file
 
 <!-- Amendment (CDA-374, CDA-381, CDA-421) -->
@@ -68,22 +71,39 @@ The person's saved Project Trust decisions, one for each Repository Root, in
 decision for a folder does not cover the folders inside it.
 _Avoid_: Allowlist, trusted folders file
 
+**Host Id**:
+A random identifier of one installation of Coding Agent sent to a Model Provider whose sign-in
+requires it. It identifies no person and is never used for Telemetry.
+_Avoid_: device id, machine id, installation id
+
 **Environment Credential**:
-Provider Credentials read once at startup from an environment variable named by the application, by the Models File, or by an Extension's provider declaration.
+Provider Credentials read when an environment variable is first named at startup or on Extension
+Reload. An Extension's provider declaration can refer to a variable already in that snapshot.
 _Avoid_: env key, ambient credential
 
+**Secret Header**:
+A Model Provider request header whose value the Models File takes from an environment variable
+or a Key Command. It supplements Provider Credentials and never supplies them.
+_Avoid_: auth header, header credential
+
 **Key Command**:
-A program the person declares in the Models File whose output is a Model Provider's Provider Credentials. It runs when the provider is first needed and never under `"auto-approve"`.
+A program the person declares in the Models File whose output is a Model Provider's Provider Credentials or the value of a Secret Header. It runs when the provider is first needed and never under `"auto-approve"`.
 _Avoid_: `!command`, credential helper, shell key
 
 <!-- Amendment (CDA-361) -->
 
 **Credential Status**:
-Whether a Model Provider can be used with the Provider Credentials found, and from which source, judged without any network request and without running a Key Command. It is ready, keyless, missing, or failing after a request was refused. The sources, in order, are a Provider Login, the Models File (an Environment Credential it names, or a Key Command), and an Environment Credential the application names; the first source configured for a Model Provider is the only one used. A Model Provider registered by an Extension can use only an Environment Credential from the startup snapshot.
+A Model Provider's state (ready, keyless, missing or failing) and first configured source,
+judged without a network request or Key Command and without fallback in the order Provider
+Login, Models File, application Environment Credential (for an Extension registration, saved
+key then declared Environment Credential). An unset Secret Header makes the provider missing
+even with a login, while Secret Headers alone suffice for ready status.
 _Avoid_: Auth status, login state, configured provider
 
 **Available Model**:
-A model whose Model Provider's configuration is usable and whose Credential Status is ready, keyless or failing; a Virtual Model is available while its Extension's registration of it is in effect. Only Available Models can be selected.
+A selectable model with a usable Model Provider and ready, keyless or failing Credential Status,
+or a Virtual Model with an active registration. A Subscription Login can restrict selection
+to models marked for it in the Model Catalog.
 _Avoid_: Configured model, enabled model, authenticated model
 
 <!-- Amendment (CDA-385) -->
@@ -151,18 +171,16 @@ Transcript.
 _Avoid_: Restore, reload, replay
 
 **Turn Cost**:
-The USD that one Model Turn, one Compaction or one Cache Warming refresh cost: the total its Model
-Provider reported, or else the total from its Model Cost. It is unknown when it used tokens without
-either, and zero when it used no tokens and has neither. The cost shown for an Agent Run is the sum
-of the Turn Costs of its Model Turns and Compactions, not the Usage Cost total in its Usage Totals,
-and is unknown once any Turn Cost is unknown.
+The USD cost of one Model Turn, Compaction, Advisor Review or Cache Warming refresh, using the
+provider total then Model Cost, otherwise unknown for tokens used and zero for no tokens.
+An Agent Run sums the Turn Costs of its Model Turns, Compactions and Advisor Review separately
+from Usage Cost, with any unknown Turn Cost or incomplete review Usage making the total unknown.
 _Avoid_: Charged cost, Usage Cost total
 
 **Session Usage**:
-The tokens and cost of every Model Turn, every Compaction, every Cache Warming refresh, every
-routing call a Virtual Model makes while picking a model, all within one Session. The sum spans its
-Agent Runs and the pauses between them and excludes Session naming requests. Its cost is the sum
-of their Turn Costs and is unknown once any Turn Cost is unknown or accounting is incomplete.
+The tokens and cost of all Model Turns, Compactions, Advisor Reviews, Cache Warming refreshes
+and Virtual Model routing calls across a Session's Agent Runs and pauses, excluding naming
+requests. Cost sums their Turn Costs and is unknown if any is unknown or accounting is incomplete.
 _Avoid_: Run Usage, Usage Totals (one Agent Run's)
 
 **Session lock**:
@@ -419,7 +437,7 @@ Session view.
 _Avoid_: Custom message, Extension Entry, system note
 
 **Extension Reload**:
-The runtime operation (`/reload`) that reloads Settings Files, shuts down active Extensions,
+The runtime operation (`/reload`) that reloads Settings Files and the Models File, shuts down active Extensions,
 invalidates stale handles, clears module caches, reloads Extensions into a fresh Extension Runner,
 and reloads Skills (`Skill Catalog` and `read_skill`), Prompt Templates and the Keybindings File
 without ending the Session.

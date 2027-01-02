@@ -479,6 +479,13 @@ bun build <coding-agent bin entry> --compile --target=bun-linux-arm64 \
 
 ### 3. Headless command line
 
+**Amendment (CDA-636, CDA-646).** Only `coding-agent run` accepts `--advisor` (full
+physical Model Reference) and optional `--advisor-thinking` (requires `--advisor`). Ignore
+Advisor settings. Invalid selection, missing credentials or unsupported level exit 2 before
+the run. TerminalBench leaves it off by default. Use a separate job to measure its effect.
+`run.json` includes Advisor model and price, `result.json` the verdict and separate Advisor cost.
+Its `costUsd` and token totals include both models ([ADR 0031](./0031-advisor-review.md)).
+
 This section pins the invocation that ADR 0004 §6 leaves to this decision. `coding-agent run` is
 the headless entry point implemented by `runHeadless`:
 

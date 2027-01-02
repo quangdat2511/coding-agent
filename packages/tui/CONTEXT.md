@@ -90,8 +90,9 @@ next Agent Run: default, then the levels the selected model declares.
 _Avoid_: Effort picker, reasoning menu
 
 **Scoped Models list**:
-The read-only full-height list, opened with `Alt+L`, of the Scoped Models in Settings File order, with
-each entry's Thinking Level and why it is skipped by the cycle.
+The full-height list opened with `Alt+L` to choose and order Scoped Models, set their Thinking
+Levels and see why the cycle skips entries. It is read-only for a Repository Settings File,
+`--models` or malformed Settings File entries.
 _Avoid_: Scope editor, models screen
 
 **Approval overlay**:

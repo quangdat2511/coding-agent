@@ -249,6 +249,22 @@ credential names. Registration neither exposes resolved values nor expands crede
 
 #### 2.7 Extension Reload lifecycle
 
+**Models File (CDA-637, CDA-646).** After the guard in step 1 and before teardown in step 2,
+read Settings Files, Models File and Credentials File, then resolve Packages (ADR 0030 §4.4).
+This applies to the Slash Command, `extensions.reload` and Project Trust reloads. There is no
+watcher and `coding-agent run` never reloads.
+
+Publish a valid file as a whole. Absence restores the Model Catalog alone for this tier. An
+invalid or unreadable file keeps the current configuration, including any blocks from an ignored
+startup file. List problems and warn that a restart will ignore the file. A valid reload clears
+those blocks. Continue on error. Later failures and cancellation cannot undo publication.
+
+Keep bindings, Key Command results and Credential Status for unchanged declarations. Start fresh
+for changed ones and name providers whose source or base URL changed without showing values.
+Apply changes from the next Agent Run. A changed API variant counts as a model change (ADR 0012).
+If the selection disappears, notify immediately, retain it and refuse the next run without
+fallback until it returns or the person selects another model. Keep saved keys (ADR 0024 §7).
+
 `SessionController` exposes the async JSON Action `extensions.reload` (`args: {}`), returning:
 
 ```ts
@@ -289,8 +305,8 @@ credential names. Registration neither exposes resolved values nor expands crede
 4. Re-run discovery (preserving the Session's CLI `--extension` list and trust state) and load into
    a fresh `ExtensionRunner` with per-extension transactional commit/rollback (failing extensions
    are discarded with a Session notice; healthy extensions stay active).
-5. Emit `session_start` (`reason: "reload"`), rebuild the effective `ToolRegistry` and next-run
-   system prompt baseline, and preserve `Session`, `Transcript`, `Session file`, `Session lock`,
+5. Emit `session_start` (`reason: "reload"`), rebuild the effective `ToolRegistry`,
+   defer prompt comparison to ADR 0009 §4.7 (CDA-635), and preserve `Session`, `Transcript`, `Session file`, `Session lock`,
    and `Prompt Queue` untouched.
 
 **Amendment (CDA-384).** Before the fresh `ExtensionRunner` loads, remove every Model Provider
@@ -422,6 +438,9 @@ Every hook lives in `packages/coding-agent/src/extensions/` and the Session Cont
 `@coding-agent/agent-core` is unchanged.
 
 #### 4.1 Hook surface and decoration mechanism
+
+**Amendment (CDA-636, CDA-646).** The `run_event` hook observes Advisor Review start,
+completion and skip (ADR 0031). Extensions cannot trigger or alter the verdict.
 
 Intercepting hooks decorate Agent Core's existing ports (which already run under the active-duration
 `RunLimits` deadline and `AbortSignal`), and Session-level hooks are called by the Session
@@ -776,7 +795,7 @@ Stage 2 locks the following seams for Stage 3–6 without designing those featur
 `ExtensionAPI.registerProvider` and `ExtensionAPI.unregisterProvider`, with the types in §8.1.
 These Custom Providers use the existing `messages` or `chat_completions` adapter. The declaration
 accepts data only. The Extension API has no overload for a complete `Provider`, streaming or
-credential-resolution callbacks, or Provider Logins for these Custom Providers.
+credential-resolution callbacks, or Extension-supplied Provider Logins (CDA-639).
 
 A declaration has a provider id, variant, HTTP(S) base URL and a non-empty list of models. The
 name defaults to the id. Literal headers and `apiKeyEnv` are optional. Provider ids follow the
@@ -784,9 +803,21 @@ Models File rules. Model fields use the shared schemas and composed-model checks
 Output Limit, Context Window, Thinking Levels, Model Cost, Model Capabilities and prompt-cache
 declarations. Unknown fields are rejected. Coding Agent copies declaration data before publication.
 
-Built-in Model Provider ids and valid provider ids from a successfully parsed Models File are
-reserved for the process, including when declaration errors cause the file to be ignored. A
-file-level parse failure supplies no ids. Built-in and User Extensions use the same rules.
+**Reserved ids (CDA-637).** Built-in ids stay reserved. The Models File reserves ids while
+its declarations are in use. An invalid reload preserves the reservations already in effect.
+An incoming id displaces an Extension registration in the same publication. An id the file
+releases can be registered during that reload. The same rules apply to all Extensions.
+
+**Saved API keys (CDA-639).** TUI `/login` binds a typed key to the Extension id and endpoint
+origin (ADR 0024 §7). It outranks `apiKeyEnv`. Mismatch fails without fallback. The Extension
+API neither supplies nor returns the key. Rebind after reload.
+
+**Literal headers (CDA-640).** Registered providers accept only literals. Apply ADR 0001 §8
+redaction for credential-like names and values of at least eight characters without a warning.
+
+**Extension sign-in flows (CDA-643).** Extensions cannot register a sign-in flow. Reconsider
+only for a named service requiring OAuth that issues the author a client id, supports an API
+variant open to Extensions and cannot use an API key or a Key Command.
 
 An Extension owns its registrations by Extension id. During setup these operations join the
 Extension's complete registration transaction. A rejected operation, including registering the
@@ -802,8 +833,8 @@ registration. Unregistering an absent registration is a no-op. The synchronous r
 throw synchronously. Problems and diagnostics use controlled explanations, identifiers and field
 paths without resolved credentials or raw configuration values.
 
-The Provider Directory and Available Models reflect committed registrations. A declaration with
-no `apiKeyEnv` is keyless. A snapshotted name without a value is missing with no fallback.
+The Provider Directory and Available Models reflect committed registrations. Without a saved key, a declaration
+with no `apiKeyEnv` is keyless. A snapshotted name without a value is missing with no fallback.
 `extension_env` identifies a configured Environment Credential's provenance by variable and
 Extension id. Coding Agent supplies the credential directly to the adapter. Extensions may
 request use of these snapshotted credentials at their declared endpoints under the Extension Trust
@@ -878,6 +909,10 @@ selector, the Footer and `coding-agent models` belongs to
 ### 8. Public TypeScript SDK contract and Pi 1.7.0 export-name and MIT audit
 
 #### 8.1 Complete public contract (`packages/coding-agent/src/extensions/public.ts`, declaration view)
+
+**Amendment (CDA-636, CDA-646).** The public `RunEvent` union includes Advisor Review
+start, completion and skip. Completion carries outcome, points, model and Usage through
+`run_event` (§4.1).
 
 Runtime value exports are **exactly 2**: `defineExtension` and `Type` (re-exported from `typebox`
 1.x). Internal runtime classes such as `ExtensionRunner` are not exported. The listing below is the
@@ -1207,6 +1242,8 @@ export interface ExtensionVirtualModelRoutingResult {
   readonly state?: JsonValue;
 }
 
+// Amendments CDA-640 and CDA-639 extend the source and failure unions below
+// with the Secret Headers source and the registration mismatch failure (§7.1).
 export interface ExtensionRoutingModel {
   readonly model: Readonly<Model>;
   readonly credentialStatus: {
@@ -1377,8 +1414,8 @@ On 2026-12-16, [CDA-437](https://datn-fit-hcmus.atlassian.net/browse/CDA-437)
 - **Unified `extensions.reload` pipeline** (§2.7): `/reload` executes static Skill discovery
   (`cli` → `user` → `repo`) before `setup()` (wiring `read_skill` into `baseTools` when static
   readable Skills exist), fires `resources_discover("reload")` after `setup()`, atomically reloads
-  Skills, `read_skill`, `SlashCommandRegistry`, and `session.systemPrompt` for the next `Agent Run`
-  in the same `Session`, and persists an updated `system_prompt` record to the `Session file`.
+  Skills, `read_skill` and `SlashCommandRegistry`. The next Agent Run checks whether to persist a
+  new `system_prompt` (CDA-635, ADR 0009 §4.7).
 
 On 2026-12-17, [CDA-448](https://datn-fit-hcmus.atlassian.net/browse/CDA-448)
 ([ADR 0016](./0016-settings-manager.md) §2.4, §5.2) amended this record:
