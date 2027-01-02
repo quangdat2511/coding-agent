@@ -90,6 +90,8 @@ export interface ResourceDiagnostic {
   readonly origin?: string;
   readonly sessionId?: string;
   readonly fatal?: boolean;
+  readonly tool?: "bun" | "git";
+  readonly exitCode?: number | null;
   readonly collision?: ResourceCollision;
   readonly ai?: AssistantMessageDiagnostic;
 }
@@ -181,6 +183,8 @@ function sanitizeDiagnostic(
     ...(item.origin === undefined ? {} : { origin: scrub(item.origin) }),
     ...(item.sessionId === undefined ? {} : { sessionId: item.sessionId }),
     ...(item.fatal === undefined ? {} : { fatal: item.fatal }),
+    ...(item.tool === undefined ? {} : { tool: item.tool }),
+    ...(item.exitCode === undefined ? {} : { exitCode: item.exitCode }),
     ...(item.collision === undefined
       ? {}
       : { collision: sanitizeCollision(item.collision, redact) }),
@@ -838,6 +842,8 @@ export interface PackageDiagnosticInput {
   readonly source?: string;
   readonly origin?: string;
   readonly fatal?: boolean;
+  readonly tool?: "bun" | "git";
+  readonly exitCode?: number | null;
 }
 
 export function fromPackageDiagnostic(
@@ -854,6 +860,8 @@ export function fromPackageDiagnostic(
     ...(diag.source === undefined ? {} : { source: diag.source }),
     ...(diag.origin === undefined ? {} : { origin: diag.origin }),
     ...(diag.fatal === undefined ? {} : { fatal: diag.fatal }),
+    ...(diag.tool === undefined ? {} : { tool: diag.tool }),
+    ...(diag.exitCode === undefined ? {} : { exitCode: diag.exitCode }),
   };
 }
 

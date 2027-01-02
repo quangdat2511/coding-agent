@@ -11,7 +11,7 @@ import { listenForCancellation } from "./cancellation.ts";
 import { createConfiguredChildLauncher } from "./child-launcher.ts";
 import { type ParseCommandLineResult, parseCommandLine } from "./command-line.ts";
 import { installCrashBoundary } from "./crash-boundary.ts";
-import type { CrashContext } from "./crash-log.ts";
+import { applyCommandCrashContext, type CrashContext } from "./crash-log.ts";
 import { readProviderLoginStatuses, readStartupCredentials } from "./credentials-file.ts";
 import { createAddOnlyRedactor, diagnostic, redactorOfFlagDiagnostics } from "./diagnostics.ts";
 import type { ExitCode } from "./exit-codes.ts";
@@ -45,7 +45,7 @@ const context: CrashContext = {
 };
 const boundary = installCrashBoundary(context);
 const commandLine = parseCommandLine(process.argv.slice(2), cwd);
-if (commandLine.ok) context.command = commandLine.command;
+if (commandLine.ok) applyCommandCrashContext(context, commandLine);
 // RPC mode and One-shot mode keep standard output for their own output, and send what anything
 // else prints there to standard error (ADR 0025 §7.3).
 const takenOutput =
@@ -145,8 +145,6 @@ async function main(
   }
   const home = context.home;
   context.repoRoot = resolve(cwd, "repoRoot" in parsed.args ? parsed.args.repoRoot : ".");
-  if (parsed.command === "run")
-    context.flags = { profile: parsed.args.profile, approvalPolicy: parsed.args.approvalPolicy };
   let modelsFile: ModelsFileResult | undefined;
   if (
     savesSession ||

@@ -23,13 +23,56 @@ const ENTRY_MODES: Readonly<Partial<Record<Command, string>>> = {
   "one-shot": "one-shot",
 };
 
+export type PackageAction = "install" | "remove" | "update" | "list";
+
+export interface CrashContextFlags {
+  readonly profile?: "terminalbench" | "default";
+  readonly approvalPolicy?: "ask" | "auto-approve";
+  readonly offline?: boolean;
+  readonly temporaryPackageCount?: number;
+}
+
 export interface CrashContext {
   readonly home: string;
   repoRoot: string;
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly redact: Redact;
   command?: Command;
-  flags?: { profile: "terminalbench" | "default"; approvalPolicy: "ask" | "auto-approve" };
+  packageAction?: PackageAction;
+  flags?: CrashContextFlags;
+}
+
+export function applyCommandCrashContext(
+  context: CrashContext,
+  parsed: Extract<ParseCommandLineResult, { ok: true }>,
+): void {
+  context.command = parsed.command;
+  if (parsed.command === "run") {
+    context.flags = { profile: parsed.args.profile, approvalPolicy: parsed.args.approvalPolicy };
+    return;
+  }
+  if (parsed.command === "packages") {
+    context.packageAction = parsed.args.subcommand;
+    if (parsed.args.offline) context.flags = { offline: true };
+    return;
+  }
+  if (
+    parsed.command === "interactive" ||
+    parsed.command === "one-shot" ||
+    parsed.command === "rpc"
+  ) {
+    const offline = parsed.args.offline === true ? true : undefined;
+    const temporaryPackageCount =
+      parsed.args.packages !== undefined && parsed.args.packages.length > 0
+        ? parsed.args.packages.length
+        : undefined;
+    if (offline !== undefined || temporaryPackageCount !== undefined) {
+      context.flags = {
+        ...(offline === undefined ? {} : { offline }),
+        ...(temporaryPackageCount === undefined ? {} : { temporaryPackageCount }),
+      };
+    }
+  }
 }
 
 export type Trigger = "uncaughtException" | "unhandledRejection" | "mainCatch";
@@ -156,7 +199,7 @@ export function writeCrashLog(
   const message = singleLine(String(info.message));
   const banner = `coding-agent: internal error: ${message}\ncoding-agent: crash log `;
   try {
-    const { home, repoRoot, command, flags, env } = context;
+    const { home, repoRoot, command, packageAction, flags, env } = context;
     const timestamp = new Date().toISOString();
     // Keep the schema's fixed literals intact even when a short credential overlaps an enum.
     const envelope = {
@@ -174,6 +217,7 @@ export function writeCrashLog(
         isCompiledBinary: BUILD_INFO.commit !== null,
         entryMode: (command && ENTRY_MODES[command]) ?? "cli",
         subcommand: command,
+        ...(packageAction === undefined ? {} : { packageAction }),
         flags: flags ?? {},
         repoRootBasename: bounded(clean(basename(repoRoot)), 256),
       },

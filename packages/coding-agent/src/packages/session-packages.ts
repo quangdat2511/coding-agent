@@ -1,4 +1,5 @@
 import type { ChildProcessLauncher } from "@coding-agent/tools";
+import type { PackagesDebugSnapshot } from "../bug-report.ts";
 import { messageOf, type Redact } from "../diagnostics.ts";
 import { fromPackageDiagnostic, type ResourceDiagnosticInput } from "../resource-diagnostics.ts";
 import type { SettingsManager } from "../settings/manager.ts";
@@ -39,6 +40,7 @@ export interface PackageResolution {
 
 export interface SessionPackages {
   current(): ResolvedPackages;
+  debugSnapshot(): PackagesDebugSnapshot;
   // Fail-open: a failure leaves no Packages, with a diagnostic.
   resolve(
     mode: "startup" | "reload",
@@ -93,6 +95,21 @@ export function createSessionPackages(options: SessionPackagesOptions): SessionP
 
   return {
     current: () => snapshot,
+    debugSnapshot: () => ({
+      repositoryTrust: repositoryTrustStatusOf(projectTrust),
+      offline: manager.isOffline(offline),
+      gitAvailable: manager.gitAvailable(),
+      inventory: snapshot.packages.map((entry) => ({
+        canonicalIdentity: entry.redactedIdentity,
+        scope: entry.scope,
+        sourceType: entry.sourceType,
+        status: entry.status,
+        pinned: entry.pinned,
+        filtered: entry.filtered,
+        counts: entry.counts,
+      })),
+      lastResolve: snapshot.summary,
+    }),
     async resolve(mode, signal, onProgress) {
       try {
         snapshot = await manager.resolve({
@@ -121,6 +138,8 @@ export function createSessionPackages(options: SessionPackagesOptions): SessionP
             message: redact(diag.message),
             ...(diag.path === undefined ? {} : { path: redact(diag.path) }),
             ...(diag.origin === undefined ? {} : { origin: diag.origin }),
+            ...(diag.tool === undefined ? {} : { tool: diag.tool }),
+            ...(diag.exitCode === undefined ? {} : { exitCode: diag.exitCode }),
           },
           mode,
         ),

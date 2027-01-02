@@ -1,7 +1,8 @@
 import { expect, it } from "bun:test";
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { writeCrashLog } from "../src/crash-log.ts";
+import { parseCommandLine } from "../src/command-line.ts";
+import { applyCommandCrashContext, type CrashContext, writeCrashLog } from "../src/crash-log.ts";
 import { noModeBits, noSignalHandlers } from "./support/platform.ts";
 import {
   bunLikeShebang,
@@ -140,6 +141,7 @@ it.each([
   ["acp", "acp"],
   ["one-shot", "one-shot"],
   ["sessions", "cli"],
+  ["packages", "cli"],
 ] as const)("logs the entry mode of %s as %s", async (command, entryMode) =>
   withTemporaryDirectory(async (home) => {
     writeCrashLog({ ...context(home), command }, "mainCatch", new Error("oops"));
@@ -148,6 +150,57 @@ it.each([
     expect(record).toMatchObject({ runtime: { entryMode, subcommand: command } });
   }),
 );
+
+it("records packages subcommand, packageAction, offline/temporaryPackageCount flags, and CODING_AGENT_OFFLINE while excluding NPM_*/BUN_*/GIT_* env vars", async () =>
+  withTemporaryDirectory(async (home) => {
+    const parsedPackages = parseCommandLine(
+      ["packages", "install", "npm:secret-pkg", "--offline"],
+      home,
+    );
+    expect(parsedPackages.ok).toBe(true);
+    const pkgCtx = {
+      ...context(home),
+      env: {
+        CODING_AGENT_OFFLINE: "1",
+        BUN_INSTALL_CACHE_DIR: "/tmp/bun-cache",
+        NPM_TOKEN: "npm_secret_token",
+        BUN_CONFIG_TOKEN: "bun_secret_token",
+        GIT_ASKPASS: "/usr/bin/askpass",
+        GIT_SSH_COMMAND: "ssh -i /home/user/.ssh/id_secret",
+      },
+    };
+    if (parsedPackages.ok) applyCommandCrashContext(pkgCtx, parsedPackages);
+    writeCrashLog(pkgCtx, "mainCatch", new Error("install failed"));
+
+    const logs = join(home, "logs");
+    const raw = readFileSync(join(logs, readdirSync(logs)[0] ?? ""), "utf8");
+    const record = JSON.parse(raw);
+    expect(record.runtime).toMatchObject({
+      entryMode: "cli",
+      subcommand: "packages",
+      packageAction: "install",
+      flags: { offline: true },
+    });
+    expect(record.terminal.env).toEqual({ CODING_AGENT_OFFLINE: "1" });
+    expect(raw).not.toContain("secret-pkg");
+    expect(raw).not.toContain("bun-cache");
+    expect(raw).not.toContain("npm_secret_token");
+    expect(raw).not.toContain("bun_secret_token");
+    expect(raw).not.toContain("askpass");
+    expect(raw).not.toContain("id_secret");
+
+    // Interactive/one-shot/rpc record temporaryPackageCount, never raw --package values.
+    const parsedInteractive = parseCommandLine(
+      ["--offline", "--package", "npm:@corp/private-pkg", "--package", "git:corp.internal/a/b"],
+      home,
+    );
+    expect(parsedInteractive.ok).toBe(true);
+    const interactiveCtx: CrashContext = context(home);
+    if (parsedInteractive.ok) applyCommandCrashContext(interactiveCtx, parsedInteractive);
+    expect(interactiveCtx.flags).toEqual({ offline: true, temporaryPackageCount: 2 });
+    expect(JSON.stringify(interactiveCtx)).not.toContain("private-pkg");
+    expect(JSON.stringify(interactiveCtx)).not.toContain("corp.internal");
+  }));
 
 it.skipIf(noSignalHandlers)(
   "forces shutdown on a second signal during stalled startup",

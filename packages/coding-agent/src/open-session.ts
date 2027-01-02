@@ -1348,6 +1348,7 @@ export async function openSession(
         globalRaw: settingsManager.getGlobalRaw(),
         repoRaw: settingsManager.getRepoRaw(),
       },
+      packages: sessionPackages.debugSnapshot(),
     });
     const controller = createSessionController({
       telemetry,
