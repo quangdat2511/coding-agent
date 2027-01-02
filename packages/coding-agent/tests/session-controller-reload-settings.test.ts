@@ -116,9 +116,9 @@ describe("Session Controller extensions.reload and the Settings Files", () => {
           text: event.text,
           transformed: false,
         }),
-        reload: async (sessionId) => {
+        reload: async (sessionId, control) => {
           order.push("extensions");
-          return await reloadedExtensions(sessionId);
+          return await reloadedExtensions(sessionId, control);
         },
       },
       reloadPromptTemplates: async () => {
@@ -159,9 +159,9 @@ describe("Session Controller extensions.reload and the Settings Files", () => {
           text: event.text,
           transformed: false,
         }),
-        reload: async (sessionId) => {
+        reload: async (sessionId, control) => {
           reloads += 1;
-          return await reloadedExtensions(sessionId);
+          return await reloadedExtensions(sessionId, control);
         },
       },
     });

@@ -17,6 +17,9 @@ export interface TuiModel {
   // While a Virtual Model picks the model of a Coding Task, before its Agent Run opens. The cancel
   // keys end it.
   readonly routing?: { readonly submissionId: string };
+  // While an Extension Reload runs. `progress`, the latest Package progress, takes the bottom
+  // border in place of the key hints, and the cancel keys end the Package installs (ADR 0030 §5.2).
+  readonly reload?: { readonly progress?: string };
   // The Agent Run shown, from its start until it settles. The cancel keys name it.
   readonly run?: TuiRun;
   // The Extension Commands that run, in the order they started, from the Session Controller's
@@ -500,6 +503,7 @@ type RoutingActive = { readonly code: "routing_active" };
 // No model is selected yet.
 type NoModel = { readonly code: "no_model" };
 type Reloading = { readonly code: "reloading" };
+type NoReload = { readonly code: "no_reload" };
 type SigningIn = { readonly code: "signing_in" };
 type EmptyText = { readonly code: "empty_text" };
 type InvalidArgs = {
@@ -905,6 +909,10 @@ export interface TuiActions {
   readonly "compaction.cancel": {
     readonly args: { readonly compactionId: string };
     readonly reply: Promise<TuiReply<object, Settled | Stopping>>;
+  };
+  readonly "extensions.cancelReload": {
+    readonly args: Readonly<Record<string, never>>;
+    readonly reply: Promise<TuiReply<object, NoReload | Stopping>>;
   };
   readonly "session.export": {
     readonly args: { readonly path?: string };

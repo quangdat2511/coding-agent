@@ -269,6 +269,8 @@ const REQUESTS: { readonly [M in RpcMethod]: Extract<RpcRequest, { method: M }> 
   "queue.delete": { ...head, method: "queue.delete", params: { itemId: "q-1" } },
   "queue.dequeue": { ...head, method: "queue.dequeue", params: {} },
   "extensions.reload": { ...head, method: "extensions.reload", params: {} },
+  "extensions.cancelReload": { ...head, method: "extensions.cancelReload", params: {} },
+  "packages.list": { ...head, method: "packages.list", params: {} },
 };
 const requests = Object.values(REQUESTS);
 
@@ -282,11 +284,13 @@ const WITHOUT_REQUIRED_PARAMS: Readonly<Record<MethodWithoutRequiredParams, true
   "model.list": true,
   "queue.dequeue": true,
   "extensions.reload": true,
+  "extensions.cancelReload": true,
+  "packages.list": true,
 };
 
 describe("what the program sends", () => {
-  it("passes for initialize and the 15 Actions", () => {
-    expect(requests).toHaveLength(16);
+  it("passes for initialize and the 17 Actions", () => {
+    expect(requests).toHaveLength(18);
     for (const request of requests)
       expect({ request, ok: isRequest(request) }).toMatchObject({ ok: true });
   });
@@ -401,6 +405,22 @@ const RESULTS: { readonly [M in RpcMethod]: readonly RpcResults[M][] } = {
   "queue.delete": [{}],
   "queue.dequeue": [{ texts: ["one"] }],
   "extensions.reload": [{ loaded: [], failed: [], skipped: [] }],
+  "extensions.cancelReload": [{}],
+  "packages.list": [
+    { packages: [], repositoryTrust: "none" },
+    {
+      packages: [
+        {
+          canonicalIdentity: "npm:tools",
+          scope: "global",
+          sourceType: "npm",
+          status: "installed",
+          counts: { extensions: 1, skills: 0, prompts: 0 },
+        },
+      ],
+      repositoryTrust: "trusted",
+    },
+  ],
 };
 
 describe("what the agent answers", () => {

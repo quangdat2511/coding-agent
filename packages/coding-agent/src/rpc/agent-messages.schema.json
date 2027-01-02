@@ -3605,6 +3605,24 @@
           },
           "required": ["loaded", "failed", "skipped"]
         },
+        "extensions.cancelReload": {
+          "type": "object"
+        },
+        "packages.list": {
+          "type": "object",
+          "properties": {
+            "packages": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/PackageStatusEntry"
+              }
+            },
+            "repositoryTrust": {
+              "$ref": "#/definitions/RepositoryTrustStatus"
+            }
+          },
+          "required": ["packages", "repositoryTrust"]
+        },
         "initialize": {
           "$ref": "#/definitions/InitializeResult"
         },
@@ -3615,10 +3633,12 @@
       "required": [
         "compaction.cancel",
         "dialog.resolve",
+        "extensions.cancelReload",
         "extensions.reload",
         "initialize",
         "model.list",
         "model.select",
+        "packages.list",
         "queue.delete",
         "queue.dequeue",
         "queue.sendNow",
@@ -3698,6 +3718,52 @@
         }
       },
       "required": ["code", "message"]
+    },
+    "PackageStatusEntry": {
+      "type": "object",
+      "properties": {
+        "canonicalIdentity": {
+          "type": "string"
+        },
+        "scope": {
+          "$ref": "#/definitions/PackageScope"
+        },
+        "sourceType": {
+          "type": "string",
+          "enum": ["npm", "git", "local"]
+        },
+        "status": {
+          "$ref": "#/definitions/ListedPackageStatus"
+        },
+        "counts": {
+          "type": "object",
+          "properties": {
+            "extensions": {
+              "type": "number"
+            },
+            "skills": {
+              "type": "number"
+            },
+            "prompts": {
+              "type": "number"
+            }
+          },
+          "required": ["extensions", "skills", "prompts"]
+        }
+      },
+      "required": ["canonicalIdentity", "scope", "sourceType", "status", "counts"]
+    },
+    "PackageScope": {
+      "type": "string",
+      "enum": ["global", "repository", "temporary"]
+    },
+    "ListedPackageStatus": {
+      "type": "string",
+      "enum": ["installed", "missing", "filtered", "delta", "pinned", "untrusted", "failed"]
+    },
+    "RepositoryTrustStatus": {
+      "type": "string",
+      "enum": ["trusted", "untrusted", "none"]
     },
     "InitializeResult": {
       "type": "object",
@@ -4908,6 +4974,64 @@
             }
           ]
         },
+        "extensions.cancelReload": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "not_initialized"
+                }
+              },
+              "required": ["code"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "no_reload"
+                }
+              },
+              "required": ["code"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "stopping"
+                }
+              },
+              "required": ["code"]
+            }
+          ]
+        },
+        "packages.list": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "not_initialized"
+                }
+              },
+              "required": ["code"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "stopping"
+                }
+              },
+              "required": ["code"]
+            }
+          ]
+        },
         "initialize": {
           "$ref": "#/definitions/InitializeRefusal"
         }
@@ -4915,10 +5039,12 @@
       "required": [
         "compaction.cancel",
         "dialog.resolve",
+        "extensions.cancelReload",
         "extensions.reload",
         "initialize",
         "model.list",
         "model.select",
+        "packages.list",
         "queue.delete",
         "queue.dequeue",
         "queue.sendNow",

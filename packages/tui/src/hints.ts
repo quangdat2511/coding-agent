@@ -72,15 +72,15 @@ const DOWN_KEY = "down";
 // Tool Call and no compaction row with notes. The details hint comes last, so a narrow terminal
 // cuts it first. `thinking.toggle` has no hint (ADR 0017 §3). `cancellable` is what the cancel key
 // stops while no run is shown, and the modes that read the key table name it in place of Quit. For a
-// Manual Compaction or a routing the Prompt names only that key. While an Extension Command runs it
-// keeps its other keys, since a Coding Task can still start.
+// Manual Compaction, a routing or an Extension Reload the Prompt names only that key. While an
+// Extension Command runs it keeps its other keys, since a Coding Task can still start.
 export function keyHints(
   mode: HintMode,
   bindings: KeyBindings,
   style: HintStyle,
   queued = false,
   details?: DetailsView,
-  cancellable?: "compaction" | "routing" | "command",
+  cancellable?: "compaction" | "routing" | "command" | "reload",
 ): string {
   const bound = <C extends KeyContext>(context: C, id: ContextBindings[C], label: string) => {
     const key = firstKeyLabel(bindings, context, id, style);
@@ -120,7 +120,7 @@ export function keyHints(
       ];
       break;
     case "idle":
-      if (cancellable === "compaction" || cancellable === "routing") {
+      if (cancellable !== undefined && cancellable !== "command") {
         hints = [cancelShown("prompt")];
         break;
       }

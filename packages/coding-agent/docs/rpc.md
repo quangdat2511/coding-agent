@@ -115,6 +115,8 @@ A reply has a `result` or an `error`:
 | `queue.delete` | deletes one waiting Steer or Follow-up |
 | `queue.dequeue` | empties the Prompt Queue and returns the texts |
 | `extensions.reload` | loads the settings, Extensions, Skills and Prompt Templates again |
+| `extensions.cancelReload` | stops the Package installs of a running reload, which then goes on |
+| `packages.list` | lists the configured Packages and whether the repository is trusted |
 
 ## A prompt from start to end
 

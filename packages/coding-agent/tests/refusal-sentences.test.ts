@@ -129,6 +129,11 @@ const EVERY_REFUSAL: EveryRefusal = {
     failed,
     stopping: { code: "stopping" },
   },
+  "extensions.cancelReload": {
+    no_reload: { code: "no_reload" },
+    stopping: { code: "stopping" },
+  },
+  "packages.list": { stopping: { code: "stopping" } },
   "trust.decide": {
     run_active: { code: "run_active" },
     compacting: { code: "compacting" },

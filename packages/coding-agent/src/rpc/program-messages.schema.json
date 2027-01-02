@@ -451,6 +451,54 @@
             }
           },
           "required": ["id", "jsonrpc", "method"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "params": {
+              "type": "object",
+              "additionalProperties": {
+                "not": {}
+              }
+            },
+            "jsonrpc": {
+              "type": "string",
+              "const": "2.0"
+            },
+            "id": {
+              "$ref": "#/definitions/RpcId"
+            },
+            "method": {
+              "type": "string",
+              "const": "extensions.cancelReload"
+            }
+          },
+          "required": ["id", "jsonrpc", "method"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "params": {
+              "type": "object",
+              "additionalProperties": {
+                "not": {}
+              }
+            },
+            "jsonrpc": {
+              "type": "string",
+              "const": "2.0"
+            },
+            "id": {
+              "$ref": "#/definitions/RpcId"
+            },
+            "method": {
+              "type": "string",
+              "const": "packages.list"
+            }
+          },
+          "required": ["id", "jsonrpc", "method"]
         }
       ]
     },

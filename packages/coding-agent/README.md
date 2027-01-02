@@ -357,6 +357,13 @@ during an Agent Run or Manual Compaction and before a Session is saved or a mode
 The report includes up to 100 diagnostics and a recent Crash Log, with a total limit of
 256 KiB. Review the file before sharing it. Free text in crash messages can still be sensitive.
 
+### Packages
+
+`/packages` lists the configured Packages by Package Scope, with each one's status and resource
+counts. It works during an Agent Run. Change Packages with `coding-agent packages`, then run
+`/reload`. While a reload installs a Package, the bottom border shows it, and Esc or Ctrl+C
+cancels the install. The reload then goes on with what is on disk.
+
 ### Exporting a Session
 
 `/export [path]` writes the Session as one HTML page that a browser opens without a network

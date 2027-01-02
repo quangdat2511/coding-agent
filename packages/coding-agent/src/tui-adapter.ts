@@ -58,12 +58,13 @@ function emptyModel(state: ControllerState): TuiModel {
   return withState({ sessionView: [], session: state.session, queue: state.queue }, state);
 }
 
-// Maps the controller's state onto `session`, `compaction`, `routing`, `run`, `extensionCommands`,
-// `queue`, Slash Commands, and Extension UI JSON state.
+// Maps the controller's state onto `session`, `compaction`, `routing`, `reload`, `run`,
+// `extensionCommands`, `queue`, Slash Commands, and Extension UI JSON state.
 function withState(model: TuiModel, state: ControllerState): TuiModel {
   const {
     compaction: _shownCompaction,
     routing: _shownRouting,
+    reload: _shownReload,
     run: _shownRun,
     extensionCommands: _shownCommands,
     pendingDialogs: _shownDialogs,
@@ -83,6 +84,7 @@ function withState(model: TuiModel, state: ControllerState): TuiModel {
     session: state.session,
     ...(state.compaction === undefined ? {} : { compaction: state.compaction }),
     ...(state.routing === undefined ? {} : { routing: state.routing }),
+    ...(state.reload === undefined ? {} : { reload: state.reload }),
     ...(state.run === undefined ? {} : { run: state.run }),
     ...(state.extensionCommands === undefined
       ? {}
