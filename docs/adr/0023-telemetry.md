@@ -663,6 +663,8 @@ On 2027-01-01, [CDA-541](https://datn-fit-hcmus.atlassian.net/browse/CDA-541) am
   join its last one. Each process checks the cap before it writes, without a lock, so processes that
   share a file can pass it by one line each. A lock that never waits would end the trace of every
   process that met a busy one, and a waiting lock would block the Session.
+  A last line without its line end gets one at the offset where the file ended, also without a lock,
+  so that processes that find it at once leave no blank line.
 
 ## Considered Options
 

@@ -11,6 +11,7 @@ import {
   readSync,
   statSync,
   unlinkSync,
+  writeSync,
 } from "node:fs";
 import { join } from "node:path";
 import type { Clock } from "@coding-agent/agent-core";
@@ -79,9 +80,11 @@ const diskTraceFiles: TraceFileSystem = {
     const fd = openSync(path, first ? flags | constants.O_CREAT : flags, 0o600);
     try {
       const { size } = fstatSync(fd);
-      const line = first && endsInsideLine(path, size) ? `\n${text}` : text;
-      if (size + Buffer.byteLength(line) > maxBytes) return false;
-      appendFileSync(fd, line);
+      const cut = first && endsInsideLine(path, size);
+      if (size + (cut ? 1 : 0) + Buffer.byteLength(text) > maxBytes) return false;
+      // A file that grew since has another writer, which ended the line or is still writing its own.
+      if (cut && fstatSync(fd).size === size) endLineAt(path, size);
+      appendFileSync(fd, text);
       return true;
     } finally {
       closeSync(fd);
@@ -97,6 +100,17 @@ function endsInsideLine(path: string, size: number): boolean {
   try {
     const last = Buffer.alloc(1);
     return readSync(fd, last, 0, 1, size - 1) === 1 && last.toString() !== "\n";
+  } finally {
+    closeSync(fd);
+  }
+}
+
+// Writes at a fixed offset, not at the end of the file, so that processes that find the same cut line
+// at once end it once together. If each one appended the line end, the file would get blank lines.
+function endLineAt(path: string, offset: number): void {
+  const fd = openSync(path, constants.O_WRONLY);
+  try {
+    writeSync(fd, "\n", offset);
   } finally {
     closeSync(fd);
   }
