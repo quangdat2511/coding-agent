@@ -29,8 +29,9 @@ READ_DESIGN, READ_TEST_PLAN, SUMMARY, ANSWER = (
     f"google/compaction-task/turn-{turn}.txt" for turn in range(1, 5)
 )
 # Reuses live recordings (same pattern as PRUNED_SESSION in compaction-end-to-end.test.ts): an
-# extra read of docs/test-plan.md before turn 2 puts a long Tool Result before the Protected Start,
-# so the threshold compaction before turn 4 prunes instead of summarizing.
+# extra read of docs/test-plan.md before turn 2 puts a long Tool Result before the Protected Start.
+# The threshold compaction before turn 4 prunes only because the recorded promptTokenCount of
+# compaction-task/turn-2 leaves out that read. With that read counted, it would summarize.
 PRUNE_FIXTURES = ["google/compaction-manual/turn-1.txt", READ_DESIGN, READ_TEST_PLAN, ANSWER]
 # Under "auto-approve" on Linux, `coding-agent run` refuses to start below a process that holds a
 # provider key.

@@ -27,9 +27,10 @@ export const MANUAL_RUN = {
   summary: "google/compaction-manual/turn-3.txt",
 } as const;
 
-// Reuses the live recordings: an initial `read` of docs/test-plan.md before COMPACTION_RUN's two
-// `read` turns puts a long Tool Result before the Protected Start, so the threshold compaction
-// before turn 4 prunes instead of summarizing, followed by the text answer.
+// Reuses live recordings: an extra `read` of docs/test-plan.md before COMPACTION_RUN's two `read`
+// turns puts a long Tool Result before the Protected Start, followed by the text answer. The
+// threshold compaction before turn 4 prunes only because the recorded promptTokenCount of
+// compaction-task/turn-2 leaves out that first read; with it counted, it would summarize.
 export const COMPACTION_PRUNE_RUN = [
   MANUAL_RUN.readTestPlan,
   COMPACTION_RUN.readDesign,
