@@ -506,6 +506,7 @@ type Reloading = { readonly code: "reloading" };
 type NoReload = { readonly code: "no_reload" };
 type SigningIn = { readonly code: "signing_in" };
 type EmptyText = { readonly code: "empty_text" };
+type RunBeforeUnsuccessful = { readonly code: "run_before_unsuccessful" };
 type InvalidArgs = {
   readonly code: "invalid_args";
   readonly command: string;
@@ -809,6 +810,7 @@ export interface TuiActions {
             readonly bugReportPath?: string;
           },
         | EmptyText
+        | RunBeforeUnsuccessful
         | RunActive
         | RoutingActive
         | Compacting

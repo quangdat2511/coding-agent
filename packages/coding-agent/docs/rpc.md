@@ -152,7 +152,11 @@ agent    {"jsonrpc":"2.0","method":"session.update","params":{"type":"appended",
      the same `commandId` says why.
 
    When the run of a waiting Follow-up cannot start, a `session_notice` with `refusedStart` has the
-   `itemIds` of the Follow-ups and the `message`. They are then back in the Prompt Queue.
+   `itemIds` of the Follow-ups and the `message`. They go back to the Prompt Queue.
+
+   To send a prompt that only makes sense after the current run succeeds, add the id of that run as
+   `afterRunId`. If the run has ended otherwise by then, the prompt is refused with
+   `run_before_unsuccessful`.
 3. **Follow.** `session.update` has a `type`:
    - `appended`: a new entry of the Session log. An answer arrives in pieces as
      `assistant_content_delta`, cut anywhere, and then whole in `assistant_message_completed`. The

@@ -18,7 +18,6 @@ export interface SessionNotice {
   // or reword it (ADR 0025 §6).
   readonly code?: NoticeCode;
   readonly commandId?: string;
-  // The Follow-ups whose run could not start, and why.
   readonly refusedStart?: { readonly itemIds: readonly string[]; readonly message: string };
 }
 

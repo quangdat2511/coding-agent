@@ -47,6 +47,8 @@ export function describeSubmitRefusal(reason: Refusal<"session.submit">): string
   switch (reason.code) {
     case "empty_text":
       return "There is no Coding Task to run.";
+    case "run_before_unsuccessful":
+      return "The run before it did not succeed; nothing was sent.";
     case "run_active":
       return "A Coding Task is running; run this command once it ends.";
     case "routing_active":

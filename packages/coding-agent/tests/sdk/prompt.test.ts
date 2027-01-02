@@ -408,6 +408,40 @@ describe("a prompt on a Virtual Model", () => {
   );
 
   it(
+    "leaves the routing calls of a command to it when another one ends first",
+    async () => {
+      await withRpcFixture(async (fixture) => {
+        const router = await withRouter(fixture);
+        const commands = await writeExtension(
+          fixture,
+          "side-by-side",
+          `const sent = Promise.withResolvers();
+           const finish = Promise.withResolvers();
+           api.registerCommand("first", { description: "Ends first", handler: () => sent.promise });
+           api.registerCommand("send", { description: "Sends", async handler(args, ctx) {
+             await ctx.sendUserMessage(args);
+             sent.resolve();
+             await finish.promise;
+           } });
+           api.registerCommand("finish", { description: "Ends it", handler: () => finish.resolve() });`,
+        );
+        fixture.model.willReply({ text: "Small." });
+        await using session = await startIn(fixture, {
+          model: "router/auto",
+          args: ["--extension", router, "--extension", commands],
+        });
+
+        const first = session.prompt("/first");
+        const sender = session.prompt("/send lost");
+        expect(await first).toMatchObject({ usage: { inputTokens: 0 } });
+        await session.prompt("/finish");
+        expect(await sender).toMatchObject({ usage: { inputTokens: 1 } });
+      });
+    },
+    TEST_MS,
+  );
+
+  it(
     "has the reason when it waited as a Follow-up and its own start was refused",
     async () => {
       await withRpcFixture(async (fixture) => {
@@ -576,38 +610,155 @@ describe("the text of a prompt", () => {
 });
 
 describe("a prompt that is still being sent", () => {
-  const withSlowInput = (fixture: Parameters<typeof writeExtension>[0]) =>
-    writeExtension(
-      fixture,
-      "slow-input",
-      `api.on("input", ({ text }) => text.startsWith("slow") ? Bun.sleep(500) : undefined);`,
-    );
+  type Fixture = Parameters<Parameters<typeof withRpcFixture>[0]>[0];
+
+  // The `input` hook of a text that starts with "held" ends only once the test says so.
+  async function withHeldInput(
+    test: (held: {
+      readonly fixture: Fixture;
+      readonly args: readonly string[];
+      readonly entered: Promise<void>;
+      readonly release: (answer?: "go on" | "die") => void;
+    }) => Promise<void>,
+  ): Promise<void> {
+    const entered = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<string>();
+    const server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      idleTimeout: 0,
+      async fetch() {
+        entered.resolve();
+        return new Response(await answer.promise);
+      },
+    });
+    try {
+      await withRpcFixture(async (fixture) => {
+        const path = await writeExtension(
+          fixture,
+          "held-input",
+          `api.on("input", async ({ text }) => {
+             if (!text.startsWith("held")) return;
+             const answer = await (await fetch("${server.url.href}")).text();
+             if (answer === "die") process.kill(process.pid, "SIGKILL");
+           });
+           const finish = Promise.withResolvers();
+           api.registerCommand("wait", { description: "Waits", handler: () => finish.promise });
+           api.registerCommand("finish", { description: "Ends it", handler: () => finish.resolve() });`,
+        );
+        await test({
+          fixture,
+          args: ["--extension", path],
+          entered: entered.promise,
+          release: (text = "go on") => answer.resolve(text),
+        });
+      });
+    } finally {
+      answer.resolve("go on");
+      server.stop(true);
+    }
+  }
 
   it(
     "is refused with those behind it when the run before it fails",
     async () => {
-      await withRpcFixture(async (fixture) => {
-        const path = await withSlowInput(fixture);
+      await withHeldInput(async ({ fixture, args, entered, release }) => {
         const held = heldReply();
         fixture.model.willReply({ streamError: "The stream broke.", heldUntil: held.released });
-        await using session = await startIn(fixture, { args: ["--extension", path] });
+        await using session = await startIn(fixture, { args });
 
         const first = session.prompt("One");
-        const next = first.catch(() => session.prompt("Four"));
+        const retry = first.catch(() => session.prompt("Retry"));
         await eventually(() => (session.state.run?.modelTurn ?? 0) > 0, "run");
-        const errors = Promise.all(
-          [first, session.prompt("slow two"), session.prompt("Three")].map(thrownBy),
+        const behind = Promise.all(
+          [session.prompt("held two"), session.prompt("Three")].map(thrownBy),
         );
-        await Bun.sleep(100);
+        await entered;
         held.release();
+        expect(await thrownBy(first)).toMatchObject({ code: "failed" });
+        release();
 
-        expect(await errors).toMatchObject([
-          { code: "failed" },
-          { code: "refused", result: { outcome: "refused" } },
+        expect(await behind).toMatchObject([
+          { code: "refused", reason: undefined, result: { outcome: "refused" } },
           { code: "refused", result: { outcome: "refused" } },
         ]);
-        expect(await next).toMatchObject({ outcome: "succeeded" });
+        expect(await retry).toMatchObject({ outcome: "succeeded" });
         expect(fixture.model.requests).toHaveLength(2);
+      });
+    },
+    TEST_MS,
+  );
+
+  it(
+    "is refused alone when a command runs beside it",
+    async () => {
+      await withHeldInput(async ({ fixture, args, entered, release }) => {
+        const held = heldReply();
+        fixture.model.willReply({ streamError: "The stream broke.", heldUntil: held.released });
+        await using session = await startIn(fixture, { args });
+
+        const first = session.prompt("One");
+        const retry = first.catch(() => session.prompt("Retry"));
+        await eventually(() => (session.state.run?.modelTurn ?? 0) > 0, "run");
+        const command = session.prompt("/wait");
+        await eventually(() => session.state.extensionCommands !== undefined, "running command");
+        const second = thrownBy(session.prompt("held two"));
+        await entered;
+        held.release();
+        expect(await thrownBy(first)).toMatchObject({ code: "failed" });
+        release();
+
+        expect(await second).toMatchObject({ code: "refused" });
+        expect(await retry).toMatchObject({ outcome: "succeeded" });
+        await session.prompt("/finish");
+        expect(await command).toMatchObject({ outcome: "handled" });
+        expect(fixture.model.requests).toHaveLength(2);
+      });
+    },
+    TEST_MS,
+  );
+
+  it(
+    "is refused when the run before it was started with `request` and fails",
+    async () => {
+      await withHeldInput(async ({ fixture, args, entered, release }) => {
+        const held = heldReply();
+        fixture.model.willReply({ streamError: "The stream broke.", heldUntil: held.released });
+        await using session = await startIn(fixture, { args });
+
+        await session.request("session.submit", { text: "One", kind: "followUp" });
+        const errors = Promise.all(
+          [session.prompt("held two"), session.prompt("Three")].map(thrownBy),
+        );
+        await entered;
+        held.release();
+        await eventually(() => session.state.run === undefined, "end of the run");
+        release();
+
+        expect(await errors).toMatchObject([{ code: "refused" }, { code: "refused" }]);
+        expect(fixture.model.requests).toHaveLength(1);
+      });
+    },
+    TEST_MS,
+  );
+
+  it(
+    "throws `ended` when the child dies after the run before it failed",
+    async () => {
+      await withHeldInput(async ({ fixture, args, entered, release }) => {
+        const held = heldReply();
+        fixture.model.willReply({ streamError: "The stream broke.", heldUntil: held.released });
+        await using session = await startIn(fixture, { args });
+
+        const first = thrownBy(session.prompt("One"));
+        await eventually(() => (session.state.run?.modelTurn ?? 0) > 0, "run");
+        const second = thrownBy(session.prompt("held two"));
+        await entered;
+        held.release();
+        expect(await first).toMatchObject({ code: "failed" });
+        release("die");
+
+        expect(await second).toMatchObject({ code: "ended", result: { outcome: "failed" } });
       });
     },
     TEST_MS,
@@ -616,19 +767,20 @@ describe("a prompt that is still being sent", () => {
   it(
     "is refused when the run before it is cancelled by its signal",
     async () => {
-      await withRpcFixture(async (fixture) => {
-        const path = await withSlowInput(fixture);
+      await withHeldInput(async ({ fixture, args, entered, release }) => {
         fixture.model.willReply({ text: "Never.", heldUntil: new Promise(() => {}) });
-        await using session = await startIn(fixture, { args: ["--extension", path] });
+        await using session = await startIn(fixture, { args });
 
         const controller = new AbortController();
-        const first = session.prompt("One", { signal: controller.signal });
+        const first = thrownBy(session.prompt("One", { signal: controller.signal }));
         await eventually(() => (session.state.run?.modelTurn ?? 0) > 0, "run");
-        const errors = Promise.all([first, session.prompt("slow two")].map(thrownBy));
-        await Bun.sleep(100);
+        const second = thrownBy(session.prompt("held two"));
+        await entered;
         controller.abort();
+        expect(await first).toMatchObject({ code: "cancelled" });
+        release();
 
-        expect(await errors).toMatchObject([{ code: "cancelled" }, { code: "refused" }]);
+        expect(await second).toMatchObject({ code: "refused" });
         expect(fixture.model.requests).toHaveLength(1);
       });
     },
@@ -638,18 +790,20 @@ describe("a prompt that is still being sent", () => {
   it(
     "refuses those behind it when its signal aborts it",
     async () => {
-      await withRpcFixture(async (fixture) => {
-        const path = await withSlowInput(fixture);
-        await using session = await startIn(fixture, { args: ["--extension", path] });
+      await withHeldInput(async ({ fixture, args, entered, release }) => {
+        await using session = await startIn(fixture, { args });
 
         const controller = new AbortController();
         const prompts = [
-          session.prompt("slow one", { signal: controller.signal }),
+          session.prompt("held one", { signal: controller.signal }),
           session.prompt("Two"),
         ];
         const errors = Promise.all(prompts.map(thrownBy));
-        await Bun.sleep(100);
+        await entered;
         controller.abort();
+        // The agent answers in order, so it has seen the cancel once it answers this.
+        await session.request("model.list", {});
+        release();
 
         expect(await errors).toMatchObject([{ code: "cancelled" }, { code: "refused" }]);
         expect(fixture.model.requests).toEqual([]);

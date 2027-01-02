@@ -2542,8 +2542,11 @@ On 2027-01-02, [CDA-590](https://datn-fit-hcmus.atlassian.net/browse/CDA-590) am
 - **State** (§7.2): an Extension Command stays in `extensionCommands` until its handler ends and all
   that it sent has started. Its entry gains `startedIds`, the ids of the Agent Runs, Manual
   Compactions, Steers and Follow-ups that it started, and `cancelled` once its signal was aborted.
+  `routing` gains the `commandId` or the `itemIds` of what the model is picked for.
 - **Session notices** (§7.2): the notice of a command that failed has its `commandId`. The notice of
   Follow-ups whose run could not start has `refusedStart`, with their `itemIds` and the `message`.
+- **`session.submit`** (§7.3): it takes an `afterRunId`, and refuses with `run_before_unsuccessful`
+  once that run, or one after it, has ended without success. See ADR 0025 §12.
 - **`run.cancel`** (§7.3): it also takes a `commandId` instead of a `runId`, and then aborts the
   signal of that Extension Command alone.
 

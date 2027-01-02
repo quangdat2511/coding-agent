@@ -153,6 +153,8 @@ function submitSentence(reason: RefusalOf<"session.submit">): string {
   switch (reason.code) {
     case "empty_text":
       return "There is no text to send.";
+    case "run_before_unsuccessful":
+      return "The run before it did not succeed; nothing was sent.";
     case "run_active":
       return "A Coding Task is running; send this again once it ends.";
     case "routing_active":

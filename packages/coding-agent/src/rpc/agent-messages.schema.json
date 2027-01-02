@@ -2709,6 +2709,15 @@
           "properties": {
             "submissionId": {
               "type": "string"
+            },
+            "commandId": {
+              "type": "string"
+            },
+            "itemIds": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             }
           },
           "required": ["submissionId"]
@@ -4026,6 +4035,16 @@
                 "code": {
                   "type": "string",
                   "const": "empty_text"
+                }
+              },
+              "required": ["code"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "run_before_unsuccessful"
                 }
               },
               "required": ["code"]

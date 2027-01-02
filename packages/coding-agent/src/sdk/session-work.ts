@@ -24,13 +24,21 @@ export interface Command {
   readonly failure: string | undefined;
 }
 
+/** A start for which a Virtual Model had to pick a model. */
+export interface Routing {
+  readonly submissionId: string;
+  /** The Extension Command or the Follow-ups that it was for, or neither for a `session.submit`. */
+  readonly commandId?: string;
+  readonly itemIds?: readonly string[];
+}
+
 export interface SessionWork {
   all(): readonly Work[];
   startedAs(ids: readonly string[]): readonly Work[];
   /** It counts as active until a state has shown it and a later one does not. */
   expectRun(id: string): void;
   command(id: string): Command;
-  routedWithoutRun(): readonly string[];
+  routedWithoutRun(): readonly Routing[];
   takeRoutingCalls(submissionId: string): readonly RpcLogEntry[];
   /** Why the run of this Follow-up could not start. */
   startRefusalOf(itemId: string): string | undefined;
@@ -69,11 +77,13 @@ export function createSessionWork(): SessionWork {
   const commands = new Map<string, Command>();
   const routingCalls = new Map<string, RpcLogEntry[]>();
   const startRefusals = new Map<string, string>();
+  const routings = new Map<string, Routing>();
   let routedNow: string | undefined;
 
   function takeRoutingCalls(submissionId: string): RpcLogEntry[] {
     const taken = routingCalls.get(submissionId) ?? [];
     routingCalls.delete(submissionId);
+    routings.delete(submissionId);
     return taken;
   }
 
@@ -163,7 +173,7 @@ export function createSessionWork(): SessionWork {
       ),
     expectRun: (id) => void track("run", id),
     command,
-    routedWithoutRun: () => [...routingCalls.keys()],
+    routedWithoutRun: () => [...routings.values()],
     takeRoutingCalls,
     startRefusalOf: (itemId) => startRefusals.get(itemId),
     takeState({ run, compaction, routing, extensionCommands = [] }) {
@@ -180,7 +190,7 @@ export function createSessionWork(): SessionWork {
         if (hasOpened && current?.id !== work.id) work.active = false;
       }
       routedNow = routing?.submissionId;
-      if (routedNow !== undefined && !routingCalls.has(routedNow)) routingCalls.set(routedNow, []);
+      if (routing !== undefined) routings.set(routing.submissionId, routing);
     },
     takeEntry(entry) {
       if ("sequence" in entry) {
@@ -211,6 +221,7 @@ export function createSessionWork(): SessionWork {
       for (const { id, active } of tracked.values()) if (!active) tracked.delete(id);
       for (const [id, { isRunning }] of commands) if (!isRunning) commands.delete(id);
       routingCalls.clear();
+      routings.clear();
       startRefusals.clear();
     },
   };

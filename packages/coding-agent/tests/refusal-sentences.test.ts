@@ -80,6 +80,7 @@ const EVERY_REFUSAL: EveryRefusal = {
   },
   "session.submit": {
     empty_text: { code: "empty_text" },
+    run_before_unsuccessful: { code: "run_before_unsuccessful" },
     run_active: { code: "run_active" },
     compacting: { code: "compacting" },
     no_model: { code: "no_model" },
