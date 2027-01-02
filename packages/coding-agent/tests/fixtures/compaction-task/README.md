@@ -2,12 +2,7 @@
 
 A Coding Task that passes a 32,000-token Context Window, for the end-to-end tests of compaction.
 
-- `task.md` is the task file for the summary-compaction run.
-- `prune-task.md` is the task file for the Tool Result Pruning run (ADR 0013 §18). Its first Model
-  Turn reads all of `docs/design.md` (over 4,000 characters), followed by two more Model Turns with
-  `read` Tool Calls (`docs/test-plan.md` lines 1-10, then all of `docs/test-plan.md`), so the
-  `threshold` compaction before the fourth Model Turn prunes the first Tool Result instead of
-  sending a summary request.
+- `task.md` is the task file.
 - `repo/` is the fixture repository. Each of its two documents reads as about 8,500 estimated tokens,
   so the Compaction Threshold (16,000) is passed after the second `read`, and each one alone is above
   the Kept Messages budget (8,000). A change to either one makes the recordings stale.
@@ -17,8 +12,8 @@ Settings File of its `CODING_AGENT_HOME` (`tests/support/compaction-task.ts`).
 
 ## Recorded responses
 
-`../google/compaction-task/` and `../google/compaction-manual/` are live recordings, made with
-`record-provider.ts` on 2026-12-14 with `gemini-3.5-flash-lite`.
+Both are live recordings, made with `record-provider.ts` on 2026-12-14 with
+`gemini-3.5-flash-lite`.
 
 `../google/compaction-task/` holds one headless run of `task.md`: a `read` of `docs/design.md`, a
 `read` of `docs/test-plan.md`, the summary request of the Automatic Compaction, and the text answer.
@@ -26,12 +21,6 @@ Settings File of its `CODING_AGENT_HOME` (`tests/support/compaction-task.ts`).
 `../google/compaction-manual/` holds one Session: the Coding Task "Read docs/test-plan.md once and
 say in two sentences what it covers." (a `read`, then the answer), then the summary request of
 `session.compact` with the focus "keep the test plan".
-
-`../google/compaction-prune/` holds one headless run of `prune-task.md`: a `read` of
-`docs/design.md`, a 10-line `read` of `docs/test-plan.md`, a full `read` of `docs/test-plan.md`,
-and the text answer after Tool Result Pruning replaces the first Tool Result. Its four `turn-*.txt`
-files are **hand-written** in Google's SSE stream format (not a live run), matching the wire format
-of `../google/compaction-task/`.
 
 `../google/context-overflow-400.synthetic.json` is not a recording. It is a Google `400` that was
 recorded for a refused tool declaration, with its message replaced by the Context Overflow text that
@@ -57,7 +46,7 @@ echo '{"compaction":{"contextWindow":32000}}' > "$work/home/settings.json"
 export CODING_AGENT_HOME="$work/home" CODING_AGENT_OFFLINE=1
 ```
 
-The headless summary-compaction run:
+The headless run:
 
 ```sh
 rm -rf "$fixtures/google/compaction-task"
@@ -66,18 +55,6 @@ CODING_AGENT_TEST_RECORD_DIR="$fixtures/google/compaction-task" \
   packages/coding-agent/src/cli.ts run --task-file "$fixtures/compaction-task/task.md" \
   --provider google --model gemini-3.5-flash-lite --approval-policy auto-approve \
   --output-dir "$work/out" --repo-root "$work/repo"
-```
-
-The headless Tool Result Pruning run (keep the recording only if `$work/out-prune/events.jsonl`
-holds a `compaction_completed` with outcome `pruned`):
-
-```sh
-rm -rf "$fixtures/google/compaction-prune"
-CODING_AGENT_TEST_RECORD_DIR="$fixtures/google/compaction-prune" \
-  bun --no-env-file --config=/dev/null --preload "$support/record-provider.ts" \
-  packages/coding-agent/src/cli.ts run --task-file "$fixtures/compaction-task/prune-task.md" \
-  --provider google --model gemini-3.5-flash-lite --approval-policy auto-approve \
-  --output-dir "$work/out-prune" --repo-root "$work/repo"
 ```
 
 The Session, which `/compact` cannot drive yet:

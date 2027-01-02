@@ -28,7 +28,10 @@ ARTIFACT_SHA256 = {"coding-agent-linux-x64": "a" * 64}
 READ_DESIGN, READ_TEST_PLAN, SUMMARY, ANSWER = (
     f"google/compaction-task/turn-{turn}.txt" for turn in range(1, 5)
 )
-PRUNE_FIXTURES = [f"google/compaction-prune/turn-{turn}.txt" for turn in range(1, 5)]
+# Reuses live recordings (same pattern as PRUNED_SESSION in compaction-end-to-end.test.ts): an
+# extra read of docs/test-plan.md before turn 2 puts a long Tool Result before the Protected Start,
+# so the threshold compaction before turn 4 prunes instead of summarizing.
+PRUNE_FIXTURES = ["google/compaction-manual/turn-1.txt", READ_DESIGN, READ_TEST_PLAN, ANSWER]
 # Under "auto-approve" on Linux, `coding-agent run` refuses to start below a process that holds a
 # provider key.
 HOLDS_PROVIDER_KEY = sys.platform == "linux" and any(
@@ -61,14 +64,7 @@ class CompactionLogConversionTest(unittest.TestCase):
             json.dumps({"compaction": {"contextWindow": 32_000}}), encoding="utf-8"
         )
 
-    def run_headless(
-        self,
-        name: str,
-        fixtures: list[str],
-        *,
-        task_file: Path = FIXTURE_TASK / "task.md",
-        **env: str,
-    ) -> Path:
+    def run_headless(self, name: str, fixtures: list[str], **env: str) -> Path:
         assert BUN is not None
         output_dir = self.root / name
         finished = subprocess.run(
@@ -82,7 +78,7 @@ class CompactionLogConversionTest(unittest.TestCase):
                 str(CODING_AGENT / "src" / "cli.ts"),
                 "run",
                 "--task-file",
-                str(task_file),
+                str(FIXTURE_TASK / "task.md"),
                 "--provider",
                 "google",
                 "--model",
@@ -140,9 +136,7 @@ class CompactionLogConversionTest(unittest.TestCase):
         self.assertEqual(load_run_log(output_dir).compactions, 1)
 
     def test_converts_the_log_of_a_run_that_prunes(self) -> None:
-        output_dir = self.run_headless(
-            "pruned", PRUNE_FIXTURES, task_file=FIXTURE_TASK / "prune-task.md"
-        )
+        output_dir = self.run_headless("pruned", PRUNE_FIXTURES)
 
         # Verify the real headless events.jsonl recorded a pruned compaction_completed event.
         raw_events = [

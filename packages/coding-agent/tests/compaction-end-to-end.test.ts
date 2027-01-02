@@ -15,7 +15,6 @@ import {
   COMPACTION_TASK_FILE,
   MANUAL_RUN,
   OVERFLOW_REFUSAL,
-  PRUNE_TASK_FILE,
   prepareCompactionFolders,
 } from "./support/compaction-task.ts";
 import { loggedEvents } from "./support/event-log.ts";
@@ -383,10 +382,7 @@ describe.skipIf(!cleanChain)("compaction in a headless run", () => {
     { root, env }: Folders,
     outputDir: string,
     fixtures: readonly string[],
-    {
-      taskFile = COMPACTION_TASK_FILE,
-      extra = {},
-    }: { readonly taskFile?: string; readonly extra?: Record<string, string> } = {},
+    extra: Record<string, string> = {},
   ): Promise<void> {
     const finished = await runProcess(
       [
@@ -396,7 +392,7 @@ describe.skipIf(!cleanChain)("compaction in a headless run", () => {
         cli,
         "run",
         "--task-file",
-        taskFile,
+        COMPACTION_TASK_FILE,
         ...COMPACTION_MODEL,
         "--approval-policy",
         "auto-approve",
@@ -426,7 +422,7 @@ describe.skipIf(!cleanChain)("compaction in a headless run", () => {
           folders,
           off,
           AUTOMATIC_RUN.filter((fixture) => fixture !== COMPACTION_RUN.summary),
-          { extra: { CODING_AGENT_COMPACTION: "0" } },
+          { CODING_AGENT_COMPACTION: "0" },
         );
 
         expect(await compactionEvents(on)).toMatchObject([
@@ -449,17 +445,9 @@ describe.skipIf(!cleanChain)("compaction in a headless run", () => {
       await withFolders(async (folders) => {
         const pruned = join(folders.home, "..", "pruned");
         const sentDir = join(folders.home, "..", "sent-pruned");
-        await headlessRun(
-          folders,
-          pruned,
-          [
-            COMPACTION_PRUNE_RUN.readDesign,
-            COMPACTION_PRUNE_RUN.readTestPlanHeader,
-            COMPACTION_PRUNE_RUN.readTestPlan,
-            COMPACTION_PRUNE_RUN.answer,
-          ],
-          { taskFile: PRUNE_TASK_FILE, extra: { [SENT_REQUESTS_ENV_VAR]: sentDir } },
-        );
+        await headlessRun(folders, pruned, COMPACTION_PRUNE_RUN, {
+          [SENT_REQUESTS_ENV_VAR]: sentDir,
+        });
 
         expect(await compactionEvents(pruned)).toMatchObject([
           { schemaVersion: 2, type: "compaction_started", data: { reason: "threshold" } },

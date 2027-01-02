@@ -7,8 +7,6 @@ const fixtures = join(import.meta.dir, "..", "fixtures", "compaction-task");
 
 export const COMPACTION_TASK_FILE = join(fixtures, "task.md");
 
-export const PRUNE_TASK_FILE = join(fixtures, "prune-task.md");
-
 export const COMPACTION_MODEL = ["--provider", "google", "--model", "gemini-3.5-flash-lite"];
 
 // `read` of docs/design.md, `read` of docs/test-plan.md, the summary request of the Automatic
@@ -20,16 +18,6 @@ export const COMPACTION_RUN = {
   answer: "google/compaction-task/turn-4.txt",
 } as const;
 
-// `read` of docs/design.md, a 10-line `read` of docs/test-plan.md, a full `read` of
-// docs/test-plan.md (so the threshold compaction before turn 4 prunes turn 1's Tool Result), then
-// the text answer.
-export const COMPACTION_PRUNE_RUN = {
-  readDesign: "google/compaction-prune/turn-1.txt",
-  readTestPlanHeader: "google/compaction-prune/turn-2.txt",
-  readTestPlan: "google/compaction-prune/turn-3.txt",
-  answer: "google/compaction-prune/turn-4.txt",
-} as const;
-
 // A Coding Task that only reads docs/test-plan.md, then the summary request of a Manual Compaction
 // with the focus "keep the test plan".
 export const MANUAL_RUN = {
@@ -38,6 +26,16 @@ export const MANUAL_RUN = {
   answer: "google/compaction-manual/turn-2.txt",
   summary: "google/compaction-manual/turn-3.txt",
 } as const;
+
+// Reuses the live recordings: an initial `read` of docs/test-plan.md before COMPACTION_RUN's two
+// `read` turns puts a long Tool Result before the Protected Start, so the threshold compaction
+// before turn 4 prunes instead of summarizing, followed by the text answer.
+export const COMPACTION_PRUNE_RUN = [
+  MANUAL_RUN.readTestPlan,
+  COMPACTION_RUN.readDesign,
+  COMPACTION_RUN.readTestPlan,
+  COMPACTION_RUN.answer,
+] as const;
 
 // The provider refusing a request with a Context Overflow, as a fixture-list entry.
 export const OVERFLOW_REFUSAL = "400:google/context-overflow-400.synthetic.json";
