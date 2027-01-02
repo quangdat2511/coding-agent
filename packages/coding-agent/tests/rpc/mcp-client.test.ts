@@ -425,6 +425,32 @@ describe("Client MCP Servers over RPC and SDK", () => {
         field: "params.mcpServers.both",
         secret: "secret.example",
       },
+      {
+        label: "wrong timeout type on http entry with many fields",
+        mcpServers: {
+          docs: {
+            type: "http",
+            url: "https://secret.example/mcp",
+            headers: { "X-Api-Key": "secret-header-value" },
+            oauth: {},
+            timeout: "30",
+          },
+        },
+        field: "params.mcpServers.docs.timeout",
+        secret: "secret-header-value",
+      },
+      {
+        label: "two non-string headers on http entry",
+        mcpServers: {
+          docs: {
+            type: "http",
+            url: "https://secret.example/mcp",
+            headers: { A: 1, B: 2 },
+          },
+        },
+        field: "params.mcpServers.docs.headers.A",
+        secret: "secret.example",
+      },
     ];
 
     for (const testCase of cases) {
@@ -515,6 +541,30 @@ describe("Client MCP Servers over RPC and SDK", () => {
     });
     expect(parsed).toMatchObject({
       error: { code: -32602, data: { field: "params.unknownTop" } },
+    });
+  });
+
+  it("rejects a request with eight or more unknown fields", () => {
+    const parsed = readRequest({
+      text: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          ...INITIALIZE,
+          f1: 1,
+          f2: 2,
+          f3: 3,
+          f4: 4,
+          f5: 5,
+          f6: 6,
+          f7: 7,
+          f8: 8,
+        },
+      }),
+    });
+    expect(parsed).toMatchObject({
+      error: { code: -32602, data: { field: "params.f1" } },
     });
   });
 

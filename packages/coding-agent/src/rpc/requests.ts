@@ -1,4 +1,5 @@
 import { Errors, type XSchema } from "typebox/schema";
+import { Settings } from "typebox/system";
 import { type InputLine, MAX_LINE_BYTES } from "./lines.ts";
 import schema from "./program-messages.schema.json";
 import { RPC_PROTOCOL_VERSION, type RpcFailure, type RpcId, type RpcRequest } from "./protocol.ts";
@@ -66,6 +67,17 @@ function mcpServerBranchOf(entry: unknown): 0 | 1 | "invalid_type" | undefined {
   return undefined;
 }
 
+function allErrors(expected: XSchema, message: unknown): ReturnType<typeof Errors>[1] {
+  const { maxErrors } = Settings.Get();
+  // TypeBox defaults maxErrors to 8, which truncates anyOf and additionalProperties errors.
+  Settings.Set({ maxErrors: Number.MAX_SAFE_INTEGER });
+  try {
+    return Errors(expected, message)[1];
+  } finally {
+    Settings.Set({ maxErrors });
+  }
+}
+
 function wrongField(id: RpcId, path: readonly string[], problem: string): RpcFailure {
   const field = path.join(".");
   const message = `The field "${field}" ${problem}.`;
@@ -95,7 +107,7 @@ export function readRequest(line: InputLine): RpcRequest | RpcFailure {
   }
   // The fields of another version are not ours to check.
   if (asksForAnotherVersion(message)) return message as RpcRequest;
-  const errors = Errors(expected, message)[1].filter(({ keyword }) => !FALSE_SCHEMAS.has(keyword));
+  const errors = allErrors(expected, message).filter(({ keyword }) => !FALSE_SCHEMAS.has(keyword));
   const anyOfError = errors.find(({ keyword }) => keyword === "anyOf");
   const first = errors[0];
   let error = first;
