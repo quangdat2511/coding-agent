@@ -27,6 +27,17 @@ export const MANUAL_RUN = {
   summary: "google/compaction-manual/turn-3.txt",
 } as const;
 
+// Reuses live recordings: an extra `read` of docs/test-plan.md before COMPACTION_RUN's two `read`
+// turns puts a long Tool Result before the Protected Start, followed by the text answer. The
+// threshold compaction before turn 4 prunes only because the recorded promptTokenCount of
+// compaction-task/turn-2 leaves out that first read; with it counted, it would summarize.
+export const COMPACTION_PRUNE_RUN = [
+  MANUAL_RUN.readTestPlan,
+  COMPACTION_RUN.readDesign,
+  COMPACTION_RUN.readTestPlan,
+  COMPACTION_RUN.answer,
+] as const;
+
 // The provider refusing a request with a Context Overflow, as a fixture-list entry.
 export const OVERFLOW_REFUSAL = "400:google/context-overflow-400.synthetic.json";
 
