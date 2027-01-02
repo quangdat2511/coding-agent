@@ -598,6 +598,9 @@
       "additionalProperties": false
     },
     "RpcMcpProtocolPreference": {
+      "$ref": "#/definitions/McpProtocolPreference"
+    },
+    "McpProtocolPreference": {
       "type": "string",
       "enum": ["auto", "2026-07-28"]
     },
@@ -640,6 +643,9 @@
       "additionalProperties": false
     },
     "RpcMcpOAuthConfig": {
+      "$ref": "#/definitions/McpOAuthConfig"
+    },
+    "McpOAuthConfig": {
       "type": "object",
       "properties": {
         "clientId": {
@@ -667,12 +673,12 @@
           "type": "string"
         },
         "clientRegistration": {
-          "$ref": "#/definitions/RpcMcpOAuthClientRegistration"
+          "$ref": "#/definitions/McpOAuthClientRegistration"
         }
       },
       "additionalProperties": false
     },
-    "RpcMcpOAuthClientRegistration": {
+    "McpOAuthClientRegistration": {
       "type": "string",
       "enum": ["auto", "dcr", "cimd"]
     },

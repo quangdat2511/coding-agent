@@ -758,8 +758,6 @@ export async function openSession(
       return activeController.commandActions;
     };
 
-    // The Project Trust registration of "mcp" above stays, so the Trust dialog does not depend on
-    // `--no-mcp` or on a User Extension that replaces `builtin:mcp` (ADR 0021 §7.4).
     const clientMcpServers: ReadonlyMap<string, McpServerConfig> | undefined =
       parsedClientMcp === undefined
         ? undefined
@@ -779,6 +777,8 @@ export async function openSession(
         message: CLIENT_MCP_DISABLED_NOTICE,
       });
     }
+    // The Project Trust registration of "mcp" above stays, so the Trust dialog does not depend on
+    // `--no-mcp` or on a User Extension that replaces `builtin:mcp` (ADR 0021 §7.4).
     const mcp =
       options.args.noMcp === true
         ? undefined
@@ -1025,14 +1025,12 @@ export async function openSession(
     if (!prepared.ok) {
       return refuse("prepare_failed", prepared.message);
     }
+    let mcpWasReplaced = false;
     if (extensionRuntime !== undefined) {
       const startupLoad = extensionRuntime.getLoadDiagnostics?.();
       startupDiagnostics.push(...collectExtensionLoadDiagnostics(startupLoad, "startup"));
-      if (
-        mcp !== undefined &&
-        clientMcpCount > 0 &&
-        startupLoad?.replacedBuiltins.includes(MCP_EXTENSION_ID) === true
-      ) {
+      mcpWasReplaced = startupLoad?.replacedBuiltins.includes(MCP_EXTENSION_ID) === true;
+      if (mcp !== undefined && clientMcpCount > 0 && mcpWasReplaced) {
         startupNotices.push({ text: CLIENT_MCP_REPLACED_NOTICE, tone: "warning" });
         silentStartupDiagnostics.push({
           severity: "warning",
@@ -1606,11 +1604,9 @@ export async function openSession(
               ...collectExtensionLoadDiagnostics(reloaded.loadDiagnostics, "reload"),
               ...pendingReloadDiagnostics,
             ];
-            if (
-              mcp !== undefined &&
-              clientMcpCount > 0 &&
-              reloaded.loadDiagnostics?.replacedBuiltins.includes(MCP_EXTENSION_ID) === true
-            ) {
+            const mcpNowReplaced =
+              reloaded.loadDiagnostics?.replacedBuiltins.includes(MCP_EXTENSION_ID) === true;
+            if (mcp !== undefined && clientMcpCount > 0 && mcpNowReplaced && !mcpWasReplaced) {
               reloadExtensionDiagnostics.push({
                 severity: "warning",
                 phase: "reload",
@@ -1619,6 +1615,7 @@ export async function openSession(
                 message: CLIENT_MCP_REPLACED_NOTICE,
               });
             }
+            mcpWasReplaced = mcpNowReplaced;
             const reloadSilentDiagnostics = [...pendingReloadSilentDiagnostics];
             if (!rebuilt.ok) {
               return {

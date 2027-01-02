@@ -53,6 +53,7 @@ export interface McpOAuthConfig {
   readonly clientId?: string;
   readonly clientSecret?: string;
   readonly scopes?: readonly string[];
+  /** @asType integer */
   readonly callbackPort?: number;
   readonly callbackUrl?: string;
   readonly clientMetadataUrl?: string;
@@ -90,7 +91,6 @@ export type McpServerConfig = McpStdioServerConfig | McpHttpServerConfig;
 export interface McpServerSourceInfo {
   readonly global: boolean;
   readonly repo: boolean;
-  readonly client?: boolean;
   readonly winning: McpServerSource;
 }
 
@@ -572,6 +572,83 @@ function parseStrictJsonRoot(
   };
 }
 
+interface ValidatedServerNames {
+  readonly invalidNames: readonly string[];
+  readonly collisionGroups: readonly (readonly string[])[];
+  readonly validEntries: readonly (readonly [string, unknown])[];
+}
+
+function collectValidatedServerNames(
+  rawServers: Readonly<Record<string, unknown>>,
+): ValidatedServerNames {
+  const invalidNames: string[] = [];
+  const normalizedGroups = new Map<string, string[]>();
+  const namedEntries: Array<[string, unknown]> = [];
+
+  for (const [name, rawEntry] of Object.entries(rawServers)) {
+    if (isUnsafeKey(name) || !SERVER_NAME_PATTERN.test(name)) {
+      invalidNames.push(name);
+      continue;
+    }
+    const normalized = name.replaceAll("-", "_");
+    const group = normalizedGroups.get(normalized);
+    if (group === undefined) {
+      normalizedGroups.set(normalized, [name]);
+    } else {
+      group.push(name);
+    }
+    namedEntries.push([name, rawEntry]);
+  }
+
+  const collisionGroups: string[][] = [];
+  const collidingNames = new Set<string>();
+  for (const names of normalizedGroups.values()) {
+    if (names.length > 1) {
+      collisionGroups.push(names);
+      for (const name of names) collidingNames.add(name);
+    }
+  }
+
+  return {
+    invalidNames,
+    collisionGroups,
+    validEntries: namedEntries.filter(([name]) => !collidingNames.has(name)),
+  };
+}
+
+function buildServerCommon(
+  name: string,
+  entry: Exclude<ParsedEntry, { readonly kind: "partial" }>,
+  source: McpServerSource,
+): McpServerCommon {
+  return {
+    name,
+    source,
+    enabled: entry.enabled ?? true,
+    timeout: entry.timeout ?? DEFAULT_MCP_TIMEOUT_SECONDS,
+    connectTimeout: entry.connectTimeout ?? DEFAULT_MCP_CONNECT_TIMEOUT_SECONDS,
+    protocol: entry.protocol ?? "auto",
+    ...(entry.description === undefined ? {} : { description: entry.description }),
+  };
+}
+
+function resolveStdioPaths(
+  entry: Extract<ParsedEntry, { readonly kind: "stdio" }>,
+  homeDir: string,
+  repoRoot?: string,
+): { readonly command: string; readonly args: readonly string[]; readonly cwd?: string } {
+  const command = expandTilde(entry.command, homeDir);
+  const args = entry.args.map((arg) => expandTilde(arg, homeDir));
+  let cwd: string | undefined;
+  if (entry.cwd !== undefined) {
+    const tildeExpanded = expandTilde(entry.cwd, homeDir);
+    cwd = isAbsolute(tildeExpanded)
+      ? tildeExpanded
+      : resolve(repoRoot ?? process.cwd(), tildeExpanded);
+  }
+  return { command, args, ...(cwd === undefined ? {} : { cwd }) };
+}
+
 function parseConfigText(text: string, scope: McpConfigScope): ParsedFileResult {
   const diagnostics: McpConfigDiagnostic[] = [];
   const entries = new Map<string, ParsedEntry>();
@@ -592,41 +669,26 @@ function parseConfigText(text: string, scope: McpConfigScope): ParsedFileResult 
     return { entries, diagnostics };
   }
 
-  const normalizedGroups = new Map<string, string[]>();
-  const validNameEntries: Array<[string, unknown]> = [];
+  const { invalidNames, collisionGroups, validEntries } = collectValidatedServerNames(
+    rootResult.mcpServers,
+  );
 
-  for (const [name, rawEntry] of Object.entries(rootResult.mcpServers)) {
-    if (isUnsafeKey(name) || !SERVER_NAME_PATTERN.test(name)) {
-      diagnostics.push({
-        scope,
-        server: name,
-        message: `${label} server name is invalid (must match ^[A-Za-z0-9_-]+$)`,
-      });
-      continue;
-    }
-    const normalized = name.replaceAll("-", "_");
-    const group = normalizedGroups.get(normalized);
-    if (group === undefined) {
-      normalizedGroups.set(normalized, [name]);
-    } else {
-      group.push(name);
-    }
-    validNameEntries.push([name, rawEntry]);
+  for (const name of invalidNames) {
+    diagnostics.push({
+      scope,
+      server: name,
+      message: `${label} server name is invalid (must match ^[A-Za-z0-9_-]+$)`,
+    });
   }
 
-  const collidingNames = new Set<string>();
-  for (const names of normalizedGroups.values()) {
-    if (names.length > 1) {
-      for (const name of names) collidingNames.add(name);
-      diagnostics.push({
-        scope,
-        message: `${label} has colliding server names after '-' to '_' normalization (${names.join(", ")})`,
-      });
-    }
+  for (const names of collisionGroups) {
+    diagnostics.push({
+      scope,
+      message: `${label} has colliding server names after '-' to '_' normalization (${names.join(", ")})`,
+    });
   }
 
-  for (const [name, rawEntry] of validNameEntries) {
-    if (collidingNames.has(name)) continue;
+  for (const [name, rawEntry] of validEntries) {
     const result = parseServerEntry(rawEntry, scope);
     if (!result.ok) {
       diagnostics.push({
@@ -738,15 +800,7 @@ function finalizeServer(
 ):
   | { readonly ok: true; readonly server: McpServerConfig }
   | { readonly ok: false; readonly diagnostic: McpConfigDiagnostic } {
-  const common: McpServerCommon = {
-    name,
-    source,
-    enabled: entry.enabled ?? true,
-    timeout: entry.timeout ?? DEFAULT_MCP_TIMEOUT_SECONDS,
-    connectTimeout: entry.connectTimeout ?? DEFAULT_MCP_CONNECT_TIMEOUT_SECONDS,
-    protocol: entry.protocol ?? "auto",
-    ...(entry.description === undefined ? {} : { description: entry.description }),
-  };
+  const common = buildServerCommon(name, entry, source);
 
   if (entry.kind === "stdio") {
     const envExpanded = expandStringMap(entry.env, options.env, options.redactor);
@@ -761,25 +815,15 @@ function finalizeServer(
       };
     }
 
-    const command = expandTilde(entry.command, options.homeDir);
-    const args = entry.args.map((arg) => expandTilde(arg, options.homeDir));
-    let cwd: string | undefined;
-    if (entry.cwd !== undefined) {
-      const tildeExpanded = expandTilde(entry.cwd, options.homeDir);
-      cwd = isAbsolute(tildeExpanded)
-        ? tildeExpanded
-        : resolve(options.repoRoot ?? process.cwd(), tildeExpanded);
-    }
+    const paths = resolveStdioPaths(entry, options.homeDir, options.repoRoot);
 
     return {
       ok: true,
       server: {
         ...common,
         transport: "stdio",
-        command,
-        args,
+        ...paths,
         env: envExpanded.expanded,
-        ...(cwd === undefined ? {} : { cwd }),
       },
     };
   }
@@ -836,8 +880,12 @@ export type ParsedClientMcpEntry = Exclude<ParsedEntry, { readonly kind: "partia
 function registerClientMcpSecrets(entry: ParsedClientMcpEntry, redactor: AddOnlyRedactor): void {
   if (entry.kind === "stdio") {
     for (const [envName, value] of Object.entries(entry.env)) {
-      if (value.length >= SHORT_CREDENTIAL_THRESHOLD && SECRET_ENV_NAME_PATTERN.test(envName)) {
-        redactor.add({ reveal: () => value });
+      if (!SECRET_ENV_NAME_PATTERN.test(envName)) continue;
+      // Also learn each line of multiline secrets (such as PEM keys) so line-oriented logs redact them.
+      for (const part of [value, ...value.split(/\r?\n/)]) {
+        if (part.length >= SHORT_CREDENTIAL_THRESHOLD) {
+          redactor.add({ reveal: () => part });
+        }
       }
     }
     return;
@@ -845,10 +893,13 @@ function registerClientMcpSecrets(entry: ParsedClientMcpEntry, redactor: AddOnly
 
   for (const [headerName, value] of Object.entries(entry.headers)) {
     if (HARMLESS_MCP_HEADERS.has(headerName.toLowerCase())) continue;
-    if (value.length >= SHORT_CREDENTIAL_THRESHOLD) {
-      redactor.add({ reveal: () => value });
+    // HTTP trims outer whitespace on header values when sending; learn the trimmed form so it
+    // still matches when the server prints what it received.
+    const trimmed = value.trim();
+    if (trimmed.length >= SHORT_CREDENTIAL_THRESHOLD) {
+      redactor.add({ reveal: () => trimmed });
     }
-    const token = AUTH_SCHEME_TOKEN_PATTERN.exec(value.trim())?.[1];
+    const token = AUTH_SCHEME_TOKEN_PATTERN.exec(trimmed)?.[1];
     if (token !== undefined && token.length >= SHORT_CREDENTIAL_THRESHOLD) {
       redactor.add({ reveal: () => token });
     }
@@ -872,36 +923,25 @@ export function parseClientMcpServers(raw: unknown): ParseClientMcpServersResult
     return { ok: false, message: "Client 'mcpServers' must be a JSON object." };
   }
 
-  const normalizedGroups = new Map<string, string[]>();
-  const rawEntries: Array<[string, unknown]> = [];
-  for (const [name, entry] of Object.entries(raw)) {
-    if (isUnsafeKey(name) || !SERVER_NAME_PATTERN.test(name)) {
-      return {
-        ok: false,
-        message: "Client MCP server name is invalid (must match ^[A-Za-z0-9_-]+$).",
-      };
-    }
-    const normalized = name.replaceAll("-", "_");
-    const group = normalizedGroups.get(normalized);
-    if (group === undefined) {
-      normalizedGroups.set(normalized, [name]);
-    } else {
-      group.push(name);
-    }
-    rawEntries.push([name, entry]);
+  const { invalidNames, collisionGroups, validEntries } = collectValidatedServerNames(raw);
+  const firstInvalid = invalidNames[0];
+  if (firstInvalid !== undefined) {
+    return {
+      ok: false,
+      server: firstInvalid,
+      message: `Client MCP server name ${JSON.stringify(firstInvalid)} is invalid (must match ^[A-Za-z0-9_-]+$).`,
+    };
   }
-
-  for (const names of normalizedGroups.values()) {
-    if (names.length > 1) {
-      return {
-        ok: false,
-        message: `Client MCP servers have colliding names after '-' to '_' normalization (${names.join(", ")}).`,
-      };
-    }
+  const firstCollision = collisionGroups[0];
+  if (firstCollision !== undefined) {
+    return {
+      ok: false,
+      message: `Client MCP servers have colliding names after '-' to '_' normalization (${firstCollision.join(", ")}).`,
+    };
   }
 
   const entries = new Map<string, ParsedClientMcpEntry>();
-  for (const [name, rawEntry] of rawEntries) {
+  for (const [name, rawEntry] of validEntries) {
     const result = parseServerEntry(rawEntry, "client");
     if (!result.ok) {
       return {
@@ -941,32 +981,14 @@ export function finalizeClientMcpServers(
     if (options.redactor !== undefined) {
       registerClientMcpSecrets(entry, options.redactor);
     }
-    const common: McpServerCommon = {
-      name,
-      source: "client",
-      enabled: entry.enabled ?? true,
-      timeout: entry.timeout ?? DEFAULT_MCP_TIMEOUT_SECONDS,
-      connectTimeout: entry.connectTimeout ?? DEFAULT_MCP_CONNECT_TIMEOUT_SECONDS,
-      protocol: entry.protocol ?? "auto",
-      ...(entry.description === undefined ? {} : { description: entry.description }),
-    };
+    const common = buildServerCommon(name, entry, "client");
     if (entry.kind === "stdio") {
-      const command = expandTilde(entry.command, homeDir);
-      const args = entry.args.map((arg) => expandTilde(arg, homeDir));
-      let cwd: string | undefined;
-      if (entry.cwd !== undefined) {
-        const tildeExpanded = expandTilde(entry.cwd, homeDir);
-        cwd = isAbsolute(tildeExpanded)
-          ? tildeExpanded
-          : resolve(options.repoRoot ?? process.cwd(), tildeExpanded);
-      }
+      const paths = resolveStdioPaths(entry, homeDir, options.repoRoot);
       servers.set(name, {
         ...common,
         transport: "stdio",
-        command,
-        args,
+        ...paths,
         env: { ...entry.env },
-        ...(cwd === undefined ? {} : { cwd }),
       });
     } else {
       servers.set(name, {
@@ -1120,7 +1142,6 @@ export async function loadMcpConfig(options: LoadMcpConfigOptions): Promise<Load
       serverSources.set(name, {
         global: existing?.global ?? false,
         repo: existing?.repo ?? false,
-        client: true,
         winning: "client",
       });
     }

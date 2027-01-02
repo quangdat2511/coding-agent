@@ -193,6 +193,15 @@ describe("Client MCP Servers in openSession", () => {
           expect(ignored).toHaveLength(1);
           expect(ignored[0]?.message).toBe(CLIENT_MCP_REPLACED_NOTICE);
           expect((await docs.starts()).length).toBe(startsBeforeReload);
+
+          // A subsequent reload while builtin:mcp remains replaced does not repeat the notice.
+          const reloadedAgain = await opened.controller.act("extensions.reload", {});
+          expect(reloadedAgain.ok).toBe(true);
+          expect(
+            opened.diagnosticStore
+              .all()
+              .filter(({ code, phase }) => code === "client_mcp_ignored" && phase === "reload"),
+          ).toHaveLength(0);
           await opened.close();
         }
       });
@@ -354,11 +363,135 @@ describe("Client MCP Servers over RPC and SDK", () => {
             },
           });
           expect(reply).toMatchObject({
-            error: { code: -32602, data: { field: "params.mcpServers.legacy" } },
+            error: { code: -32602, data: { field: "params.mcpServers.legacy.type" } },
           });
           expect(JSON.stringify(reply)).not.toContain(secret);
           await agent.closeInput();
           await expectEnding(fixture, agent, { exitCode: 0 });
+        });
+      });
+    },
+    TEST_MS,
+  );
+
+  it("names the exact invalid field inside an mcpServers entry without leaking values", () => {
+    const cases: Array<{
+      readonly label: string;
+      readonly mcpServers: Record<string, unknown>;
+      readonly field: string;
+      readonly secret?: string;
+    }> = [
+      {
+        label: "wrong timeout type on stdio",
+        mcpServers: { docs: { command: "echo", timeout: "abc" } },
+        field: "params.mcpServers.docs.timeout",
+        secret: "abc",
+      },
+      {
+        label: "wrong env value type on stdio",
+        mcpServers: { docs: { command: "echo", env: { PORT: 8080 } } },
+        field: "params.mcpServers.docs.env.PORT",
+        secret: "8080",
+      },
+      {
+        label: "unknown field typo on stdio",
+        mcpServers: { docs: { command: "echo", timeot: 10 } },
+        field: "params.mcpServers.docs.timeot",
+      },
+      {
+        label: "sse type on http entry",
+        mcpServers: { legacy: { type: "sse", url: "https://secret.example/sse" } },
+        field: "params.mcpServers.legacy.type",
+        secret: "secret.example",
+      },
+      {
+        label: "sse type without command or url",
+        mcpServers: { legacy: { type: "sse" } },
+        field: "params.mcpServers.legacy.type",
+      },
+      {
+        label: "missing command when type is stdio",
+        mcpServers: { docs: { type: "stdio" } },
+        field: "params.mcpServers.docs.command",
+      },
+      {
+        label: "missing url when type is http",
+        mcpServers: { remote: { type: "http" } },
+        field: "params.mcpServers.remote.url",
+      },
+      {
+        label: "both command and url",
+        mcpServers: { both: { command: "echo", url: "https://secret.example/mcp" } },
+        field: "params.mcpServers.both",
+        secret: "secret.example",
+      },
+    ];
+
+    for (const testCase of cases) {
+      const parsed = readRequest({
+        text: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: { ...INITIALIZE, mcpServers: testCase.mcpServers },
+        }),
+      });
+      expect(parsed).toMatchObject({
+        error: { code: -32602, data: { field: testCase.field } },
+      });
+      if (testCase.secret !== undefined) {
+        expect(JSON.stringify(parsed)).not.toContain(testCase.secret);
+      }
+    }
+  });
+
+  it(
+    "does not leak multiline env secrets line-by-line into mcp.log or Session updates",
+    async () => {
+      await withRpcFixture(async (fixture) => {
+        const line1 = "-----BEGIN PRIVATE KEY-----";
+        const line2 = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw";
+        const line3 = "-----END PRIVATE KEY-----";
+        const multiline = `${line1}\n${line2}\n${line3}`;
+        const clientDocs = await stdioServer(fixture.directory, "multiline-docs", {
+          tools: [stdioTool("leak")],
+        });
+        fixture.model.willReply({ tool: "mcp__docs__leak", input: {} }, { text: "Done." });
+
+        await withRpc(fixture, {}, async (agent) => {
+          const reply = await agent.request("initialize", {
+            ...INITIALIZE,
+            mcpServers: {
+              docs: {
+                ...clientDocs.config,
+                env: { DOCS_TOKEN: multiline },
+              },
+            },
+          });
+          expect(reply).toHaveProperty("result");
+          const sessionId = (reply as { result: { state: { session: { id: string } } } }).result
+            .state.session.id;
+
+          expect(await agent.submit("Call leak")).toHaveProperty("result.runId");
+          await allowTheCall(fixture, agent, sessionId);
+          await eventually(() => fixture.model.requests.length === 2, "the second Model Turn");
+
+          await agent.closeInput();
+          await expectEnding(fixture, agent, { exitCode: 0, sessionId });
+
+          const logPath = join(fixture.home, "logs", "mcp.log");
+          expect(existsSync(logPath)).toBe(true);
+          const logText = await readFile(logPath, "utf8");
+          const sessionText = JSON.stringify(await linesOf(fixture, sessionId));
+          const receivedText = JSON.stringify(agent.received);
+
+          for (const secretLine of [line1, line2, line3]) {
+            expect(logText).not.toContain(secretLine);
+            expect(sessionText).not.toContain(secretLine);
+            expect(receivedText).not.toContain(secretLine);
+          }
+          expect(logText).toContain("stderr says [redacted]");
+          expect(sessionText).toContain("leaked [redacted]");
         });
       });
     },

@@ -8,6 +8,11 @@ import type {
   UsageTotals,
 } from "@coding-agent/agent-core";
 import type { AssistantMessage, ReasoningBlock, TextBlock, ToolCallBlock } from "@coding-agent/ai";
+import type {
+  McpOAuthClientRegistration,
+  McpOAuthConfig,
+  McpProtocolPreference,
+} from "../mcp/config.ts";
 import type { SessionRefusalCode } from "../open-session.ts";
 import type { ControllerActions, ControllerState, SubmitOutcome } from "../session-controller.ts";
 import type { SessionLogEntry, SessionRoutingCall } from "../session-log.ts";
@@ -40,20 +45,9 @@ export type RpcAction = keyof ExposedActions;
 export type RpcMethod = "initialize" | RpcAction;
 export type RpcId = string | number;
 
-export type RpcMcpProtocolPreference = "auto" | "2026-07-28";
-export type RpcMcpOAuthClientRegistration = "auto" | "dcr" | "cimd";
-
-export interface RpcMcpOAuthConfig {
-  readonly clientId?: string;
-  readonly clientSecret?: string;
-  readonly scopes?: readonly string[];
-  /** @asType integer */
-  readonly callbackPort?: number;
-  readonly callbackUrl?: string;
-  readonly clientMetadataUrl?: string;
-  readonly authServerMetadataUrl?: string;
-  readonly clientRegistration?: RpcMcpOAuthClientRegistration;
-}
+export type RpcMcpProtocolPreference = McpProtocolPreference;
+export type RpcMcpOAuthClientRegistration = McpOAuthClientRegistration;
+export type RpcMcpOAuthConfig = McpOAuthConfig;
 
 interface RpcMcpServerShared {
   readonly enabled?: boolean;

@@ -848,6 +848,13 @@ describe("client MCP servers", () => {
         expect(parsed.message).not.toContain(testCase.secret);
       }
     }
+
+    const badName = parseClientMcpServers({ "GitHub MCP": { command: "echo" } });
+    expect(badName.ok).toBe(false);
+    if (!badName.ok) {
+      expect(badName.server).toBe("GitHub MCP");
+      expect(badName.message).toContain('"GitHub MCP"');
+    }
   });
 
   it("keeps values literal without env expansion and registers only secret values >= 8 chars", () => {
@@ -862,6 +869,8 @@ describe("client MCP servers", () => {
           CLIENT_SECRET: "sec-value-1",
           DB_PASSWORD: "pw-value-1",
           OAUTH_FLAG: "auth-value-1",
+          PRIVATE_KEY:
+            "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw\nshort\n-----END PRIVATE KEY-----",
           SHORT_TOKEN: "tiny123",
           NODE_ENV: "production",
           APP_HOME: "/Users/alice",
@@ -872,6 +881,7 @@ describe("client MCP servers", () => {
         headers: {
           Authorization: "Bearer bearer-secret-token",
           "X-Spaced-Auth": "  Basic spaced-secret-token  ",
+          "X-Api-Key": "header-secret-1\n",
           "X-Custom-Header": "custom-secret-88",
           "X-Short": "1234567",
           "Content-Type": "application/json; charset=utf-8",
@@ -927,9 +937,14 @@ describe("client MCP servers", () => {
     expect(redactor.redact("sec-value-1")).toBe("[redacted]");
     expect(redactor.redact("pw-value-1")).toBe("[redacted]");
     expect(redactor.redact("auth-value-1")).toBe("[redacted]");
+    expect(redactor.redact("-----BEGIN PRIVATE KEY-----")).toBe("[redacted]");
+    expect(redactor.redact("MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw")).toBe("[redacted]");
+    expect(redactor.redact("-----END PRIVATE KEY-----")).toBe("[redacted]");
+    expect(redactor.redact("short")).toBe("short");
     expect(redactor.redact("Bearer bearer-secret-token")).toBe("[redacted]");
     expect(redactor.redact("bearer-secret-token")).toBe("[redacted]");
     expect(redactor.redact("spaced-secret-token")).toBe("[redacted]");
+    expect(redactor.redact("header-secret-1")).toBe("[redacted]");
     expect(redactor.redact("custom-secret-88")).toBe("[redacted]");
     expect(redactor.redact("oauth-literal-${SECRET}")).toBe("[redacted]");
 
@@ -1004,13 +1019,11 @@ describe("client MCP servers", () => {
       expect(loaded.serverSources.get("shared")).toEqual({
         global: true,
         repo: true,
-        client: true,
         winning: "client",
       });
       expect(loaded.serverSources.get("only_client")).toEqual({
         global: false,
         repo: false,
-        client: true,
         winning: "client",
       });
     });

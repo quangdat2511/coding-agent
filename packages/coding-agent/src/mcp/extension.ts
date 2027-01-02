@@ -412,7 +412,6 @@ function setupMcp(
       source: config?.serverSources.get(name) ?? {
         global: server.source === "global",
         repo: server.source === "repo",
-        ...(server.source === "client" ? { client: true } : {}),
         winning: server.source,
       },
     };

@@ -37,6 +37,35 @@ function asksForAnotherVersion(message: object): boolean {
   return Number.isInteger(protocolVersion) && protocolVersion !== RPC_PROTOCOL_VERSION;
 }
 
+const MCP_SERVER_ANY_OF_SUFFIX = "/mcpServers/additionalProperties";
+
+function valueAtPointer(root: unknown, pointer: string): unknown {
+  if (pointer === "") return root;
+  let current: unknown = root;
+  for (const segment of pointer.split("/").slice(1)) {
+    if (typeof current !== "object" || current === null || Array.isArray(current)) return undefined;
+    const key = segment.replaceAll("~1", "/").replaceAll("~0", "~");
+    if (!Object.hasOwn(current, key)) return undefined;
+    current = (current as Record<string, unknown>)[key];
+  }
+  return current;
+}
+
+function mcpServerBranchOf(entry: unknown): 0 | 1 | "invalid_type" | undefined {
+  if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return undefined;
+  const record = entry as Record<string, unknown>;
+  const hasCommand = Object.hasOwn(record, "command") && record.command !== undefined;
+  const hasUrl = Object.hasOwn(record, "url") && record.url !== undefined;
+  const type = Object.hasOwn(record, "type") ? record.type : undefined;
+  if (hasCommand && hasUrl) return undefined;
+  if (hasCommand || (type === "stdio" && !hasUrl)) return 0;
+  if (hasUrl || ((type === "http" || type === "streamable-http") && !hasCommand)) return 1;
+  if (type !== undefined && type !== "stdio" && type !== "http" && type !== "streamable-http") {
+    return "invalid_type";
+  }
+  return undefined;
+}
+
 function wrongField(id: RpcId, path: readonly string[], problem: string): RpcFailure {
   const field = path.join(".");
   const message = `The field "${field}" ${problem}.`;
@@ -69,16 +98,36 @@ export function readRequest(line: InputLine): RpcRequest | RpcFailure {
   const errors = Errors(expected, message)[1].filter(({ keyword }) => !FALSE_SCHEMAS.has(keyword));
   const anyOfError = errors.find(({ keyword }) => keyword === "anyOf");
   const first = errors[0];
-  // Reporting the first failed branch of an `anyOf` can blame the wrong field (e.g. missing
-  // `command` on an HTTP entry with `type: "sse"`), so report the union field itself when the
-  // first error sits inside that branch.
-  const error =
+  let error = first;
+  if (
     anyOfError !== undefined &&
     first !== undefined &&
     (first.instancePath === anyOfError.instancePath ||
       first.instancePath.startsWith(`${anyOfError.instancePath}/`))
-      ? anyOfError
-      : first;
+  ) {
+    if (anyOfError.schemaPath.endsWith(MCP_SERVER_ANY_OF_SUFFIX)) {
+      const branch = mcpServerBranchOf(valueAtPointer(message, anyOfError.instancePath));
+      if (branch === "invalid_type") {
+        return wrongField(
+          id,
+          [...anyOfError.instancePath.split("/").slice(1), "type"],
+          "has a wrong value",
+        );
+      }
+      if (branch !== undefined) {
+        const branchPath = `${anyOfError.schemaPath}/anyOf/${branch}`;
+        error =
+          errors.find(
+            ({ schemaPath }) =>
+              schemaPath === branchPath || schemaPath.startsWith(`${branchPath}/`),
+          ) ?? anyOfError;
+      } else {
+        error = anyOfError;
+      }
+    } else {
+      error = anyOfError;
+    }
+  }
   if (error === undefined) return message as RpcRequest;
   const path = error.instancePath.split("/").slice(1);
   switch (error.keyword) {
