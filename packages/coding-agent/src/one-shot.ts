@@ -69,6 +69,18 @@ function answerOf({ finalMessage }: AgentResult): string {
 
 const listed = (names: readonly string[]): string => names.join(", ");
 
+// Matches `debugLogWritten` and `bugReportWritten` in `@coding-agent/tui` (ADR 0022 §8.2), which
+// one-shot mode cannot import because of Ink/React.
+function debugLogWritten(
+  path: string,
+  counts: { readonly errors: number; readonly collisions: number; readonly warnings: number },
+): string {
+  const errLabel = counts.errors === 1 ? "error" : "errors";
+  const colLabel = counts.collisions === 1 ? "collision" : "collisions";
+  const warnLabel = counts.warnings === 1 ? "warning" : "warnings";
+  return `Debug log written (${counts.errors} ${errLabel}, ${counts.collisions} ${colLabel}, ${counts.warnings} ${warnLabel}): ${path}`;
+}
+
 // `Denied: bash (2), edit (1). To allow them: --allow bash,edit`, with the names that `--allow`
 // already gave kept in the flag (ADR 0026 §3).
 function deniedLine(denied: ReadonlyMap<string, number>, allow: OneShotArgs["allow"]): string {
@@ -117,7 +129,7 @@ export async function runOneShot(
     stderr(diagnostic(session.message));
     const line = closedWorktreeLine(session.worktree);
     if (line !== undefined) stderr(diagnostic(line));
-    return 2;
+    return session.code === "package_failed" ? 1 : 2;
   }
 
   const denied = new Map<string, number>();
@@ -286,8 +298,16 @@ async function driveSession({
     if (controller.state().idle) finished.resolve();
     await finished.promise;
     if (signal.aborted) return 130;
-    if ("handled" in reply && reply.exportedPath !== undefined) {
-      stderr(`Exported the Session to ${reply.exportedPath}\n`);
+    if ("handled" in reply) {
+      if (reply.exportedPath !== undefined) {
+        stderr(`Exported the Session to ${reply.exportedPath}\n`);
+      }
+      if (reply.debugLog !== undefined) {
+        stderr(`${debugLogWritten(reply.debugLog.path, reply.debugLog.counts)}\n`);
+      }
+      if (reply.bugReportPath !== undefined) {
+        stderr(`Bug Report written to ${reply.bugReportPath}. Review it before sharing.\n`);
+      }
     }
     if (lastResult === undefined) {
       if (compactionFailure !== undefined) {

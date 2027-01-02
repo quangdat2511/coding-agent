@@ -456,6 +456,41 @@ describe("a prompt that starts no run", () => {
     TEST_MS,
   );
 
+  it(
+    "reports the Debug Log path and counts on standard error for /debug",
+    async () => {
+      await withRpcFixture(async (fixture) => {
+        const { exitCode, stdout, stderr } = await oneShot(fixture, "/debug");
+
+        expect(exitCode).toBe(0);
+        expect(stdout).toBe("");
+        const match =
+          /Debug log written \(\d+ errors?, \d+ collisions?, \d+ warnings?\): (.+)/u.exec(stderr);
+        expect(match).not.toBeNull();
+        expect(await fileText(match?.[1]?.trim() ?? "")).toContain('"schemaVersion": 1');
+      });
+    },
+    TEST_MS,
+  );
+
+  it(
+    "reports the Bug Report path and review reminder on standard error for /bug-report",
+    async () => {
+      await withRpcFixture(async (fixture) => {
+        const { exitCode, stdout, stderr } = await oneShot(fixture, "/bug-report");
+
+        expect(exitCode).toBe(0);
+        expect(stdout).toBe("");
+        const match = /Bug Report written to (.+)\. Review it before sharing\./u.exec(stderr);
+        expect(match).not.toBeNull();
+        const reportPath = match?.[1]?.trim() ?? "";
+        expect(reportPath.startsWith(fixture.root)).toBe(true);
+        expect(await fileText(reportPath)).toContain("# Coding Agent Bug Report");
+      });
+    },
+    TEST_MS,
+  );
+
   it.each([
     ["/settings", "needs the Full-screen TUI"],
     ["/hotkeys", "needs the Full-screen TUI"],
@@ -477,6 +512,23 @@ describe("a prompt that starts no run", () => {
 });
 
 describe("the command line", () => {
+  it(
+    "exits 1 when --package fails to resolve",
+    async () => {
+      await withRpcFixture(async (fixture) => {
+        const { exitCode, stdout, stderr } = await oneShot(fixture, "hello", {
+          args: ["--package", "./no-such-package"],
+        });
+
+        expect(exitCode).toBe(1);
+        expect(stdout).toBe("");
+        expect(stderr).toContain("no-such-package");
+        expect(fixture.model.requests).toHaveLength(0);
+      });
+    },
+    TEST_MS,
+  );
+
   it(
     "exits 2 on a second prompt, before anything opens",
     async () => {
