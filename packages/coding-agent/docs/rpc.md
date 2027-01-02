@@ -107,7 +107,7 @@ A reply has a `result` or an `error`:
 | --- | --- |
 | `initialize` | opens the Session. It comes first, and only once |
 | `session.submit` | sends a prompt or a Slash Command. During a run, `kind` makes it a Steer for that run or a Follow-up for after it |
-| `run.cancel` | cancels the run with that id, or without one whatever runs or is about to start |
+| `run.cancel` | cancels the run with that `runId` and every Extension Command, only the Extension Command with that `commandId`, or without an id whatever runs or is about to start |
 | `run.resolveApproval` | answers an [Approval](#questions) |
 | `dialog.resolve` | answers an [Extension Dialog](#questions) |
 | `trust.decide` | answers the [Project Trust](#questions) question |
@@ -146,7 +146,10 @@ agent    {"jsonrpc":"2.0","method":"session.update","params":{"type":"appended",
      lists its id in `run.itemIds`. When a run takes a Steer, the entry `steer_taken` has its id.
    - `handled`: a Slash Command or an Extension took the text. A `clientAction` beside it asks for
      something that a screen does, such as `new_session` after `/new`, for which you start another
-     process.
+     process. A `commandId` names the Extension Command that started. The state lists it in
+     `extensionCommands` until it ends, with the `startedIds` of the runs, Manual Compactions, Steers
+     and Follow-ups that it started, and `cancelled` once it is. If it fails, a `session_notice` with
+     the same `commandId` says why.
 3. **Follow.** `session.update` has a `type`:
    - `appended`: a new entry of the Session log. An answer arrives in pieces as
      `assistant_content_delta`, cut anywhere, and then whole in `assistant_message_completed`. The

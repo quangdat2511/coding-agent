@@ -24,38 +24,15 @@ import {
   withRpcFixture,
   writeExtension,
 } from "../support/rpc-process.ts";
+import { isolatedEnv, MODEL, startIn } from "../support/sdk-session.ts";
 import { thrownBy } from "../support/thrown-by.ts";
 
 const sdkProgram = join(import.meta.dir, "../support/sdk-program.ts");
-const MODEL = "anthropic/claude-haiku-4-5";
-
-const isolatedEnv = (fixture: RpcFixture): Record<string, string | undefined> => ({
-  ...Object.fromEntries(Object.keys(process.env).map((name) => [name, undefined])),
-  PATH: process.env.PATH ?? "",
-  ...fixture.env,
-});
-
-const startIn = (fixture: RpcFixture, { env, ...options }: StartSessionOptions = {}) =>
-  startSession({
-    repoRoot: fixture.root,
-    model: MODEL,
-    env: { ...isolatedEnv(fixture), ...env },
-    ...options,
-  });
 
 async function tellsItsPid(fixture: RpcFixture) {
   const pidFile = join(fixture.directory, "agent.pid");
   const body = `await Bun.write(${JSON.stringify(pidFile)}, String(process.pid));`;
   return { pidFile, args: ["--extension", await writeExtension(fixture, "tells-pid", body)] };
-}
-
-const settled = async (fixture: RpcFixture, { id }: Session) =>
-  eventOf(await linesOf(fixture, id), "run_settled") !== undefined;
-
-async function sayHello(fixture: RpcFixture, session: Session): Promise<void> {
-  await session.request("session.submit", { text: "Say hello", kind: "followUp" });
-  await eventually(() => settled(fixture, session), "end of the run");
-  await eventually(() => session.state.idle, "idle state");
 }
 
 const noticesIn = (updates: readonly RpcUpdate[]): string[] =>
@@ -79,7 +56,7 @@ describe("startSession", () => {
         });
         expect(session.commands.map(({ name }) => name)).toContain("compact");
         expect((await session.request("model.list")).models.length).toBeGreaterThan(0);
-        await sayHello(fixture, session);
+        await session.prompt("Say hello");
         expect(session.state.session.name).not.toBe("");
         expect(updates.some(({ type }) => type === "appended")).toBe(true);
 
@@ -152,7 +129,7 @@ describe("startSession", () => {
     async () => {
       await withRpcFixture(async (fixture) => {
         const first = await startIn(fixture);
-        await sayHello(fixture, first);
+        await first.prompt("Say hello");
         await first.close();
 
         const savedEntries = async (history: boolean) => {
@@ -334,7 +311,7 @@ it(
         `api.on("session_shutdown", () => Bun.sleepSync(60_000));`,
       );
       const session = await startIn(fixture, { args: ["--extension", stuck] });
-      await sayHello(fixture, session);
+      await session.prompt("Say hello");
 
       const at = performance.now();
       await session.close();
@@ -467,15 +444,8 @@ describe("a compiled coding-agent", () => {
           { tool: "bash", input: { command: "echo allowed > allowed.txt" } },
           { text: "Done." },
         );
-        const session = await startIn(fixture, { executable });
-        await session.request("session.submit", { text: "Write the file", kind: "followUp" });
-        await eventually(() => session.state.run?.approval !== undefined, "Approval");
-        await session.request("run.resolveApproval", {
-          runId: session.state.run?.id ?? "",
-          approvalId: session.state.run?.approval?.approvalId ?? "",
-          decision: "allow",
-        });
-        await eventually(() => settled(fixture, session), "end of the run");
+        const session = await startIn(fixture, { executable, onApproval: () => "allow" });
+        expect(await session.prompt("Write the file")).toMatchObject({ text: "Done." });
         expect(existsSync(join(fixture.root, "allowed.txt"))).toBe(true);
 
         await session.close();

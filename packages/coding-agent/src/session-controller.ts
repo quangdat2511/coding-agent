@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import {
   type AgentResult,
   type AgentRun,
@@ -188,6 +189,17 @@ export interface RunningExtensionCommand {
   readonly id: string;
   readonly extensionId: string;
   readonly command: string;
+  // The ids of the Agent Runs, Manual Compactions, Steers and Follow-ups that it started. It counts
+  // as running until each has one. Left out while there are none.
+  readonly startedIds?: readonly string[];
+  // Its signal was aborted, and its handler has not ended yet.
+  readonly cancelled?: true;
+}
+
+interface ExtensionCommandRun {
+  shown: RunningExtensionCommand;
+  readonly abort: AbortController;
+  readonly sending: Set<Promise<unknown>>;
 }
 
 export interface ControllerState {
@@ -592,7 +604,8 @@ export interface ControllerActions {
     // Command. Without it, stops whatever runs or is about to start: the Agent Run, a Virtual Model
     // that is picking, a Manual Compaction, the Extension Commands, and a Follow-up whose run is
     // being prepared or that starts next. `settled` when nothing was there to stop.
-    readonly args: { readonly runId?: string };
+    // With `commandId`, it aborts the signal of that Extension Command alone.
+    readonly args: { readonly runId?: string } | { readonly commandId: string };
     // `failed` when the cancel could not be dispatched, which Agent Core never causes.
     readonly reply: Promise<ActionReply<object, Settled | Failed | Stopping>>;
   };
@@ -782,7 +795,7 @@ export interface SessionController {
   // False when no run is active or the cancel was not accepted.
   cancelRunForExtension(): Promise<boolean>;
   // Resolves once the handler of the Extension Command `commandId`, which a `session.submit` reply
-  // named, has ended. It is not an Action: One-shot mode reads it for its exit code (ADR 0026 §5).
+  // named, has ended and what it sent has started. It is not an Action: One-shot mode reads it for its exit code (ADR 0026 §5).
   // Undefined for an id that this controller never issued, or one older than the last
   // COMMAND_ENDS_KEPT commands.
   extensionCommandEnd(commandId: string): Promise<ExtensionCommandEnd> | undefined;
@@ -1500,10 +1513,9 @@ export function createSessionController(options: SessionControllerOptions): Sess
   let preparingSubmits = 0;
   let submitCancels = 0;
   // The Extension Commands whose handler has not ended, by id, in start order (ADR 0025 §6).
-  const runningCommands = new Map<
-    string,
-    { readonly shown: RunningExtensionCommand; readonly abort: AbortController }
-  >();
+  const runningCommands = new Map<string, ExtensionCommandRun>();
+  // The Extension Command whose handler calls an action of its `ctx`.
+  const callingCommand = new AsyncLocalStorage<ExtensionCommandRun>();
   let commandCount = 0;
   // How the latest Extension Commands of this controller ended, by id, once their handlers end. Only
   // the last COMMAND_ENDS_KEPT are kept, so a long Session does not keep one for each command.
@@ -1838,7 +1850,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     publish({ type: "appended", entry: shown });
   }
 
-  const noticeEntry = (text: string, tone?: ExtensionTone): SessionLogEntry => {
+  const noticeEntry = (text: string, tone?: ExtensionTone, commandId?: string): SessionLogEntry => {
     const code = noticeCodeOf(text);
     return {
       type: "session_notice",
@@ -1846,11 +1858,12 @@ export function createSessionController(options: SessionControllerOptions): Sess
       text,
       ...(tone === undefined ? {} : { tone }),
       ...(code === undefined ? {} : { code }),
+      ...(commandId === undefined ? {} : { commandId }),
     };
   };
 
-  function notify(text: string, tone?: ExtensionTone): void {
-    append(noticeEntry(text, tone));
+  function notify(text: string, tone?: ExtensionTone, commandId?: string): void {
+    append(noticeEntry(text, tone, commandId));
   }
 
   function stopSaving(reason: string): void {
@@ -2852,31 +2865,37 @@ export function createSessionController(options: SessionControllerOptions): Sess
       ...(active === undefined ? {} : { runId: active.id }),
       signal: abort.signal,
     };
-    runningCommands.set(id, {
+    const running: ExtensionCommandRun = {
       shown: { id, extensionId: command.extensionId, command: command.name },
       abort,
-    });
+      sending: new Set(),
+    };
+    runningCommands.set(id, running);
     publishState();
     const ended = Promise.resolve()
-      .then(() => options.extensions?.dispatchCommand?.(invocation))
+      .then(() =>
+        callingCommand.run(running, () => options.extensions?.dispatchCommand?.(invocation)),
+      )
       .then(
         (end): ExtensionCommandEnd => {
           // A command that the person cancelled did not fail. Otherwise this is the same row as
           // the Extension diagnostic that the TUI showed before.
           if (end?.ok !== false) return "succeeded";
           if (abort.signal.aborted) return "cancelled";
-          notify(`[${invocation.extensionId}] ${end.message}`);
+          notify(`[${invocation.extensionId}] ${end.message}`, undefined, id);
           return "failed";
         },
         (error: unknown): ExtensionCommandEnd => {
           notify(
             `Extension "${invocation.extensionId}" command "/${invocation.invokedName}" failed: ${messageOf(error)}`,
             "error",
+            id,
           );
           return "failed";
         },
       )
-      .finally(() => {
+      .finally(async () => {
+        while (running.sending.size > 0) await Promise.allSettled(running.sending);
         runningCommands.delete(id);
         publishState();
       });
@@ -2888,11 +2907,33 @@ export function createSessionController(options: SessionControllerOptions): Sess
     return id;
   }
 
-  // Aborts the signal of every running Extension Command. Each still counts as running until its
+  // Aborts the signal of these running Extension Commands. Each still counts as running until its
   // handler ends.
-  function abortCommands(): boolean {
-    for (const { abort } of runningCommands.values()) abort.abort();
-    return runningCommands.size > 0;
+  function abortCommands(commands = [...runningCommands.values()]): boolean {
+    const cancelled = commands.filter(({ abort }) => !abort.signal.aborted);
+    for (const command of cancelled) {
+      command.shown = { ...command.shown, cancelled: true };
+      command.abort.abort();
+    }
+    if (cancelled.length > 0) publishState();
+    return commands.length > 0;
+  }
+
+  // Keeps the Extension Command that calls running until what it sends has started.
+  function sendFromCommand(
+    send: (onStarted: (startedId: string) => void) => Promise<ExtensionCommandActionResult>,
+  ): Promise<ExtensionCommandActionResult> {
+    const command = callingCommand.getStore();
+    const sent = send((startedId) => {
+      if (command === undefined || !runningCommands.has(command.shown.id)) return;
+      const { startedIds = [] } = command.shown;
+      command.shown = { ...command.shown, startedIds: [...startedIds, startedId] };
+      publishState();
+    });
+    command?.sending.add(sent);
+    const settled = () => command?.sending.delete(sent);
+    sent.then(settled, settled);
+    return sent;
   }
 
   // `text` is given while it can still be a Slash Command. Compaction permits exports and diagnostics.
@@ -3258,12 +3299,16 @@ export function createSessionController(options: SessionControllerOptions): Sess
     return active !== undefined && active.id === runId && !active.settled ? active : undefined;
   }
 
-  async function cancel({
-    runId,
-  }: ControllerActions["run.cancel"]["args"]): HandlerReply<"run.cancel"> {
+  async function cancel(args: ControllerActions["run.cancel"]["args"]): HandlerReply<"run.cancel"> {
     if (stopping) return refused("stopping");
-    if (runId === undefined) return cancelEverything();
-    const current = named(runId);
+    if ("commandId" in args) {
+      const command = runningCommands.get(args.commandId);
+      if (command === undefined) return refused("settled");
+      abortCommands([command]);
+      return ok;
+    }
+    if (args.runId === undefined) return cancelEverything();
+    const current = named(args.runId);
     // A cancel for a run that has settled changes nothing (ADR 0009 §3.9).
     if (current === undefined) return refused("settled");
     // A command that started this run would otherwise start the next one (ADR 0025 §6).
@@ -4565,9 +4610,12 @@ export function createSessionController(options: SessionControllerOptions): Sess
   async function commandCompact(focus?: string): Promise<ExtensionCommandActionResult> {
     const blocked = commandIdleGuard();
     if (blocked !== undefined) return blocked;
-    const reply = await compactSession(focus === undefined ? {} : { focus });
-    if (reply.ok) return { ok: true };
-    return toCommandActionFailure(reply.reason);
+    return sendFromCommand(async (onStarted) => {
+      const reply = await compactSession(focus === undefined ? {} : { focus });
+      if (!reply.ok) return toCommandActionFailure(reply.reason);
+      onStarted(reply.compactionId);
+      return { ok: true };
+    });
   }
 
   async function commandReload(): Promise<ExtensionCommandActionResult> {
@@ -4578,28 +4626,31 @@ export function createSessionController(options: SessionControllerOptions): Sess
     return toCommandActionFailure(reply.reason);
   }
 
-  async function submitNonReentrantTurn(
+  function submitNonReentrantTurn(
     text: string,
     deliverAs: QueuedKind,
     extensionMessage?: StoredExtensionMessage,
   ): Promise<ExtensionCommandActionResult> {
-    // Refused before the system prompt is synced, which can write to the Session file.
-    if (active === undefined && session.model === undefined) {
-      return { ok: false, code: "failed", message: NO_MODEL_SELECTED };
-    }
-    const preparing = beginPreparing();
-    try {
-      return await submitPreparedTurn(text, deliverAs, preparing, extensionMessage);
-    } finally {
-      preparing.end();
-      publishIdleChange();
-    }
+    return sendFromCommand(async (onStarted) => {
+      // Refused before the system prompt is synced, which can write to the Session file.
+      if (active === undefined && session.model === undefined) {
+        return { ok: false, code: "failed", message: NO_MODEL_SELECTED };
+      }
+      const preparing = beginPreparing();
+      try {
+        return await submitPreparedTurn(text, deliverAs, preparing, onStarted, extensionMessage);
+      } finally {
+        preparing.end();
+        publishIdleChange();
+      }
+    });
   }
 
   async function submitPreparedTurn(
     text: string,
     deliverAs: QueuedKind,
     preparing: ReturnType<typeof beginPreparing>,
+    onStarted: (startedId: string) => void,
     extensionMessage?: StoredExtensionMessage,
   ): Promise<ExtensionCommandActionResult> {
     if (active === undefined && runNeedsPreparing()) {
@@ -4623,6 +4674,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
       const itemId = queue.enqueue(deliverAs, text, extensionMessage);
       if (itemId === undefined) return { ok: false, code: "empty_text" };
       publishState();
+      onStarted(itemId);
       return { ok: true };
     }
     const started = await startTask({
@@ -4631,6 +4683,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
       ...(extensionMessage === undefined ? {} : { extensionMessage }),
     });
     if (!started.ok) return { ok: false, code: "failed", message: redact(started.message) };
+    onStarted(started.runId);
     return { ok: true };
   }
 

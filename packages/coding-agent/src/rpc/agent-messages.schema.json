@@ -2400,6 +2400,9 @@
         },
         "code": {
           "$ref": "#/definitions/NoticeCode"
+        },
+        "commandId": {
+          "type": "string"
         }
       },
       "required": ["type", "id", "text"]
@@ -2916,6 +2919,16 @@
         },
         "command": {
           "type": "string"
+        },
+        "startedIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "cancelled": {
+          "type": "boolean",
+          "const": true
         }
       },
       "required": ["id", "extensionId", "command"]
