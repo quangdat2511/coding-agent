@@ -235,7 +235,7 @@ records them. These are its own:
 
 On 2027-01-02, [Wayfinder: Dynamic Model Catalog and Runtime Refresh](https://datn-fit-hcmus.atlassian.net/browse/CDA-686) ([ADR 0032](./0032-dynamic-model-catalog-and-runtime-refresh.md), [CDA-695](https://datn-fit-hcmus.atlassian.net/browse/CDA-695)) amended this record:
 
-- **`--offline` forwarding and live model-list refresh** (§1, §3, §10): `coding-agent acp` adds
+- **`--offline` forwarding and live model-list refresh** (§1, §4, §10): `coding-agent acp` adds
   `--offline` forwarded to every spawned `coding-agent rpc` child (alongside inherited
   `CODING_AGENT_OFFLINE`) and refuses `--login` combined with `--offline` with exit `2`. Thread
   children share `openSession` Phase 1 + background Phase 2 **Catalog Refresh** with lock-free

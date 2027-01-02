@@ -699,7 +699,7 @@ On 2027-01-02, [Wayfinder: Dynamic Model Catalog and Runtime Refresh](https://da
   (deduplicated per `(providerId, code)` per reload generation), and corrupt-cache recovery events
   warn with single-line (max 200 chars) redaction stripping raw HTTP bodies, headers/cookies,
   stack traces, and Extension `baseUrl`s while scrubbing cache paths via `scrubLocalPath`.
-- **`Debug Log` and `Bug Report` Model Cache summary** (§4.2, §8.3, §8.4, §8.5): adds a compact,
+- **`Debug Log` and `Bug Report` Model Cache summary** (§8.3, §8.4, §8.5): adds a compact,
   redacted **Model Cache** summary section reporting file status, `schemaVersion`,
   `sources[*].checkedAt`, and per-built-in-provider model count, `fetchedAt`, and `baselineSha256`
   match without dumping raw model lists or Extension URLs/headers. See ADR 0032 §5.4.

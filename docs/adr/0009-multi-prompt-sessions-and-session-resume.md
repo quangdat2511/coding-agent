@@ -2551,7 +2551,7 @@ On 2027-01-02, [Wayfinder: Dynamic Model Catalog and Runtime Refresh](https://da
   while declaring the same `modelId` in both `models[]` and `modelOverrides` stays a parse-time
   `declaration_error` and post-refresh `checkComposedModel` override conflicts are isolated per
   override.
-- **Session lifecycle, `model.refresh`, and live TUI updates** (§7.2, §7.3, §8.1, §8.5, §9.5):
+- **Session lifecycle, `model.refresh`, and live TUI updates** (§7.2, §7.3, §8.1, §8.5a, §8.5c, §9.5):
   `openSession` runs two-stage awaited Phase 1 **Model Cache** restore (5s) + background TTL-gated
   Phase 2 refresh (15s/20s, aborted on `close()`, skipped under `--offline` /
   `CODING_AGENT_OFFLINE`) with a targeted 15s cold-miss `--model` fallback on online non-`run`

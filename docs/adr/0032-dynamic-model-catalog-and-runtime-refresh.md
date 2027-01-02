@@ -4,6 +4,8 @@ Status: accepted
 
 Date: 2027-01-02
 
+*(Numbered 0032 because 0031 is reserved for open PR `#407`, Advisor Review.)*
+
 ## Context
 
 Coding Agent ships per-provider **Model Catalog** JSON files for its six built-in **Model
@@ -222,11 +224,13 @@ Preserving ADR 0004 (zero sibling dependencies, zero filesystem I/O, and zero pr
     before and after async cache persistence.
 - **Error collection and persistence fail-open:**
   - Non-abort network, HTTP, parse, or validation errors preserve last-known models and collect
-    into `RefreshResult.errors` (`ReadonlyMap<string, RefreshError>`) without rejecting `refresh()`.
-    Aborted or superseded refreshes do not populate `errors`.
+    into `RefreshResult.errors` (`ReadonlyMap<string, RefreshError>`, keyed by provider) without
+    rejecting `refresh()`. Aborted or superseded refreshes do not populate `errors`.
   - If an HTTP fetch returns valid models but writing `<CODING_AGENT_HOME>/models-cache.json`
-    fails, the coordinator re-checks generation/abort, **fails open** to apply the in-memory
-    `update()` for the active Session, and records the persistence error in `RefreshResult.errors`.
+    fails (including a batch write spanning multiple providers), the coordinator re-checks
+    generation/abort, **fails open** to apply the in-memory `update()` for the active Session, and
+    records the redacted persistence failure separately on `RefreshResult.persistError` (matching
+    `§5.1` and `§5.3`, keeping per-provider fetch failures disjoint from cache write failures).
 
 #### 2.3 Persistent Model Cache (`<CODING_AGENT_HOME>/models-cache.json`)
 
@@ -357,7 +361,7 @@ precedence:
   `catalog-overlays.json` may attach repo-curated marks (`readableReasoning` on `anthropic`/`google`
   and verified `thinkingLevels` on `main` today); neither upstream **Catalog Refresh** payloads nor
   the **Models File** can supply or forge them. **Dependency on `#407` (`CDA-648`):** per-model
-  **Subscription Login** catalog eligibility (`ADR 0024 §7`) is introduced by open PR `#407`, not
+  **Subscription Login** catalog eligibility (planned in open PR `#407` for `ADR 0024 §7`) is not
   present on `main` yet. Once `#407` merges, those plan-eligibility marks likewise live exclusively
   in `catalog-overlays.json` so newly discovered upstream models default to unmarked/ineligible for
   a **Subscription Login** (remaining visible in `coding-agent models --all` and **Model selector**
@@ -383,8 +387,9 @@ precedence:
 - **Two-stage Phase 1 in `openSession`:**
   1. **Stage 1 (before early `--model` check):** await Phase 1 restore for the six built-in
      providers so cached models satisfy `--model` / `defaultModel` / Session resume resolution.
-  2. **Stage 2 (after Extension `setup()` commits, before `chooseOpeningModel`):** await Phase 1
-     restore for Extension-registered providers declaring `refreshModels` (subject to
+  2. **Stage 2 (after Extension `setup()` commits, before opening model resolution via
+     `resolveGivenModel` / `resolveSessionModel`):** await Phase 1 restore for
+     Extension-registered providers declaring `refreshModels` (subject to
      `(extensionId, baseUrlOrigin)` binding).
 - **Targeted cold-miss `--model` fallback:** on online non-`run` startups (including **One-shot
   mode**), if an explicit `--model <provider>/<id>` fails with `unknown_model` on a registered
@@ -407,10 +412,10 @@ precedence:
   exit aborts active refreshes immediately without delaying shutdown.
 - **Live snapshot propagation:** expose monotonic `directoryRevision: number` (from
   `ProviderDirectorySnapshot.revision`) and optional `catalogRefreshing?: boolean` (present only
-  when `true`, never affecting `state.idle`) on `ControllerState`, `RpcState`, and `TuiModel`. TUI
-  pickers and **ACP agent** re-query `model.list` with `{ refresh: false }` when
-  `directoryRevision` increments (preserving search query and cursor in TUI; updating editor config
-  options in ACP).
+  when `true`, never affecting `state.idle`) on `ControllerState`, `RpcState`, and `TuiModel`. The
+  **Model selector**, **Scoped Models list**, and **ACP agent** re-query `model.list` with
+  `{ refresh: false }` when `directoryRevision` increments (preserving search query and cursor in
+  the TUI lists; updating editor config options in ACP).
 
 #### 4.3 `ExtensionAPI.registerProvider` (`refreshModels`) Contract
 
@@ -475,9 +480,9 @@ Preserving ADR 0011 §7.1 (declarative adapter model, zero resolved credentials 
   catalogs"`, shown in bottom-border hints immediately before `mode.leave`). No new **Built-in
   Slash Command** is added.
 - Debounce/ignore repeated `model.refresh` presses while a manual refresh is in flight.
-- Closing `/model` or `/scoped-models` (`Esc`) while a manual refresh is in flight closes the
-  overlay immediately and lets the refresh finish in the background (aborting only on `stopping` or
-  `reloading`), discarding the overlay's transient status text while keeping any diagnostics in
+- Closing `/model` or `/scoped-models` (`Esc`) while a manual refresh is in flight closes the list
+  immediately and lets the refresh finish in the background (aborting only on `stopping` or
+  `reloading`), discarding the closed list's transient status text while keeping any diagnostics in
   **Diagnostic Store**.
 - Show inline status (` · Refreshing…` while `catalogRefreshing` is `true`, plus brief manual
   result/error text) only in `/model` and `/scoped-models` headers; keep **Footer** clean.
@@ -601,7 +606,7 @@ plus five feature-specific gates:
   background Phase 2, and targeted 15s cold-miss `--model` fallback on online starts.
 - **[ADR 0027](./0027-sdk.md) §8**: typed `session.request("model.refresh", ...)` Action, optional
   `{ refresh?: boolean }` on `model.list`, and `directoryRevision` / optional `catalogRefreshing`
-  on `SessionState` / `state` updates.
+  on `RpcState` (`Session.state` / `state` updates).
 - **[ADR 0028](./0028-acp-agent.md) §13**: `--offline` forwarding to child RPC processes (refusing
   `--login` + `--offline` with exit `2`), shared `openSession` lifecycle with multi-process
   thundering-herd mitigation, and reactive `model.list` (`{ refresh: false }`) editor config option
