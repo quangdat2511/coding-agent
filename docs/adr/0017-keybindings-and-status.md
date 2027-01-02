@@ -50,6 +50,11 @@ preserves the Stage 2 cycling contracts and assigns the Login storage projection
 
 ### 2. Keybindings File and Key table
 
+**Amendment (CDA-638, CDA-646).** In the Scoped Models list, Enter toggles a row,
+Shift+Up/Down reorders with no filter, and Esc clears the filter before closing. Left and
+Right change the Thinking Level, including `carry current`. Reserve these two arrows and
+printable filter characters in addition to the usual list navigation keys.
+
 The user-owned `<CODING_AGENT_HOME>/keybindings.json` is a flat JSON object of action IDs to a key
 string or an array of key strings. Coding Agent loads it at interactive startup and on
 `/reload`. The file has global scope, independent of the Settings File, with no repository tier.
@@ -92,7 +97,7 @@ contexts. Cancel defaults to `escape` and `ctrl+c` in `prompt`, and `ctrl+c` in 
 | --- | --- | --- |
 | `model.cycleForward` | `ctrl+p` | Dispatch `model.cycle` with direction `next`. |
 | `model.cycleBackward` | `alt+p` in both sets, plus unlisted `ctrl+shift+p` in `standard` | Dispatch `model.cycle` with direction `previous`. |
-| `model.openScoped` (**Amendment (CDA-387)**) | `alt+l` | Open the read-only Scoped Models list (ADR 0009 §8.5c). |
+| `model.openScoped` (**Amendment (CDA-387)**) | `alt+l` | Open the editable Scoped Models list (CDA-638, read-only cases in ADR 0009 §8.5c). |
 | Open Thinking Level mode | `ctrl+t` | Open Stage 2's Thinking Level mode on the current level. |
 | Step Thinking Levels | `shift+tab` | Use the same Thinking Level Action as the mode, stepping through `default` and declared levels, skipping `off`. From `off`, return to `default`. |
 | `details.toggle` | `ctrl+o` | Replace `notes.toggle` and show or hide Tool Call outputs and Compaction notes together. Both start collapsed. |
@@ -117,6 +122,10 @@ Collapsed details and reasoning use the effective first-key label, omitting the 
 when the action is unbound.
 
 ### 3. Hints, discovery, and reload
+
+**Amendment (CDA-638, CDA-637).** Show the applicable editing keys or the reason the list
+is read-only. On `/reload`, read the Models File after Settings Files and before the Credentials
+File, Package resolution and Extension teardown. Refresh key hints last (ADR 0030 §4.4).
 
 - Bottom-border hints use the first effective key for the current mode and omit unbound actions.
   Include `details.toggle` when Tool Calls or Compaction notes exist. Model cycling, Thinking

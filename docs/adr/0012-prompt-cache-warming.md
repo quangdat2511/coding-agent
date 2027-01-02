@@ -90,6 +90,10 @@ export interface PromptCacheLifetime {
 
 #### 2.2 `ModelCapabilities` and `(Provider × API Variant)` Attachment
 
+**Amendment (CDA-634, CDA-635).** OpenAI uses Responses with either credential. Claude on
+OpenRouter gets breakpoints per model. Neither has a Prompt Cache Lifetime by default, so
+Cache Warming stays off.
+
 Catalog `*.models.json` files stay free of TTL and capability columns (`ADR 0006 §2`). Wire-level
 cache capabilities live in `ModelCapabilities` (no separate Pi-style `compat` object):
 
@@ -103,15 +107,23 @@ Defaults per `(Provider × API Variant)` (overridable via `BaseProviderOptions.m
 | Provider / Variant | `cacheControlBreakpoints` | `promptCacheKey` | `longCacheRetention` | Default `Model.promptCache` |
 | --- | --- | --- | --- | --- |
 | `anthropic` (`messages`) | `true` | `false` | `true` | `{ short: 300, long: 3600 }` |
-| `openai` (`chat_completions`) | `false` | `true` | `true` | `undefined` |
-| `openrouter`, `xai`, `opencode`, `google` | `false` | `false` | `false` | `undefined` |
+| `openai` (`responses`) | `false` | `true` | `true` | `undefined` |
+| `openrouter` (`anthropic/` or `~anthropic/` model id prefix) | `true` | `false` | `false` | `undefined` |
+| other `openrouter`, `xai`, `opencode`, `google` | `false` | `false` | `false` | `undefined` |
 | `CustomProvider` (`messages`) | `true` | `false` | `true` | `undefined` |
 | `CustomProvider` (`chat_completions`) | `false` | `false` | `false` | `undefined` |
 
 A `promptCache` override merges field by field onto the variant default, so overriding only `short`
 (or only `long`) keeps the other default lifetime, mirroring Pi's `modelOverrides` behaviour.
 
-#### 2.3 Anthropic Messages and OpenAI Chat Completions Wire Mapping
+#### 2.3 Wire mapping
+
+**Amendment (CDA-634, CDA-635, CDA-644).** Anthropic always encodes a prompt as a text block,
+even after a later message arrives. Chat Completions follows `cacheControlBreakpoints` on the
+model. With caching enabled it marks the last tool, the system prompt and the last block of
+the last user message or Tool Result, with short Cache Retention only. Responses puts the
+system prompt first in `input` as a `developer` message. If the plan live check rejects this,
+only the ChatGPT route switches to `instructions`.
 
 - **Anthropic Messages**:
   - When `cacheRetention !== "none"` and `cacheControlBreakpoints` is enabled, place up to 3
@@ -129,10 +141,10 @@ A `promptCache` override merges field by field onto the variant default, so over
     (`longWriteTokens = min(cacheWrite1hTokens, cacheWriteTokens ?? cacheWrite1hTokens)`), bill it at
     `2 * modelCost.input`, and bill the remaining `cacheWriteTokens - longWriteTokens` at
     `modelCost.cacheWrite`.
-- **OpenAI Chat Completions** (no separate `/v1/responses` adapter in this scope):
+- **OpenAI Responses** (API key and Subscription Login):
   - Driven by `ModelCapabilities` rather than URL string matching: when `promptCacheKey` is enabled,
     `cacheRetention !== "none"`, and `sessionId` is present, send `prompt_cache_key: clamp64(sessionId)`.
-  - When `cacheRetention === "long"` and `longCacheRetention` is enabled, also send
+  - Only with an API key, when `cacheRetention === "long"` and `longCacheRetention` is enabled, also send
     `prompt_cache_retention: "24h"`.
   - `"none"` omits both parameters.
 - **Unsupported providers**: silently ignore `cacheRetention` and `sessionId` without throwing.
@@ -334,9 +346,9 @@ A `promptCache` override merges field by field onto the variant default, so over
   1. `runHeadless` fixes `Cache Warming` to `"off"` (Pi defaults to `"idle"` in print/SDK modes).
   2. Wire-level cache capabilities live on `ModelCapabilities` (`ADR 0006 §2`) rather than a Pi
      `compat` object or `*.models.json` fields.
-  3. OpenAI scope targets `chat_completions` (`openai-responses.ts` does not yet speak
-     `/v1/responses`), and `disableContinuation` / non-trivial Anthropic budget-thinking gating wait
+  3. OpenAI uses Responses (§2.3). `disableContinuation` and Anthropic budget-thinking gating wait
      until message threads and reasoning-budget `StreamOptions` exist in `@coding-agent/ai`.
+
   4. `CODING_AGENT_CACHE_WARMING` and `CODING_AGENT_CACHE_WARMING_NOTICES` provide env overrides
      alongside `<CODING_AGENT_HOME>/settings.json`.
   5. Unknown **Turn Cost** in a coalesced notice streak renders `cost unknown` rather than `$0.000`.
@@ -359,6 +371,38 @@ On 2026-12-17, [CDA-448](https://datn-fit-hcmus.atlassian.net/browse/CDA-448)
   `cache-warming-settings.ts`), with `SettingsManager.subscribe(...)` driving
   `CacheWarmer.onModeChanged()` immediately on `/settings` edits and `/reload`. Headless
   `coding-agent run` continues fixing `cacheWarming` to `"off"` and ignoring both keys.
+
+## The Request Prefix
+
+**Amendment (CDA-635, CDA-637, CDA-644).** Within a Session each Model Turn's request starts
+with all the previous Model Turn's content byte for byte, including across Agent Runs, Resume
+and `/reload`. Only append to the Tool Declarations, system prompt and messages taken together.
+Cache markers and parameters such as Thinking Level are outside this comparison. Naming,
+routing, summary requests and Advisor Reviews are separate Model Interactions. CI compares
+consecutive request bodies for each adapter. A Model Provider decides whether its cache hits.
+
+This list is closed. Any other Prefix Break is a bug.
+
+| Event | First part that may change |
+| --- | --- |
+| The Tool Declarations really changed, including a late MCP connection | the Tool Declarations, only between Agent Runs |
+| `/reload` gives a different system prompt | the system prompt |
+| Resume after a Coding Agent update | the system prompt |
+| First Resume after a system prompt was saved redacted | the system prompt |
+| Summary compaction | the first message |
+| Tool Result Pruning | the earliest Pruned Tool Result |
+| Model change, including a different physical model chosen by a Virtual Model or a changed API variant under the same id | the first Reasoning Block of the earlier model. Caches are also separate for each model |
+| First Resume after a message was saved redacted | the first Claude Reasoning Block, or the redacted message if that comes first |
+
+Both the declarations and the prompt list Built-in Tools in fixed order (a replacement keeps
+its slot), then `read_skill`, then Extension Tools by name, then MCP tools including the general
+resource tools by name. Compare names by code unit so locale and connection order cannot
+change the request. See ADR 0009 §4.7 for comparison and redaction.
+
+**Pending live check (CDA-634, CDA-645).** Changing credentials on Responses currently keeps
+encrypted reasoning. Test API key to ChatGPT and back after a Tool Call. Only if OpenAI rejects
+that history must we drop earlier Reasoning Blocks on credential change and add a row here
+for the first such block before release.
 
 ## Considered options
 
@@ -399,7 +443,7 @@ On 2026-12-17, [CDA-448](https://datn-fit-hcmus.atlassian.net/browse/CDA-448)
   [PR #202](https://github.com/quangdat2511/coding-agent/pull/202); `Turn Cost` and `Session Usage`
   are updated in this pull request to include `Cache Warming` refreshes).
 - **Implementation handoff**: tracked in Jira specification [CDA-284](https://datn-fit-hcmus.atlassian.net/browse/CDA-284).
-- **Deferred items**: OpenAI `/v1/responses` adapter (`prewarm` / `prompt_cache_options`),
-  cache-miss detection (`notices.cacheMisses`), non-Anthropic/OpenAI providers, Anthropic
+- **Deferred items**: OpenAI prewarming (`prewarm` / `prompt_cache_options`),
+  cache-miss detection (`notices.cacheMisses`), other providers beyond §2.2, Anthropic
   budget-thinking replayability gating, and interactive `/session` and `/settings` UI commands (`#8`,
   `#9`).

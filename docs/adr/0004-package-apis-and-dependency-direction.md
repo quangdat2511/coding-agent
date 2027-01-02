@@ -222,8 +222,29 @@ unverified. `xai-device` stays disabled (`enabled: false`), `/login xai` keeps i
 `XAI_API_KEY` Environment Credential alternative, and no new API adapter is added.
 
 **Amendment (CDA-426).** The refusal above applies to xAI OAuth only. All six built-in Model
-Providers accept literal API keys via `/login` (ADR 0024). Only OpenRouter also offers browser
-sign-in. No disabled OAuth flow is enabled by API-key support.
+Providers accept literal API keys via `/login` (ADR 0024). OpenRouter offers browser sign-in. ChatGPT
+sign-in has separate release conditions (CDA-634, ADR 0024 §7).
+
+**Responses API (CDA-634, CDA-635, CDA-645).** Built-in `openai` uses `responses` for both
+credentials. A Chat Completions-only endpoint must become a Custom Provider. Custom Providers
+and Extensions keep `messages` and `chat_completions`. Check catalog entries for Responses support,
+remove incompatible ones and mark plan models in the Model Catalog (ADR 0024 §7).
+
+Stream the full history in `input` with `store: false` and no `previous_response_id`. Send the
+system prompt as the first `developer` message (fallback in ADR 0012 §2.3). Send plain top-level
+tools with `strict: false` and pair results by `call_id`. Plan support for this tool shape is
+undocumented. If the live check or a subsequent plan request rejects it, switch that route to
+`namespace` tools. Request encrypted reasoning, preserve it in the Reasoning Block's Provider
+Signature and replay it unchanged within the API variant. Preserve the optional Assistant Message
+phase on disk and on replay. Skip blocks of other variants. See ADR 0012 for the credential
+change check.
+
+Only `response.completed` succeeds. Ignore unknown events, accept both `error` and `detail`, and
+map Usage including cached, cache-write and reasoning tokens. A Subscription Login omits
+unsupported fields including `temperature`, `max_output_tokens` and `prompt_cache_retention`,
+even for routing. A plan usage-limit 429 ends the Model Turn with a link to
+[usage](https://chatgpt.com/settings/usage), without retry or credential fallback. Other 429s
+keep their retries.
 
 **Amendment (CDA-354).** `Model` carries optional `contextWindow`, `maxOutputTokens`, and
 `thinkingLevels` metadata. AI exports shared structural schemas and the pure
@@ -243,7 +264,7 @@ the add-only redactor, and owning lazy Key Command execution, single-flight dedu
 process-memory success caching, and HTTP 401/403 cache invalidation.
 
 **Amendment (CDA-362).** Coding Agent pins provider execution defaults and credential source
-identity at the Agent Run boundary. AI uses the captured headers for a pinned request and
+identity at the Agent Run boundary. AI uses the captured header sources for a pinned request and
 resolves its credential for each request. See §6 for the registration and binding lifetime
 rules.
 
@@ -261,8 +282,8 @@ requests, and Cache Warming replays. Output Reserve uses the cap sent for the or
 control and preserves the Model Provider's default; `"default"` is not a union member. Adapters
 resolve the model's declared provider value from `Model.thinkingLevels` and refuse unsupported
 levels or models without declarations before any HTTP request, without adjusting or clamping. For
-Chat Completions, OpenAI, Custom `chat_completions`, and xAI map the resolved value (including a
-declared `off` value) to `reasoning_effort`, OpenRouter maps it to `reasoning.effort`, and OpenCode
+Chat Completions, Custom `chat_completions`, and xAI map the resolved value (including a
+declared `off` value) to `reasoning_effort`, OpenRouter and OpenAI Responses (CDA-634) map it to `reasoning.effort`, and OpenCode
 Go accepts only the model/value pairs declared after gateway pass-through is verified (CDA-369).
 
 **Amendment (CDA-367).** Google `generateContent` sends the model's declared value in
@@ -324,6 +345,10 @@ reasoning on `claude-haiku-5-5`, `gemini-3-flash-preview`, and `gemini-3.5-flash
 some of the Gemini loops the model reported reasoning tokens but sent no readable reasoning.
 
 ### 3. `@coding-agent/agent-core`
+
+**Amendment (CDA-636, CDA-646).** Agent Core owns the optional Advisor Review port and
+decides when to invoke it after Verification. Coding Agent supplies the tool-free Model
+Interaction. No package dependency changes. See [ADR 0031](./0031-advisor-review.md).
 
 Agent Core owns the Agent Run lifecycle and state machine, Tool Call preflight and dispatch, the
 path-validation step, Approval, the Verification phase, and the canonical transcript. It performs
@@ -652,7 +677,7 @@ CDA-71, replace the original zero-argument sketches; they do not add tool timeou
 The composition root configures the launcher with the startup credential-name set described in
 [ADR 0001](./0001-tool-contracts-and-safety-policy.md) §8. It combines the complete
 `PROVIDER_CREDENTIAL_ENV_VARS` export from `ai`, including providers not selected for the
-current run, with every well-formed, non-reserved `apiKeyEnv` name collected from the Models
+current run, with every well-formed, non-reserved `apiKeyEnv` or Secret Header `env` name collected from the Models
 File. These names join the set even if declaration errors cause Coding Agent to ignore the
 file. [ADR 0007](./0007-evaluation-provider-and-model.md) adds `OPENCODE_API_KEY` to the
 built-in export. `tools` receives the names from the composition root and uses exact name
@@ -660,7 +685,7 @@ matching under the platform rules below.
 
 Every child started by `bash` or the Verification Runner goes through this shared launcher. At
 each launch it copies Coding Agent's current environment and removes exactly the configured
-credential names. The name set stays fixed after construction; the environment is not a
+credential names. The name set can grow on reload (CDA-637). The environment is not a
 run-start snapshot. Filtering does not change Coding Agent's own environment. Other variables,
 such as a task's `GH_TOKEN` when it is outside the configured set, retain their current values
 through filtering. Execution-mode requirements such as `CI=1` and `TERM=dumb` remain governed by
@@ -872,8 +897,32 @@ Model Turn. Registration and credential-binding generations use non-reused priva
 asynchronous authentication success or failure updates current state only if both the registration
 and credential binding are still current; obsolete outcomes neither replace metadata or status nor
 create a misleading revision. Changing the endpoint, headers configuration, or transport replaces
-the registration. Static headers are copied at publication and dynamic headers are evaluated
-when the binding opens. Requests and Cache Warming replays use those captured defaults.
+the registration. Static headers are copied at publication.
+
+**Secret Headers (CDA-640, CDA-646).** Pin sources and resolve headers asynchronously before
+each request, including Cache Warming replays. AI starts no process and reads no file. Coding
+Agent runs each provider's Key Commands sequentially, API key first. Cache only successes. A
+401 or 403 clears all cached command results for that binding and still fails the Model Turn.
+Invalid resolved values fail like a Key Command without exposing the value.
+
+For built-in and Custom Providers the Models File accepts a literal or exactly one of `env` and
+`command` plus an optional literal `prefix`. Reject unknown keys, invalid or reserved names,
+invalid argv or header prefixes and objects on the API key header (case-insensitive). This is
+`Authorization` for Bearer providers including Responses and Chat Completions, `x-api-key` for
+Anthropic and Messages, and `x-goog-api-key` for Google. Messages can still use `Authorization`.
+
+An unset or empty variable blocks use even with a Provider Login. Show a missing header or
+failed command before the normal key label. Secret Headers alone give `ready` with source
+`secret headers (models.json)`, then `failing` on 401 or 403. Status never runs a command.
+Expose this source and the registration mismatch of ADR 0024 §7 in the Extension API, RPC
+schema, `auth check` and models listing.
+
+**Redirects (CDA-640, CDA-646).** All adapters share the same rule for Model Turns, summaries,
+naming, routing, Cache Warming and Advisor Reviews. Follow at most five same-origin redirects,
+only 307 or 308 to preserve the method. Refuse all others without retry. Report only the new
+origin, omitting path, query and header values. This prevents forwarding custom headers to
+another origin even when the transport strips `Authorization`.
+
 Execution ports remain separate from the data-only
 `ProviderDirectoryReader`, and process-lifetime caches and status for still-effective
 registrations persist across Session switches.
@@ -1205,7 +1254,7 @@ amended this record:
   zero-argument sketches for factories that include process execution.
 - **Environment timing** (§4): children receive a newly filtered copy of the current parent
   environment at each launch, rather than a run-start snapshot. The configured credential-name
-  set is fixed; other variables can change between launches.
+  set grows under ADR 0001 §8 (CDA-637). Other variables can change between launches.
 - **Environment ownership** (§4): process callers cannot supply a replacement or supplemental
   environment map. The shared launcher constructs and explicitly supplies the filtered environment.
 - **Platform name matching** (§4): Windows uses case-insensitive credential-name matching,

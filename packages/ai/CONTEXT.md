@@ -36,6 +36,11 @@ _Avoid_: Provider auth, API key credential
 Provider Credentials obtained by the person signing in to a Model Provider, either expiring and refreshed by Coding Agent, or permanent.
 _Avoid_: OAuth credential, stored auth, session token
 
+**Issued Client Id**:
+The identifier a Model Provider gives Coding Agent for one person's Provider Login when they
+first sign in. It is public.
+_Avoid_: app id, OAuth client, partner id
+
 **Subscription Login**:
 A Provider Login tied to a subscription plan rather than per-token billing.
 _Avoid_: Subscription auth, plan credential
@@ -95,6 +100,16 @@ _Avoid_: Bill, charge, spend
 **Usage**:
 The normalized token counts (uncached input, output, cache read, cache write, and reasoning) and Usage Cost of one Model Interaction response.
 _Avoid_: Token usage, response stats, metrics
+
+**Request Prefix**:
+The content shared from the start of consecutive model requests in one Session, comprising the
+Tool Declarations, the system prompt and the messages already sent.
+_Avoid_: cache prefix, cached prompt, static prefix
+
+**Prefix Break**:
+A model request whose content no longer starts with the content of the previous request in the
+same Session. Coding Agent causes it whether or not the Model Provider cached that content.
+_Avoid_: cache miss (the Model Provider's result), cache invalidation, cache bust
 
 **Cache Retention**:
 A caller-supplied tier (`none`, `short`, or `long`) expressing how long a Model Provider should retain a request's prompt cache.

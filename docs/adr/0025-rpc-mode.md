@@ -300,7 +300,7 @@ own. ADR 0028 §9 says what the ACP agent does until they are in.
 
 #### 7.1 Command and flags
 
-- `coding-agent rpc` takes every flag of the TUI except `--resume`, which opens the Session picker.
+- `coding-agent rpc` takes every flag of the TUI except `--resume` and `--models` (CDA-638, usage error, exit 2).
 - It has `--help`. Typed in a terminal, it says on standard error that it expects a program, and
   goes on.
 - A program runs `coding-agent`. On Windows it runs the compiled `coding-agent.exe` by its full
@@ -380,6 +380,11 @@ written when `coding-agent run` was the only other mode.
   failed, also after `/reload`. The limit is the server's own `connectTimeout`. After 3 s a notice
   names the servers it waits for, and a stop works meanwhile. A failed server gives a notice and
   never blocks the Session.
+- **TUI wait (CDA-635).** Only the first run after Resume or `/reload` in a Session with messages
+  waits for missing saved tools of connecting servers. Show status, allow cancellation before
+  opening the run and proceed after at most 5 seconds total with a notice naming missing servers
+  (ADR 0021 §5.1). New Sessions never wait.
+
 - **HTTP servers** follow the rule of our file: `https`, or `http` on this machine only. SSE is not
   supported. The person signs in with `/mcp login <server>`, and the tokens go to the MCP Auth
   Store. Where the Client cannot show a text field, that command waits for the browser instead of
@@ -396,7 +401,9 @@ written when `coding-agent run` was the only other mode.
 ### 9. Sign-in outside the TUI
 
 - `coding-agent auth login [provider]` and `coding-agent auth logout [provider]` have the steps and
-  the Model Providers of `/login` and `/logout`, as plain terminal prompts. They need a terminal,
+  the Model Providers of `/login` and `/logout` as plain terminal prompts, except that sign-in
+  excludes Extension registrations (CDA-639, CDA-645). No Extensions load. For an unknown id,
+  point to TUI `/login` for Extension providers. They need a terminal,
   and there is no flag for a key. Like `/login`, signing in selects no model.
 - Keys never cross the protocol. A program passes a key through the environment of the child.
   `/login` and `/logout` outside the TUI are refused with a sentence that names the command.

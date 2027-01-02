@@ -1271,8 +1271,8 @@ RPC mode and `-p --json` ([ADR 0025](./0025-rpc-mode.md) §5.5, §5.10):
 - Emptying the later Claude Reasoning Blocks (§18.5) costs no extra cache, because the cache
   already breaks at the earliest Pruned Tool Result.
 - Cache Warming (ADR 0012) re-sends the prefix of the previous request. After a prune, as after a
-  summary compaction, that prefix is stale until the next Model Turn. The open question of the
-  Consequences section covers both forms.
+  summary compaction, that prefix is stale until the next Model Turn. **Amendment (CDA-635).** Both forms stop Cache
+  Warming until that turn. Each Compaction causes at most one Prefix Break (ADR 0012).
 
 #### 18.13 Comparison with Pi, OpenCode and Claude Code
 
@@ -1370,7 +1370,8 @@ Compaction Threshold of 150,000 and a Pruning Goal of 120,000.
 - The configured Context Window is the fallback when `contextWindowFor` finds no known Context
   Window on the model.
 - Cache Warming ([CDA-284](https://datn-fit-hcmus.atlassian.net/browse/CDA-284)) re-sends a request
-  prefix that a compaction changes. How warming behaves right after a compaction is still open.
+  prefix that a compaction changes. **Amendment (CDA-635).** A Compaction stops
+  Cache Warming until the next Model Turn (§18.12).
 - Tool Result Pruning (§18) often avoids the summary request: it calls no model, keeps every
   message, and keeps the cached part before its earliest Pruned Tool Result. A Session file that
   holds a prune carries `schemaVersion: 4` lines, so an older build refuses its resume. The model

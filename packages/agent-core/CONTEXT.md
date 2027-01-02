@@ -15,7 +15,7 @@ _Avoid_: Session, conversation, Agent Session
 
 **Transcript**:
 The ordered messages the model is given: each Coding Task, the model's completed Assistant
-Messages, Tool Results, Verification feedback, Steers, Outcome Notes and Compaction Summaries. An
+Messages, Tool Results, Verification feedback, points sent back by the Advisor, Steers, Outcome Notes and Compaction Summaries. An
 Agent Run starts from a given Transcript and extends it, and a Compaction replaces its older part.
 _Avoid_: History, context (the whole model request), conversation, chat log
 
@@ -52,8 +52,18 @@ The single terminal outcome of an Agent Run, including its completion status and
 evidence or failure reason.
 _Avoid_: Exit code, final message, summary
 
+**Advisor**:
+A model the person chooses to review the result of an Agent Run. Its opinion is separate from
+the evidence gathered by Verification.
+_Avoid_: Reviewer, judge, critic, Verification
+
+**Advisor Review**:
+The single review the Advisor can give after Verification succeeds and before the Agent Run
+ends. It approves the result or requests changes and can send the working model back once.
+_Avoid_: Verification, code review, second opinion
+
 **Usage Totals**:
-The cumulative tokens and cost incurred across all Model Turns and Compactions of an Agent Run, carried on Agent State and the Agent Result.
+The cumulative tokens and cost incurred across all Model Turns, Compactions and the Advisor Review of an Agent Run, carried on Agent State and the Agent Result.
 _Avoid_: Run usage, total tokens, Session Usage (a Session's, across its Agent Runs)
 
 **Outcome Note**:

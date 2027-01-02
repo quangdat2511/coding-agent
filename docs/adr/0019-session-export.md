@@ -30,6 +30,9 @@ into rows: the redraw that resume uses. This record reuses it.
 
 ### 1. Source: the redraw of the Session file
 
+**Amendment (CDA-636, CDA-646).** Session Export redraws Advisor Reviews, their
+verdicts, points, tokens and costs, and the reasons for skips or failures (ADR 0031).
+
 - The export reads the Session file and folds every stored line through `projectSessionLogEntry`,
   as resume redraws the Session view (ADR 0009 §4.9). It does not read the live `TuiModel`.
 - Automatic, overflow and Manual Compaction rows, failed ones included, come from the same
