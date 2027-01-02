@@ -21,9 +21,9 @@ _Avoid_: Model pattern, model spec, model alias, model string
 <!-- Amendment (CDA-373) -->
 
 **Scoped Model**:
-One of the models the person lists, in order, in the Settings File or for one process with `--models`,
-to switch between with one Action. It may carry its own Thinking Level. It does not limit which models can be selected and
-does not decide the model a Session starts with.
+One of the models listed in order in the Settings File or for one process with `--models`, with
+an optional Thinking Level, to switch between with one Action. The list neither restricts model
+selection nor chooses the startup model.
 _Avoid_: Enabled model, model allowlist, favorite model, model scope
 
 **Models File**:
@@ -83,7 +83,7 @@ _Avoid_: env key, ambient credential
 
 **Secret Header**:
 A Model Provider request header whose value the Models File takes from an environment variable
-or a Key Command. It supplements Provider Credentials and is never a source of them.
+or a Key Command. It supplements Provider Credentials and never supplies them.
 _Avoid_: auth header, header credential
 
 **Key Command**:
@@ -93,17 +93,17 @@ _Avoid_: `!command`, credential helper, shell key
 <!-- Amendment (CDA-361) -->
 
 **Credential Status**:
-Whether a Model Provider is ready, keyless, missing or failing and which source applies, judged
-without a network request or a Key Command. The first configured source wins without fallback,
-in order of Provider Login, Models File and application Environment Credential, with a saved key
-for an Extension registration taking precedence over its declared Environment Credential.
-An unset Secret Header makes the provider missing even with credentials, while Secret Headers
-alone suffice for ready status.
+A Model Provider's state (ready, keyless, missing or failing) and first configured source,
+judged without a network request or Key Command and without fallback in the order Provider
+Login, Models File, application Environment Credential (for an Extension registration, saved
+key then declared Environment Credential). An unset Secret Header makes the provider missing
+even with a login, while Secret Headers alone suffice for ready status.
 _Avoid_: Auth status, login state, configured provider
 
 **Available Model**:
-A model whose Model Provider's configuration is usable and whose Credential Status is ready, keyless or failing; a Virtual Model is available while its Extension's registration of it is in effect. Only Available Models can be selected, and a Subscription Login can restrict them to the models
-the Model Catalog marks for it.
+A selectable model with a usable Model Provider and ready, keyless or failing Credential Status,
+or a Virtual Model with an active registration. A Subscription Login can restrict selection
+to models marked for it in the Model Catalog.
 _Avoid_: Configured model, enabled model, authenticated model
 
 <!-- Amendment (CDA-385) -->
@@ -171,18 +171,16 @@ Transcript.
 _Avoid_: Restore, reload, replay
 
 **Turn Cost**:
-The USD that one Model Turn, one Compaction, one Advisor Review or one Cache Warming refresh cost: the total its Model
-Provider reported, or else the total from its Model Cost. It is unknown when it used tokens without
-either, and zero when it used no tokens and has neither. The cost shown for an Agent Run is the sum
-of the Turn Costs of its Model Turns, Compactions and Advisor Review, not the Usage Cost total in its Usage Totals,
-and is unknown once any Turn Cost is unknown.
+The USD cost of one Model Turn, Compaction, Advisor Review or Cache Warming refresh, using the
+provider total then Model Cost, otherwise unknown for tokens used and zero for no tokens.
+An Agent Run sums the Turn Costs of its Model Turns, Compactions and Advisor Review separately
+from Usage Cost, with any unknown Turn Cost or incomplete review Usage making the total unknown.
 _Avoid_: Charged cost, Usage Cost total
 
 **Session Usage**:
-The tokens and cost of every Model Turn, every Compaction, every Advisor Review, every Cache Warming refresh and every
-routing call a Virtual Model makes while picking a model, all within one Session. The sum spans its
-Agent Runs and the pauses between them and excludes Session naming requests. Its cost is the sum
-of their Turn Costs and is unknown once any Turn Cost is unknown or accounting is incomplete.
+The tokens and cost of all Model Turns, Compactions, Advisor Reviews, Cache Warming refreshes
+and Virtual Model routing calls across a Session's Agent Runs and pauses, excluding naming
+requests. Cost sums their Turn Costs and is unknown if any is unknown or accounting is incomplete.
 _Avoid_: Run Usage, Usage Totals (one Agent Run's)
 
 **Session lock**:

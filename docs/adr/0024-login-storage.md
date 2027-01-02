@@ -99,8 +99,8 @@ port 1455.
 Only this flow's `expiring` entry requires the Issued Client Id. A missing id isolates the entry
 under §3. Keep the file version. The Host Id sent at authorization lives separately under
 `CODING_AGENT_HOME`, survives sign-out, is outside the Credentials File check and never feeds
-Telemetry. Refresh sends the id and resource and rotates both tokens together under the existing
-lock and five-minute margin. Never refresh on 401. On `/logout`, use the id to revoke the refresh
+Telemetry. Refresh sends the Issued Client Id and resource and rotates both tokens together under the existing
+lock and five-minute margin. Never refresh on 401. On `/logout`, use the Issued Client Id to revoke the refresh
 token with a timeout. Delete the entry even on failure and report unconfirmed revocation.
 Changing accounts requires signing out and registering again.
 

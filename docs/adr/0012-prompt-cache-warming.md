@@ -11,9 +11,9 @@ Verification, or idle pauses between Coding Tasks—server-side prompt caches ex
 Prompt Cache Lifetime (5 minutes by default on Anthropic Messages). Subsequent Model Interactions
 must then re-write the prompt prefix at cache-write or uncached input rates.
 
-Currently, `@coding-agent/ai` emits no prompt-cache directives (`cache_control` breakpoints or
-OpenAI `prompt_cache_key` / `prompt_cache_retention`), bills no 1-hour Anthropic cache writes, and
-declares no `Prompt Cache Lifetime` metadata; and `@coding-agent/coding-agent` has no background
+Before this decision, `@coding-agent/ai` emitted no prompt-cache directives (`cache_control` breakpoints or
+OpenAI `prompt_cache_key` / `prompt_cache_retention`), billed no 1-hour Anthropic cache writes, and
+declared no `Prompt Cache Lifetime` metadata. `@coding-agent/coding-agent` had no background
 `Cache Warming` loop, global settings store, `cache_warm` usage persistence, `cache_warming_decision`
 Extension Hook, or warming diagnostics.
 
@@ -131,8 +131,7 @@ only the ChatGPT route switches to `instructions`.
     `{ type: "ephemeral", ttl: "1h" }` for `"long"` when `longCacheRetention` is enabled):
     1. System prompt as a single text block `[{ type: "text", text, cache_control }]` when present.
     2. Last tool definition in `tools`.
-    3. Last block of the last message when `role === "user"` (wrapping string content into a text
-       block; valid for `text` and `tool_result`).
+    3. Last block of the last message when `role === "user"` (valid for `text` and `tool_result`).
   - `"none"` omits all `cache_control` markers.
   - Replace `options?.maxTokens || 4096` with `options?.maxTokens ?? 4096` so `maxTokens: 1` (and
     `0`) are preserved.
@@ -141,7 +140,7 @@ only the ChatGPT route switches to `instructions`.
     (`longWriteTokens = min(cacheWrite1hTokens, cacheWriteTokens ?? cacheWrite1hTokens)`), bill it at
     `2 * modelCost.input`, and bill the remaining `cacheWriteTokens - longWriteTokens` at
     `modelCost.cacheWrite`.
-- **OpenAI Responses** (API key and Subscription Login):
+- **OpenAI Responses** (API key and Subscription Login, CDA-634):
   - Driven by `ModelCapabilities` rather than URL string matching: when `promptCacheKey` is enabled,
     `cacheRetention !== "none"`, and `sessionId` is present, send `prompt_cache_key: clamp64(sessionId)`.
   - Only with an API key, when `cacheRetention === "long"` and `longCacheRetention` is enabled, also send

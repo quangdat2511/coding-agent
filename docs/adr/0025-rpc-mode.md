@@ -403,8 +403,8 @@ written when `coding-agent run` was the only other mode.
 - `coding-agent auth login [provider]` and `coding-agent auth logout [provider]` have the steps and
   the Model Providers of `/login` and `/logout` as plain terminal prompts, except that sign-in
   excludes Extension registrations (CDA-639, CDA-645). No Extensions load. For an unknown id,
-  point to TUI `/login` for Extension providers. They need a terminal,
-  and there is no flag for a key. Like `/login`, signing in selects no model.
+  point to TUI `/login` for Extension providers. Both commands require a terminal and have
+  no key flag. Like `/login`, signing in selects no model.
 - Keys never cross the protocol. A program passes a key through the environment of the child.
   `/login` and `/logout` outside the TUI are refused with a sentence that names the command.
 - With no credentials, RPC mode opens the Session, and a prompt is refused with `no_model`. The

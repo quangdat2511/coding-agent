@@ -319,7 +319,8 @@ unless a record specifies another version.
 Resume. Only the line carrying points actually returned to the working model requires version
 5. An older reader must refuse Resume instead of omitting that message from the Transcript.
 Use the lowest readable version for other review lines. Sessions without reviews keep their
-versions.
+versions. The reader accepts versions 1 through 5 together, including version 4 for pruning
+(ADR 0013 §18.7).
 
 | `record` | Fields beside `schemaVersion` and `record` | Written |
 | --- | --- | --- |
@@ -349,14 +350,12 @@ versions.
   on `tool_call_completed`, as optional JSON beside the rest of the Tool Result, as
   [CDA-155](https://datn-fit-hcmus.atlassian.net/browse/CDA-155) decided for saved Sessions. The
   model never sees them, so the Transcript does not depend on them.
-- The `compaction` record and the `event` lines of `compaction_started` and `compaction_completed`
-  carry `schemaVersion: 2`. Every other line keeps `schemaVersion: 1`, and the reader's
-  `SCHEMA_VERSION` is 2 (§12, 2026-12-08 amendment).
-- **Amendment (CDA-372).** The reader's `SCHEMA_VERSION` is 3. The five records above, and a
-  `run_started` `event` line that carries `submissionId` beside the envelope, are version 3; the Run
-  Event in it keeps its meaning. None of them enters the Transcript. The reader accepts versions 1,
-  2 and 3 in one file and keeps the compaction lines at version 2. Version is per line, so a version
-  1 or 2 file is upgraded by appending: nothing before the first version 3 line is rewritten, and
+- Summary compaction records and their start and completion events retain version 2. See §12
+  for the later pruning amendment.
+- **Amendment (CDA-372).** The five records above and a `run_started` event line carrying
+  `submissionId` beside the envelope use version 3. The Run Event keeps its meaning. None of
+  these additions enters the Transcript. Version is per line, so a version 1
+  or 2 file is upgraded by appending: nothing before the first version 3 line is rewritten, and
   listing and inspecting a Session never write. A build that reads only version 2 sees a version 3
   line, lists the Session as newer and refuses its resume (above), so it never resumes with a model
   other than the selected one.
@@ -1234,9 +1233,9 @@ export interface TuiModel {
 
 - **Amendment (CDA-387).** `TuiActions` mirrors `model.cycle {direction}`
   and the whole-list edit Action (§7, CDA-638). In `model.list`, each of the
-  ordered `scopedEntries` has its own redacted text, its position in the file, its Thinking Level or
+  ordered `scopedEntries` has its own redacted text, its position in the effective list, its Thinking Level or
   `null` to carry the current one, the model it names or `null`, and `skipped`, the code and words of
-  why the cycle skips it, or `null`. the list identifies the source (Settings File or `--models`), and
+  why the cycle skips it, or `null`. The list identifies the source (Settings File or `--models`), and
   each model's `scoped` is the position of the first entry that names it, or `null`. The TUI resolves
   and removes nothing itself.
 - **Amendment (CDA-379).** `TuiActions` mirrors `model.list {}` and
@@ -1309,13 +1308,13 @@ export interface TuiModel {
   reason in the bottom border instead of changing the Thinking Level.
 - **Amendment (CDA-379).** The Footer's main row shows Session Usage and occupies the last
   interior row. It shows `↑ ↓ R W CH% $` and Context Tokens.
-  **Amendment (CDA-389).** Fold Model Turns, Automatic and Manual Compactions, Cache Warming
-  refreshes and routing calls once each, live and on Resume. Use the physical request's Turn
+  **Amendment (CDA-389, CDA-636).** Fold Model Turns, Automatic and Manual Compactions, Cache Warming
+  refreshes, routing calls and Advisor Reviews (§12, CDA-636) once each, live and on Resume. Use the physical request's Turn
   Cost. Incomplete routing accounting or any unknown Turn Cost hides the cumulative cost.
   Show `(sub)` when all requests with recorded costs were subscription-backed and `(part sub)`
   when only some were. The optional `subscriptionBacked` on Compaction completions and Cache
-  Warming records comes from the summary or replay binding, as it does for Model Turns and
-  routing calls. Missing evidence on any costed request suppresses both suffixes. Never infer
+  Warming records comes from the summary or replay binding, as it does for Model Turns,
+  routing calls and Advisor Reviews. Missing evidence on any costed request suppresses both suffixes. Never infer
   historical status from current credentials.
   Narrow context, drop cache hit rate, then cache writes and reads. If needed, drop context and
   retain cost alone when usage still cannot fit. Truncate remaining text with `…`.
@@ -1411,7 +1410,7 @@ and its rows show the full reference. It keeps a model that cannot be used now, 
 line of a model that cannot be used starts with the full reason. When the group is all there is to
 show, `No available models.` and its hint stand under it. An entry that names no listed model or
 repeats an earlier one appears only in the Scoped Models list (§8.5c). In its provider section a
-Scoped Model carries `★<position>`, its position in the file. The selector opens on the current
+Scoped Model carries `★<position>`, its position in the effective list. The selector opens on the current
 model in its provider section, and Tab keeps the selected row in its group.
 
 #### 8.5b Thinking Level mode

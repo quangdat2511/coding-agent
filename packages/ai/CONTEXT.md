@@ -38,7 +38,7 @@ _Avoid_: OAuth credential, stored auth, session token
 
 **Issued Client Id**:
 The identifier a Model Provider gives Coding Agent for one person's Provider Login when they
-first sign in. It is public.
+first sign in. It is not a secret.
 _Avoid_: app id, OAuth client, partner id
 
 **Subscription Login**:

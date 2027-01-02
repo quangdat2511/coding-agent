@@ -795,7 +795,7 @@ Stage 2 locks the following seams for Stage 3–6 without designing those featur
 `ExtensionAPI.registerProvider` and `ExtensionAPI.unregisterProvider`, with the types in §8.1.
 These Custom Providers use the existing `messages` or `chat_completions` adapter. The declaration
 accepts data only. The Extension API has no overload for a complete `Provider`, streaming or
-credential-resolution callbacks, or Provider Logins for these Custom Providers.
+credential-resolution callbacks, or Extension-supplied Provider Logins (CDA-639).
 
 A declaration has a provider id, variant, HTTP(S) base URL and a non-empty list of models. The
 name defaults to the id. Literal headers and `apiKeyEnv` are optional. Provider ids follow the
@@ -804,7 +804,7 @@ Output Limit, Context Window, Thinking Levels, Model Cost, Model Capabilities an
 declarations. Unknown fields are rejected. Coding Agent copies declaration data before publication.
 
 **Reserved ids (CDA-637).** Built-in ids stay reserved. The Models File reserves ids while
-its declarations are in use. Preserve the existing startup reservations on an invalid reload.
+its declarations are in use. An invalid reload preserves the reservations already in effect.
 An incoming id displaces an Extension registration in the same publication. An id the file
 releases can be registered during that reload. The same rules apply to all Extensions.
 
@@ -1242,6 +1242,8 @@ export interface ExtensionVirtualModelRoutingResult {
   readonly state?: JsonValue;
 }
 
+// Amendments CDA-640 and CDA-639 extend the source and failure unions below
+// with the Secret Headers source and the registration mismatch failure (§7.1).
 export interface ExtensionRoutingModel {
   readonly model: Readonly<Model>;
   readonly credentialStatus: {

@@ -774,9 +774,10 @@ On 2026-12-21, [Wayfinder: Stage 5 Group 1, Session export and Project trust](ht
 §2.2):
 
 - They stand between `/settings` and `/hotkeys`, have no aliases and take at most one Model Provider
-  id. More words, an unknown provider and one that cannot sign in are refused with `invalid_args`
-  and the reason. `/login` lists only the providers whose sign-in is enabled, and `/logout` only the
-  stored sign-ins.
+  id. Extra words are refused with `invalid_args` and the reason. **Amendment (CDA-639).**
+  `/login` lists all current Model Providers and refuses unknown ids. `/logout` lists stored
+  sign-ins, including those whose provider is absent, and accepts their ids for removal
+  (ADR 0024 §7).
 - They are refused with `run_active` during an Agent Run and with `compacting` during a Manual
   Compaction, and are never queued. Every submission is refused with `signing_in` until they end
   (ADR 0009 §7.3).

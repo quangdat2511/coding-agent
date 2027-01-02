@@ -685,8 +685,8 @@ matching under the platform rules below.
 
 Every child started by `bash` or the Verification Runner goes through this shared launcher. At
 each launch it copies Coding Agent's current environment and removes exactly the configured
-credential names. The name set can grow on reload (CDA-637). The environment is not a
-run-start snapshot. Filtering does not change Coding Agent's own environment. Other variables,
+credential names. The name set can grow on reload (CDA-637). Each child sees the current
+environment after filtering. Filtering does not change Coding Agent's own environment. Other variables,
 such as a task's `GH_TOKEN` when it is outside the configured set, retain their current values
 through filtering. Execution-mode requirements such as `CI=1` and `TERM=dumb` remain governed by
 ADR 0001 §3; they are separate from the credential-filtering step.

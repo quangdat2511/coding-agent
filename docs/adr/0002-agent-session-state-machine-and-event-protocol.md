@@ -400,7 +400,11 @@ wall clock and is informational. Durations and deadlines use an injected monoton
 come from an injected ID generator so tests can be deterministic. Provider-issued IDs are optional
 metadata, never primary correlation keys.
 
-The closed MVP event union is:
+**Amendment (CDA-636, CDA-646).** The Advisor Review events in §4 extend the MVP union
+below. Completion includes outcome, points, model and Usage. Only points actually returned
+to the working model extend the Transcript (§8, ADR 0031).
+
+The original closed MVP event union is:
 
 ```text
 Run
@@ -567,7 +571,8 @@ each of its Coding Tasks as a new Agent Run over one Transcript; ADR 0004 §10 g
   message appended to the Transcript is carried by exactly one Run Event: the Coding Task by
   `run_started`, a completed Assistant Message by `assistant_message_completed`, a Tool Result or
   Closing Tool Result by `tool_call_completed`, Verification feedback by `verification_completed`, a
-  Steer by `steer_taken`, and an Outcome Note by `run_settled`.
+  Steer by `steer_taken`, an Outcome Note by `run_settled` and returned Advisor points by the
+  completed Advisor Review (CDA-636).
 - **Closing Tool Results** (§3, §5): each Tool Call that ends without a result of its own gets a
   Closing Tool Result with `isError: true`, committed to the Transcript and carried on
   `tool_call_completed`. A skipped call gets one, the call of a pending Approval at cancellation
