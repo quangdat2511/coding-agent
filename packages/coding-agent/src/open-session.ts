@@ -39,6 +39,13 @@ import { type InstallTelemetryReporter, reportInstallTelemetry } from "./install
 import type { InteractiveArgs } from "./interactive-args.ts";
 import type { KeybindingsFile } from "./keybindings-file.ts";
 import {
+  finalizeClientMcpServers,
+  type McpServerConfig,
+  parseClientMcpServers,
+} from "./mcp/config.ts";
+import {
+  CLIENT_MCP_DISABLED_NOTICE,
+  CLIENT_MCP_REPLACED_NOTICE,
   createDisabledMcpDiagnosticsSnapshot,
   createMcpExtension,
   MCP_EXTENSION_ID,
@@ -82,6 +89,7 @@ import {
 } from "./resource-diagnostics.ts";
 import { type PickedSession, type ReadSession, resumeSession } from "./resume-session.ts";
 import { effectiveTransportRetryBound } from "./retry-settings.ts";
+import type { RpcMcpServers } from "./rpc/protocol.ts";
 import {
   type CredentialSnapshot,
   type ModelId,
@@ -258,6 +266,8 @@ export interface OpenSessionOptions {
   // (ADR 0028 §6), so that `/mcp login` waits for the browser instead of cancelling itself
   // (ADR 0025 §8). Defaults to true.
   readonly textFields?: boolean;
+  // MCP Servers given by the Client when opening the Session (ADR 0025 §8).
+  readonly mcpServers?: RpcMcpServers;
 }
 
 export type SessionRefusalCode =
@@ -266,6 +276,8 @@ export type SessionRefusalCode =
   // `beforeOpening` refused.
   | "client_refused"
   | "invalid_root"
+  // An MCP Server given by the Client is invalid.
+  | "invalid_mcp"
   // The saved Session that a Session flag names cannot be picked or resumed.
   | "session_unavailable"
   | "worktree_failed"
@@ -431,6 +443,13 @@ export async function openSession(
   const clientRefusal = options.beforeOpening?.();
   if (clientRefusal !== undefined) return refuse("client_refused", clientRefusal);
   if (signal.aborted) return cancelled;
+  // Validate Client MCP Servers before taking a lock or creating a Worktree; finalization (and
+  // relative `cwd` resolution) waits until `settings.repoRoot` is final.
+  const parsedClientMcp =
+    options.mcpServers === undefined ? undefined : parseClientMcpServers(options.mcpServers);
+  if (parsedClientMcp !== undefined && !parsedClientMcp.ok) {
+    return refuse("invalid_mcp", parsedClientMcp.message);
+  }
   const refuseUnsupportedThinking = (selected: SelectedModel): SessionRefusal | undefined => {
     const { thinking } = options.args;
     if (thinking === undefined || thinking === "default") return undefined;
@@ -739,6 +758,25 @@ export async function openSession(
       return activeController.commandActions;
     };
 
+    const clientMcpServers: ReadonlyMap<string, McpServerConfig> | undefined =
+      parsedClientMcp === undefined
+        ? undefined
+        : finalizeClientMcpServers(parsedClientMcp.entries, {
+            repoRoot: settings.repoRoot,
+            homeDir,
+            redactor: effectiveStartup.redactor,
+          });
+    const clientMcpCount = clientMcpServers?.size ?? 0;
+    if (options.args.noMcp === true && clientMcpCount > 0) {
+      startupNotices.push({ text: CLIENT_MCP_DISABLED_NOTICE, tone: "warning" });
+      silentStartupDiagnostics.push({
+        severity: "warning",
+        phase: "startup",
+        subsystem: "mcp",
+        code: "client_mcp_ignored",
+        message: CLIENT_MCP_DISABLED_NOTICE,
+      });
+    }
     // The Project Trust registration of "mcp" above stays, so the Trust dialog does not depend on
     // `--no-mcp` or on a User Extension that replaces `builtin:mcp` (ADR 0021 §7.4).
     const mcp =
@@ -752,6 +790,7 @@ export async function openSession(
             redactor: effectiveStartup.redactor,
             clientVersion: BUILD_INFO.version,
             launcher: options.launcher,
+            ...(clientMcpServers === undefined ? {} : { clientServers: clientMcpServers }),
             ...(options.openBrowser === undefined ? {} : { launchBrowser: options.openBrowser }),
             ...(options.waitForMcp?.signIn === false ? { signInPossible: false } : {}),
             ...(options.textFields === undefined ? {} : { textFields: options.textFields }),
@@ -986,10 +1025,21 @@ export async function openSession(
     if (!prepared.ok) {
       return refuse("prepare_failed", prepared.message);
     }
+    let mcpWasReplaced = false;
     if (extensionRuntime !== undefined) {
-      startupDiagnostics.push(
-        ...collectExtensionLoadDiagnostics(extensionRuntime.getLoadDiagnostics?.(), "startup"),
-      );
+      const startupLoad = extensionRuntime.getLoadDiagnostics?.();
+      startupDiagnostics.push(...collectExtensionLoadDiagnostics(startupLoad, "startup"));
+      mcpWasReplaced = startupLoad?.replacedBuiltins.includes(MCP_EXTENSION_ID) === true;
+      if (mcp !== undefined && clientMcpCount > 0 && mcpWasReplaced) {
+        startupNotices.push({ text: CLIENT_MCP_REPLACED_NOTICE, tone: "warning" });
+        silentStartupDiagnostics.push({
+          severity: "warning",
+          phase: "startup",
+          subsystem: "mcp",
+          code: "client_mcp_ignored",
+          message: CLIENT_MCP_REPLACED_NOTICE,
+        });
+      }
     }
     const skillWinnerSources = new Map<string, string>(
       finalizedStartupSkills.skills.map((skill) => [skill.filePath, resourceSourceLabel(skill)]),
@@ -1554,6 +1604,18 @@ export async function openSession(
               ...collectExtensionLoadDiagnostics(reloaded.loadDiagnostics, "reload"),
               ...pendingReloadDiagnostics,
             ];
+            const mcpNowReplaced =
+              reloaded.loadDiagnostics?.replacedBuiltins.includes(MCP_EXTENSION_ID) === true;
+            if (mcp !== undefined && clientMcpCount > 0 && mcpNowReplaced && !mcpWasReplaced) {
+              reloadExtensionDiagnostics.push({
+                severity: "warning",
+                phase: "reload",
+                subsystem: "mcp",
+                code: "client_mcp_ignored",
+                message: CLIENT_MCP_REPLACED_NOTICE,
+              });
+            }
+            mcpWasReplaced = mcpNowReplaced;
             const reloadSilentDiagnostics = [...pendingReloadSilentDiagnostics];
             if (!rebuilt.ok) {
               return {

@@ -15,7 +15,12 @@ import {
   type McpServerSnapshot,
   type McpServerState,
 } from "./client-manager.ts";
-import { createMcpCommand, type McpCommandPort, type McpServerView } from "./command.ts";
+import {
+  clientManagedServerMessage,
+  createMcpCommand,
+  type McpCommandPort,
+  type McpServerView,
+} from "./command.ts";
 import {
   type LoadedMcpConfig,
   loadMcpConfig,
@@ -37,6 +42,11 @@ import { createMcpServersWait, type McpServersWait } from "./wait.ts";
 // `openSession` composes it, so `coding-agent run` never reads an MCP Configuration File.
 
 export const MCP_EXTENSION_ID = "builtin:mcp";
+
+export const CLIENT_MCP_DISABLED_NOTICE =
+  "MCP servers from the Client ignored: MCP is disabled (--no-mcp).";
+export const CLIENT_MCP_REPLACED_NOTICE =
+  "MCP servers from the Client ignored: builtin:mcp was replaced by a User Extension.";
 
 const STATUS_KEY = "mcp";
 const LAST_ERROR_LENGTH = 500;
@@ -62,6 +72,8 @@ export interface McpExtensionOptions {
   // False where a Client with a UI cannot show a text field (ADR 0028 §6): `/mcp login` then waits
   // for the browser alone. Defaults to true.
   readonly textFields?: boolean;
+  // Already validated and finalized servers given by the Client when the Session opened (ADR 0025 §8).
+  readonly clientServers?: ReadonlyMap<string, McpServerConfig>;
   // How long an Agent Run waits before a notice names the servers it waits for, for tests.
   readonly waitNoticeMs?: number;
   // Replaces parts of the client manager, for tests.
@@ -339,7 +351,15 @@ function setupMcp(
   }
 
   const loadConfig = (isReload: boolean): Promise<LoadedMcpConfig> =>
-    loadMcpConfig({ home, repoRoot, projectTrust, isReload, env, redactor });
+    loadMcpConfig({
+      home,
+      repoRoot,
+      projectTrust,
+      isReload,
+      env,
+      redactor,
+      ...(options.clientServers === undefined ? {} : { clientServers: options.clientServers }),
+    });
 
   // Esc in the Trust dialog answers "later", which no `/reload` follows, so the notice of the
   // skipped file comes from here (ADR 0021 §2.4). Every other answer is reported by its reload.
@@ -408,6 +428,12 @@ function setupMcp(
     signedInServers: signIns.signedInServers,
     reconnect: (server) => connectFor(server, () => manager.reconnectServer(server)),
     async setEnabled(server, enabled, scope) {
+      if (manager.getServerSnapshot(server)?.config.source === "client") {
+        return {
+          ok: false,
+          message: clientManagedServerMessage(server, enabled ? "enable" : "disable"),
+        };
+      }
       const saved = await setMcpServerEnabled({
         home,
         repoRoot,

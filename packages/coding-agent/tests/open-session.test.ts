@@ -591,7 +591,7 @@ describe("a refusal", () => {
     // One for every code of a refusal that can come after the lock. The Worktree takes it before
     // anything else.
     const cases: Record<
-      Exclude<SessionRefusalCode, "cancelled" | "client_refused" | "invalid_root">,
+      Exclude<SessionRefusalCode, "cancelled" | "client_refused" | "invalid_root" | "invalid_mcp">,
       Case
     > = {
       worktree_failed: {

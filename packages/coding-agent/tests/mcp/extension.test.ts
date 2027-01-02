@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { rm, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { finalizeClientMcpServers, parseClientMcpServers } from "../../src/mcp/config.ts";
 import { McpAuthRequiredError } from "../../src/mcp/http-transport.ts";
 import { createProjectTrust } from "../../src/trust/project-trust.ts";
 import {
@@ -532,5 +533,33 @@ describe("the snapshot of builtin:mcp", () => {
       ],
     });
     expect(JSON.stringify(snapshot)).not.toContain("secret");
+  });
+});
+
+describe("client MCP servers lifecycle", () => {
+  it("keeps Client servers across /reload and never saves them to mcp.json", async () => {
+    const parsed = parseClientMcpServers({ client_docs: { command: "fake-mcp" } });
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    const clientServers = finalizeClientMcpServers(parsed.entries);
+
+    const docs = fakeServer({ tools: [tool("a")] });
+    const extra = fakeServer({ tools: [tool("b")] });
+    const mcp = await open({
+      servers: { client_docs: docs, extra },
+      globalConfig: { extra: stdio() },
+      extension: { clientServers },
+    });
+    await mcp.runtime.dispatchSessionStart("startup");
+    await until(() => mcp.toolNames().length === 2, "both tools");
+
+    await writeFile(mcp.globalPath, JSON.stringify({ mcpServers: {} }));
+    await mcp.runtime.reload("session-1");
+    await until(() => mcp.toolNames().includes("mcp__client_docs__a"), "client tool after reload");
+
+    expect(mcp.toolNames()).toEqual(["mcp__client_docs__a"]);
+    expect(docs.connects).toBe(2);
+    expect(docs.closes).toBe(1);
+    expect(JSON.parse(await Bun.file(mcp.globalPath).text())).toEqual({ mcpServers: {} });
   });
 });

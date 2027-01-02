@@ -2,7 +2,12 @@ import { describe, expect, it } from "bun:test";
 import { lstat, mkdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { createAddOnlyRedactor } from "../../src/diagnostics.ts";
-import { loadMcpConfig, setMcpServerEnabled } from "../../src/mcp/config.ts";
+import {
+  finalizeClientMcpServers,
+  loadMcpConfig,
+  parseClientMcpServers,
+  setMcpServerEnabled,
+} from "../../src/mcp/config.ts";
 import { createMcpGatedResource, MCP_UNTRUSTED_REPO_NOTICE } from "../../src/mcp/trust.ts";
 import { withSettingsLock } from "../../src/settings/lock.ts";
 import { createCodingAgentProjectTrust } from "../../src/trust/resources.ts";
@@ -744,4 +749,310 @@ describe("setMcpServerEnabled", () => {
       });
     },
   );
+});
+
+describe("client MCP servers", () => {
+  it("validates shape and names with value-free errors", () => {
+    const valid = parseClientMcpServers({
+      local_stdio: {
+        command: "mcp-bin",
+        args: ["--flag"],
+        env: { DOCS_TOKEN: "${LITERAL_NOT_EXPANDED}" },
+        cwd: "sub",
+        timeout: 30,
+        connectTimeout: 200,
+        protocol: "2026-07-28",
+        description: "Client stdio",
+      },
+      remote_http: {
+        type: "streamable-http",
+        url: "https://mcp.example.com/rpc",
+        headers: { "X-Api-Key": "secret-header-value" },
+      },
+      loopback_http: {
+        url: "http://127.0.0.1:4321/mcp",
+      },
+    });
+    expect(valid.ok).toBe(true);
+
+    const invalidCases: Array<{
+      readonly label: string;
+      readonly input: unknown;
+      readonly secret?: string;
+    }> = [
+      { label: "non-object root", input: [] },
+      { label: "invalid name", input: { "bad name": { command: "echo" } } },
+      {
+        label: "normalization collision",
+        input: { "my-server": { command: "a" }, my_server: { command: "b" } },
+      },
+      { label: "partial entry", input: { only_enabled: { enabled: false } } },
+      {
+        label: "sse transport",
+        input: { sse_srv: { type: "sse", url: "https://secret-sse.example/sse" } },
+        secret: "secret-sse.example",
+      },
+      {
+        label: "auth.provider",
+        input: { fwd: { command: "echo", auth: { provider: "secret-provider" } } },
+        secret: "secret-provider",
+      },
+      {
+        label: "both command and url",
+        input: { both: { command: "secret-cmd", url: "https://secret-url.example" } },
+        secret: "secret-url.example",
+      },
+      {
+        label: "non-loopback http url",
+        input: { insecure: { url: "http://secret-host.example/mcp" } },
+        secret: "secret-host.example",
+      },
+      {
+        label: "static Authorization with oauth",
+        input: {
+          auth_conflict: {
+            url: "https://mcp.example.com/rpc",
+            headers: { Authorization: "Bearer super-secret-tok" },
+            oauth: { clientId: "cid", clientSecret: "oauth-secret-val" },
+          },
+        },
+        secret: "super-secret-tok",
+      },
+      {
+        label: "negative timeout",
+        input: {
+          bad_timeout: {
+            command: "echo",
+            env: { API_KEY: "do-not-leak-key" },
+            timeout: -5,
+          },
+        },
+        secret: "do-not-leak-key",
+      },
+      {
+        label: "invalid callbackPort",
+        input: {
+          bad_port: {
+            url: "https://mcp.example.com/rpc",
+            oauth: { callbackPort: 0, clientSecret: "secret-oauth-999" },
+          },
+        },
+        secret: "secret-oauth-999",
+      },
+    ];
+
+    for (const testCase of invalidCases) {
+      const parsed = parseClientMcpServers(testCase.input);
+      expect(parsed.ok).toBe(false);
+      if (!parsed.ok && testCase.secret !== undefined) {
+        expect(parsed.message).not.toContain(testCase.secret);
+      }
+    }
+
+    const badName = parseClientMcpServers({ "GitHub MCP": { command: "echo" } });
+    expect(badName.ok).toBe(false);
+    if (!badName.ok) {
+      expect(badName.server).toBe("GitHub MCP");
+      expect(badName.message).toContain('"GitHub MCP"');
+    }
+  });
+
+  it("keeps values literal without env expansion and registers only secret values >= 8 chars", () => {
+    const parsed = parseClientMcpServers({
+      stdio_srv: {
+        command: "~/bin/mcp",
+        args: ["~/work"],
+        cwd: "nested",
+        env: {
+          API_KEY: "${NOT_EXPANDED}",
+          MY_TOKEN: "tok12345",
+          CLIENT_SECRET: "sec-value-1",
+          DB_PASSWORD: "pw-value-1",
+          OAUTH_FLAG: "auth-value-1",
+          PRIVATE_KEY:
+            "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw\nshort\n-----END PRIVATE KEY-----",
+          SHORT_TOKEN: "tiny123",
+          NODE_ENV: "production",
+          APP_HOME: "/Users/alice",
+        },
+      },
+      http_srv: {
+        url: "https://mcp.example.com/rpc",
+        headers: {
+          Authorization: "Bearer bearer-secret-token",
+          "X-Spaced-Auth": "  Basic spaced-secret-token  ",
+          "X-Api-Key": "header-secret-1\n",
+          "X-Custom-Header": "custom-secret-88",
+          "X-Short": "1234567",
+          "Content-Type": "application/json; charset=utf-8",
+          Accept: "application/json, text/plain",
+          "User-Agent": "coding-agent-test/1.0",
+        },
+      },
+      oauth_srv: {
+        url: "https://oauth.example.com/rpc",
+        oauth: {
+          clientSecret: "oauth-literal-${SECRET}",
+        },
+      },
+    });
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+
+    const redactor = createAddOnlyRedactor();
+    const servers = finalizeClientMcpServers(parsed.entries, {
+      repoRoot: resolve("/repo-root"),
+      homeDir: "/home/tester",
+      redactor,
+    });
+
+    const stdioServer = servers.get("stdio_srv");
+    expect(stdioServer).toMatchObject({
+      transport: "stdio",
+      source: "client",
+      command: "/home/tester/bin/mcp",
+      args: ["/home/tester/work"],
+      cwd: resolve("/repo-root", "nested"),
+      env: {
+        API_KEY: "${NOT_EXPANDED}",
+        MY_TOKEN: "tok12345",
+      },
+    });
+
+    const httpServer = servers.get("http_srv");
+    expect(httpServer).toMatchObject({
+      transport: "streamable-http",
+      source: "client",
+    });
+    const oauthServer = servers.get("oauth_srv");
+    expect(oauthServer).toMatchObject({
+      transport: "streamable-http",
+      source: "client",
+      oauth: { clientSecret: "oauth-literal-${SECRET}" },
+    });
+
+    // Secret env values >= 8 chars and non-harmless header values >= 8 chars are redacted.
+    expect(redactor.redact("${NOT_EXPANDED}")).toBe("[redacted]");
+    expect(redactor.redact("tok12345")).toBe("[redacted]");
+    expect(redactor.redact("sec-value-1")).toBe("[redacted]");
+    expect(redactor.redact("pw-value-1")).toBe("[redacted]");
+    expect(redactor.redact("auth-value-1")).toBe("[redacted]");
+    expect(redactor.redact("-----BEGIN PRIVATE KEY-----")).toBe("[redacted]");
+    expect(redactor.redact("MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw")).toBe("[redacted]");
+    expect(redactor.redact("-----END PRIVATE KEY-----")).toBe("[redacted]");
+    expect(redactor.redact("short")).toBe("short");
+    expect(redactor.redact("Bearer bearer-secret-token")).toBe("[redacted]");
+    expect(redactor.redact("bearer-secret-token")).toBe("[redacted]");
+    expect(redactor.redact("spaced-secret-token")).toBe("[redacted]");
+    expect(redactor.redact("header-secret-1")).toBe("[redacted]");
+    expect(redactor.redact("custom-secret-88")).toBe("[redacted]");
+    expect(redactor.redact("oauth-literal-${SECRET}")).toBe("[redacted]");
+
+    // Short values, non-secret env values, and harmless header values remain untouched.
+    expect(redactor.redact("tiny123")).toBe("tiny123");
+    expect(redactor.redact("production")).toBe("production");
+    expect(redactor.redact("/Users/alice")).toBe("/Users/alice");
+    expect(redactor.redact("1234567")).toBe("1234567");
+    expect(redactor.redact("application/json; charset=utf-8")).toBe(
+      "application/json; charset=utf-8",
+    );
+    expect(redactor.redact("application/json, text/plain")).toBe("application/json, text/plain");
+    expect(redactor.redact("coding-agent-test/1.0")).toBe("coding-agent-test/1.0");
+  });
+
+  it("replaces matching Global and trusted Repo entries completely without finalizing them", async () => {
+    await withTemporaryDirectory(async (dir) => {
+      const { home, repoRoot, projectTrust } = await setupTrustedProject(dir);
+      await writeFile(
+        join(home, "mcp.json"),
+        JSON.stringify({
+          mcpServers: {
+            shared: {
+              command: "old-global",
+              args: ["--old"],
+              env: { MISSING: "${DEFINITELY_UNSET}" },
+            },
+          },
+        }),
+      );
+      await writeFile(
+        join(repoRoot, ".coding-agent", "mcp.json"),
+        JSON.stringify({
+          mcpServers: {
+            shared: {
+              command: "old-repo",
+              description: "repo desc",
+            },
+          },
+        }),
+      );
+
+      const parsed = parseClientMcpServers({
+        shared: { command: "client-cmd", enabled: false },
+        only_client: { command: "only-cmd" },
+      });
+      expect(parsed.ok).toBe(true);
+      if (!parsed.ok) return;
+      const clientServers = finalizeClientMcpServers(parsed.entries, { repoRoot });
+
+      const loaded = await loadMcpConfig({
+        home,
+        repoRoot,
+        projectTrust,
+        env: {},
+        clientServers,
+      });
+
+      expect(loaded.diagnostics).toEqual([]);
+      expect(loaded.servers.get("shared")).toEqual({
+        name: "shared",
+        source: "client",
+        transport: "stdio",
+        command: "client-cmd",
+        args: [],
+        env: {},
+        enabled: false,
+        timeout: 60,
+        connectTimeout: 30,
+        protocol: "auto",
+      });
+      expect(loaded.serverSources.get("shared")).toEqual({
+        global: true,
+        repo: true,
+        winning: "client",
+      });
+      expect(loaded.serverSources.get("only_client")).toEqual({
+        global: false,
+        repo: false,
+        winning: "client",
+      });
+    });
+  });
+
+  it("loads Client servers even when Repository MCP Configuration File is untrusted", async () => {
+    await withTemporaryDirectory(async (dir) => {
+      const { home, repoRoot, projectTrust } = await setupTrustedProject(dir, {
+        defaultProjectTrust: "never",
+      });
+      await writeFile(
+        join(repoRoot, ".coding-agent", "mcp.json"),
+        JSON.stringify({ mcpServers: { repo_only: { command: "repo-cmd" } } }),
+      );
+      const parsed = parseClientMcpServers({ client_only: { command: "client-cmd" } });
+      expect(parsed.ok).toBe(true);
+      if (!parsed.ok) return;
+      const clientServers = finalizeClientMcpServers(parsed.entries, { repoRoot });
+
+      const loaded = await loadMcpConfig({
+        home,
+        repoRoot,
+        projectTrust,
+        clientServers,
+      });
+
+      expect(loaded.repoSkippedUntrusted).toBe(true);
+      expect(loaded.notices).toEqual([MCP_UNTRUSTED_REPO_NOTICE]);
+      expect([...loaded.servers.keys()]).toEqual(["client_only"]);
+    });
+  });
 });

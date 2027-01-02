@@ -1257,9 +1257,18 @@ Servers are declared under `mcpServers` in `<CODING_AGENT_HOME>/mcp.json`, and i
 ```
 
 A `command` starts a stdio server, and a `url` names a Streamable HTTP one. `env` and `headers`
-values expand `${VAR}` from the shell. An entry can also set `enabled`, `timeout` and
+values in the files expand `${VAR}` from the shell. An entry can also set `enabled`, `timeout` and
 `connectTimeout` in seconds. A repository entry can override fields of a global one. A change to
 either file applies at the next `/reload`.
+
+A Client opening a Session over RPC (`initialize`) or through the SDK (`startSession`) can also pass
+`mcpServers` in the same shape ([ADR 0025](../../docs/adr/0025-rpc-mode.md) §8). Their values are
+literal (no `${VAR}` expansion), replace any matching file entry whole, start without Project Trust
+(while the repository file stays behind Project Trust), stay across `/reload`, and are never saved.
+`/mcp enable` and `/mcp disable` refuse on them. Under `--no-mcp`, or when a User Extension replaces
+`builtin:mcp`, they are ignored with one notice. Values of `env` and `headers` are never saved,
+logged, or placed on a command line, and non-harmless header values and secret-looking `env` values
+of 8 characters or more are redacted.
 
 Servers connect in the background, so a slow one does not hold up the Prompt. The TUI is the only
 Client that does not wait for them: in every other Client of `openSession`
@@ -1278,7 +1287,7 @@ The Extension Status row shows `MCP: <connected>/<enabled>`, with the number of 
 | `/mcp`, `/mcp list` | picks a server, then an action |
 | `/mcp status [server]` | shows its state, tools, last error and the log file |
 | `/mcp reconnect [server]` | connects again |
-| `/mcp enable\|disable [server] [--repo \| --global]` | saves `enabled` in an MCP Configuration File and applies it at once |
+| `/mcp enable\|disable [server] [--repo \| --global]` | saves `enabled` in an MCP Configuration File and applies it at once (refuses on Client servers) |
 | `/mcp login [server]` | signs in with OAuth in the browser. If the browser cannot return, paste the URL it ended on |
 | `/mcp logout [server]` | deletes the saved sign-in and disconnects |
 

@@ -2,7 +2,7 @@ import { mkdir, readFile, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { errnoOf } from "@coding-agent/tools";
-import type { AddOnlyRedactor } from "../diagnostics.ts";
+import { type AddOnlyRedactor, SHORT_CREDENTIAL_THRESHOLD } from "../diagnostics.ts";
 import { isPathWithin } from "../extensions/path-key.ts";
 import { type SettingsLockOptions, withSettingsLock } from "../settings/lock.ts";
 import { isPlainObject, isUnsafeKey } from "../settings/objects.ts";
@@ -23,6 +23,7 @@ import {
 } from "./trust.ts";
 
 export type McpConfigScope = "global" | "repo";
+export type McpServerSource = McpConfigScope | "client";
 export type McpProtocolPreference = "auto" | "2026-07-28";
 export type McpOAuthClientRegistration = "auto" | "dcr" | "cimd";
 
@@ -32,11 +33,27 @@ export const MAX_MCP_CONNECT_TIMEOUT_SECONDS = 120;
 
 const SERVER_NAME_PATTERN = /^[A-Za-z0-9_-]+$/;
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
+const SECRET_ENV_NAME_PATTERN = /(?:KEY|TOKEN|SECRET|PASSWORD|AUTH)/i;
+const AUTH_SCHEME_TOKEN_PATTERN = /^(?:Bearer|Basic)\s+(\S+)$/i;
+// Benign HTTP negotiation/framing headers that should not be redacted from Session text (ADR 0025 §8).
+const HARMLESS_MCP_HEADERS: ReadonlySet<string> = new Set([
+  "accept",
+  "accept-charset",
+  "accept-encoding",
+  "accept-language",
+  "cache-control",
+  "content-encoding",
+  "content-language",
+  "content-length",
+  "content-type",
+  "user-agent",
+]);
 
 export interface McpOAuthConfig {
   readonly clientId?: string;
   readonly clientSecret?: string;
   readonly scopes?: readonly string[];
+  /** @asType integer */
   readonly callbackPort?: number;
   readonly callbackUrl?: string;
   readonly clientMetadataUrl?: string;
@@ -46,7 +63,7 @@ export interface McpOAuthConfig {
 
 interface McpServerCommon {
   readonly name: string;
-  readonly source: McpConfigScope;
+  readonly source: McpServerSource;
   readonly enabled: boolean;
   readonly timeout: number;
   readonly connectTimeout: number;
@@ -74,7 +91,7 @@ export type McpServerConfig = McpStdioServerConfig | McpHttpServerConfig;
 export interface McpServerSourceInfo {
   readonly global: boolean;
   readonly repo: boolean;
-  readonly winning: McpConfigScope;
+  readonly winning: McpServerSource;
 }
 
 export interface McpConfigDiagnostic {
@@ -102,6 +119,8 @@ export interface LoadMcpConfigOptions {
   readonly homeDir?: string;
   readonly redactor?: AddOnlyRedactor;
   readonly platform?: NodeJS.Platform;
+  // Already validated and finalized servers given by the Client when the Session opened (ADR 0025 §8).
+  readonly clientServers?: ReadonlyMap<string, McpServerConfig>;
 }
 
 interface ParsedSharedFields {
@@ -374,7 +393,7 @@ function parseOAuthBlock(
 
 function parseServerEntry(
   raw: unknown,
-  scope: McpConfigScope,
+  scope: McpServerSource,
 ):
   | { readonly ok: true; readonly entry: ParsedEntry }
   | { readonly ok: false; readonly reason: string } {
@@ -553,6 +572,83 @@ function parseStrictJsonRoot(
   };
 }
 
+interface ValidatedServerNames {
+  readonly invalidNames: readonly string[];
+  readonly collisionGroups: readonly (readonly string[])[];
+  readonly validEntries: readonly (readonly [string, unknown])[];
+}
+
+function collectValidatedServerNames(
+  rawServers: Readonly<Record<string, unknown>>,
+): ValidatedServerNames {
+  const invalidNames: string[] = [];
+  const normalizedGroups = new Map<string, string[]>();
+  const namedEntries: Array<[string, unknown]> = [];
+
+  for (const [name, rawEntry] of Object.entries(rawServers)) {
+    if (isUnsafeKey(name) || !SERVER_NAME_PATTERN.test(name)) {
+      invalidNames.push(name);
+      continue;
+    }
+    const normalized = name.replaceAll("-", "_");
+    const group = normalizedGroups.get(normalized);
+    if (group === undefined) {
+      normalizedGroups.set(normalized, [name]);
+    } else {
+      group.push(name);
+    }
+    namedEntries.push([name, rawEntry]);
+  }
+
+  const collisionGroups: string[][] = [];
+  const collidingNames = new Set<string>();
+  for (const names of normalizedGroups.values()) {
+    if (names.length > 1) {
+      collisionGroups.push(names);
+      for (const name of names) collidingNames.add(name);
+    }
+  }
+
+  return {
+    invalidNames,
+    collisionGroups,
+    validEntries: namedEntries.filter(([name]) => !collidingNames.has(name)),
+  };
+}
+
+function buildServerCommon(
+  name: string,
+  entry: Exclude<ParsedEntry, { readonly kind: "partial" }>,
+  source: McpServerSource,
+): McpServerCommon {
+  return {
+    name,
+    source,
+    enabled: entry.enabled ?? true,
+    timeout: entry.timeout ?? DEFAULT_MCP_TIMEOUT_SECONDS,
+    connectTimeout: entry.connectTimeout ?? DEFAULT_MCP_CONNECT_TIMEOUT_SECONDS,
+    protocol: entry.protocol ?? "auto",
+    ...(entry.description === undefined ? {} : { description: entry.description }),
+  };
+}
+
+function resolveStdioPaths(
+  entry: Extract<ParsedEntry, { readonly kind: "stdio" }>,
+  homeDir: string,
+  repoRoot?: string,
+): { readonly command: string; readonly args: readonly string[]; readonly cwd?: string } {
+  const command = expandTilde(entry.command, homeDir);
+  const args = entry.args.map((arg) => expandTilde(arg, homeDir));
+  let cwd: string | undefined;
+  if (entry.cwd !== undefined) {
+    const tildeExpanded = expandTilde(entry.cwd, homeDir);
+    cwd = isAbsolute(tildeExpanded)
+      ? tildeExpanded
+      : resolve(repoRoot ?? process.cwd(), tildeExpanded);
+  }
+  return { command, args, ...(cwd === undefined ? {} : { cwd }) };
+}
+
 function parseConfigText(text: string, scope: McpConfigScope): ParsedFileResult {
   const diagnostics: McpConfigDiagnostic[] = [];
   const entries = new Map<string, ParsedEntry>();
@@ -573,41 +669,26 @@ function parseConfigText(text: string, scope: McpConfigScope): ParsedFileResult 
     return { entries, diagnostics };
   }
 
-  const normalizedGroups = new Map<string, string[]>();
-  const validNameEntries: Array<[string, unknown]> = [];
+  const { invalidNames, collisionGroups, validEntries } = collectValidatedServerNames(
+    rootResult.mcpServers,
+  );
 
-  for (const [name, rawEntry] of Object.entries(rootResult.mcpServers)) {
-    if (isUnsafeKey(name) || !SERVER_NAME_PATTERN.test(name)) {
-      diagnostics.push({
-        scope,
-        server: name,
-        message: `${label} server name is invalid (must match ^[A-Za-z0-9_-]+$)`,
-      });
-      continue;
-    }
-    const normalized = name.replaceAll("-", "_");
-    const group = normalizedGroups.get(normalized);
-    if (group === undefined) {
-      normalizedGroups.set(normalized, [name]);
-    } else {
-      group.push(name);
-    }
-    validNameEntries.push([name, rawEntry]);
+  for (const name of invalidNames) {
+    diagnostics.push({
+      scope,
+      server: name,
+      message: `${label} server name is invalid (must match ^[A-Za-z0-9_-]+$)`,
+    });
   }
 
-  const collidingNames = new Set<string>();
-  for (const [, names] of normalizedGroups) {
-    if (names.length > 1) {
-      for (const name of names) collidingNames.add(name);
-      diagnostics.push({
-        scope,
-        message: `${label} has colliding server names after '-' to '_' normalization (${names.join(", ")})`,
-      });
-    }
+  for (const names of collisionGroups) {
+    diagnostics.push({
+      scope,
+      message: `${label} has colliding server names after '-' to '_' normalization (${names.join(", ")})`,
+    });
   }
 
-  for (const [name, rawEntry] of validNameEntries) {
-    if (collidingNames.has(name)) continue;
+  for (const [name, rawEntry] of validEntries) {
     const result = parseServerEntry(rawEntry, scope);
     if (!result.ok) {
       diagnostics.push({
@@ -719,15 +800,7 @@ function finalizeServer(
 ):
   | { readonly ok: true; readonly server: McpServerConfig }
   | { readonly ok: false; readonly diagnostic: McpConfigDiagnostic } {
-  const common: McpServerCommon = {
-    name,
-    source,
-    enabled: entry.enabled ?? true,
-    timeout: entry.timeout ?? DEFAULT_MCP_TIMEOUT_SECONDS,
-    connectTimeout: entry.connectTimeout ?? DEFAULT_MCP_CONNECT_TIMEOUT_SECONDS,
-    protocol: entry.protocol ?? "auto",
-    ...(entry.description === undefined ? {} : { description: entry.description }),
-  };
+  const common = buildServerCommon(name, entry, source);
 
   if (entry.kind === "stdio") {
     const envExpanded = expandStringMap(entry.env, options.env, options.redactor);
@@ -742,25 +815,15 @@ function finalizeServer(
       };
     }
 
-    const command = expandTilde(entry.command, options.homeDir);
-    const args = entry.args.map((arg) => expandTilde(arg, options.homeDir));
-    let cwd: string | undefined;
-    if (entry.cwd !== undefined) {
-      const tildeExpanded = expandTilde(entry.cwd, options.homeDir);
-      cwd = isAbsolute(tildeExpanded)
-        ? tildeExpanded
-        : resolve(options.repoRoot ?? process.cwd(), tildeExpanded);
-    }
+    const paths = resolveStdioPaths(entry, options.homeDir, options.repoRoot);
 
     return {
       ok: true,
       server: {
         ...common,
         transport: "stdio",
-        command,
-        args,
+        ...paths,
         env: envExpanded.expanded,
-        ...(cwd === undefined ? {} : { cwd }),
       },
     };
   }
@@ -810,6 +873,134 @@ function finalizeServer(
       ...(expandedOAuth === undefined ? {} : { oauth: expandedOAuth }),
     },
   };
+}
+
+export type ParsedClientMcpEntry = Exclude<ParsedEntry, { readonly kind: "partial" }>;
+
+function registerClientMcpSecrets(entry: ParsedClientMcpEntry, redactor: AddOnlyRedactor): void {
+  if (entry.kind === "stdio") {
+    for (const [envName, value] of Object.entries(entry.env)) {
+      if (!SECRET_ENV_NAME_PATTERN.test(envName)) continue;
+      // Also learn each line of multiline secrets (such as PEM keys) so line-oriented logs redact them.
+      for (const part of [value, ...value.split(/\r?\n/)]) {
+        if (part.length >= SHORT_CREDENTIAL_THRESHOLD) {
+          redactor.add({ reveal: () => part });
+        }
+      }
+    }
+    return;
+  }
+
+  for (const [headerName, value] of Object.entries(entry.headers)) {
+    if (HARMLESS_MCP_HEADERS.has(headerName.toLowerCase())) continue;
+    // HTTP trims outer whitespace on header values when sending; learn the trimmed form so it
+    // still matches when the server prints what it received.
+    const trimmed = value.trim();
+    if (trimmed.length >= SHORT_CREDENTIAL_THRESHOLD) {
+      redactor.add({ reveal: () => trimmed });
+    }
+    const token = AUTH_SCHEME_TOKEN_PATTERN.exec(trimmed)?.[1];
+    if (token !== undefined && token.length >= SHORT_CREDENTIAL_THRESHOLD) {
+      redactor.add({ reveal: () => token });
+    }
+  }
+  if (entry.oauth?.clientSecret !== undefined && entry.oauth.clientSecret.length > 0) {
+    const secret = entry.oauth.clientSecret;
+    redactor.add({ reveal: () => secret });
+  }
+}
+
+export type ParseClientMcpServersResult =
+  | { readonly ok: true; readonly entries: ReadonlyMap<string, ParsedClientMcpEntry> }
+  | { readonly ok: false; readonly message: string; readonly server?: string };
+
+/**
+ * Validates `mcpServers` sent by a Client (`initialize` or `startSession`, ADR 0025 §8).
+ * Errors are value-free and name only the server or field.
+ */
+export function parseClientMcpServers(raw: unknown): ParseClientMcpServersResult {
+  if (!isPlainObject(raw)) {
+    return { ok: false, message: "Client 'mcpServers' must be a JSON object." };
+  }
+
+  const { invalidNames, collisionGroups, validEntries } = collectValidatedServerNames(raw);
+  const firstInvalid = invalidNames[0];
+  if (firstInvalid !== undefined) {
+    return {
+      ok: false,
+      server: firstInvalid,
+      message: `Client MCP server name ${JSON.stringify(firstInvalid)} is invalid (must match ^[A-Za-z0-9_-]+$).`,
+    };
+  }
+  const firstCollision = collisionGroups[0];
+  if (firstCollision !== undefined) {
+    return {
+      ok: false,
+      message: `Client MCP servers have colliding names after '-' to '_' normalization (${firstCollision.join(", ")}).`,
+    };
+  }
+
+  const entries = new Map<string, ParsedClientMcpEntry>();
+  for (const [name, rawEntry] of validEntries) {
+    const result = parseServerEntry(rawEntry, "client");
+    if (!result.ok) {
+      return {
+        ok: false,
+        server: name,
+        message: `Client MCP server "${name}": ${result.reason}.`,
+      };
+    }
+    if (result.entry.kind === "partial") {
+      return {
+        ok: false,
+        server: name,
+        message: `Client MCP server "${name}": must specify either 'command' (stdio) or 'url' (Streamable HTTP).`,
+      };
+    }
+    entries.set(name, result.entry);
+  }
+
+  return { ok: true, entries };
+}
+
+/**
+ * Turns validated Client MCP Server entries into literal configs without `${VAR}` expansion and
+ * registers their secret `env`, `headers`, and `oauth.clientSecret` values with the redactor.
+ */
+export function finalizeClientMcpServers(
+  entries: ReadonlyMap<string, ParsedClientMcpEntry>,
+  options: {
+    readonly repoRoot?: string;
+    readonly homeDir?: string;
+    readonly redactor?: AddOnlyRedactor;
+  } = {},
+): ReadonlyMap<string, McpServerConfig> {
+  const homeDir = options.homeDir ?? homedir();
+  const servers = new Map<string, McpServerConfig>();
+  for (const [name, entry] of entries) {
+    if (options.redactor !== undefined) {
+      registerClientMcpSecrets(entry, options.redactor);
+    }
+    const common = buildServerCommon(name, entry, "client");
+    if (entry.kind === "stdio") {
+      const paths = resolveStdioPaths(entry, homeDir, options.repoRoot);
+      servers.set(name, {
+        ...common,
+        transport: "stdio",
+        ...paths,
+        env: { ...entry.env },
+      });
+    } else {
+      servers.set(name, {
+        ...common,
+        transport: "streamable-http",
+        url: entry.url,
+        headers: { ...entry.headers },
+        ...(entry.oauth === undefined ? {} : { oauth: { ...entry.oauth } }),
+      });
+    }
+  }
+  return servers;
 }
 
 // Loads, validates, layers, and expands Global and trusted Repository MCP Configuration Files
@@ -925,9 +1116,11 @@ export async function loadMcpConfig(options: LoadMcpConfigOptions): Promise<Load
     }
   }
 
-  // 4. Finalize (env expansion, redaction, tilde/cwd resolution).
+  // 4. Finalize file entries (env expansion, redaction, tilde/cwd resolution), skipping entries that
+  // the Client replaces completely.
   const servers = new Map<string, McpServerConfig>();
   for (const [name, { entry, source }] of effectiveEntries) {
+    if (options.clientServers?.has(name)) continue;
     const finalized = finalizeServer(name, entry, source, {
       env,
       homeDir,
@@ -939,6 +1132,19 @@ export async function loadMcpConfig(options: LoadMcpConfigOptions): Promise<Load
       continue;
     }
     servers.set(name, finalized.server);
+  }
+
+  // 5. Layer Client MCP Servers on top (full replacement on equal name, ADR 0025 §8).
+  if (options.clientServers !== undefined) {
+    for (const [name, server] of options.clientServers) {
+      const existing = serverSources.get(name);
+      servers.set(name, server);
+      serverSources.set(name, {
+        global: existing?.global ?? false,
+        repo: existing?.repo ?? false,
+        winning: "client",
+      });
+    }
   }
 
   return {
@@ -1122,7 +1328,7 @@ export async function setMcpServerEnabled(
   } else if (options.scope === "global") {
     targetScope = "global";
   } else {
-    if (sourceInfo === undefined) {
+    if (sourceInfo === undefined || sourceInfo.winning === "client") {
       return {
         ok: false,
         code: "not_found",

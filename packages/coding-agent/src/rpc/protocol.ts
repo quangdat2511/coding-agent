@@ -8,6 +8,11 @@ import type {
   UsageTotals,
 } from "@coding-agent/agent-core";
 import type { AssistantMessage, ReasoningBlock, TextBlock, ToolCallBlock } from "@coding-agent/ai";
+import type {
+  McpOAuthClientRegistration,
+  McpOAuthConfig,
+  McpProtocolPreference,
+} from "../mcp/config.ts";
 import type { SessionRefusalCode } from "../open-session.ts";
 import type { ControllerActions, ControllerState, SubmitOutcome } from "../session-controller.ts";
 import type { SessionLogEntry, SessionRoutingCall } from "../session-log.ts";
@@ -40,6 +45,36 @@ export type RpcAction = keyof ExposedActions;
 export type RpcMethod = "initialize" | RpcAction;
 export type RpcId = string | number;
 
+export type RpcMcpProtocolPreference = McpProtocolPreference;
+export type RpcMcpOAuthClientRegistration = McpOAuthClientRegistration;
+export type RpcMcpOAuthConfig = McpOAuthConfig;
+
+interface RpcMcpServerShared {
+  readonly enabled?: boolean;
+  readonly timeout?: number;
+  readonly connectTimeout?: number;
+  readonly protocol?: RpcMcpProtocolPreference;
+  readonly description?: string;
+}
+
+export interface RpcMcpStdioServerConfig extends RpcMcpServerShared {
+  readonly type?: "stdio";
+  readonly command: string;
+  readonly args?: readonly string[];
+  readonly env?: Readonly<Record<string, string>>;
+  readonly cwd?: string;
+}
+
+export interface RpcMcpHttpServerConfig extends RpcMcpServerShared {
+  readonly type?: "http" | "streamable-http";
+  readonly url: string;
+  readonly headers?: Readonly<Record<string, string>>;
+  readonly oauth?: RpcMcpOAuthConfig;
+}
+
+export type RpcMcpServerConfig = RpcMcpStdioServerConfig | RpcMcpHttpServerConfig;
+export type RpcMcpServers = Readonly<Record<string, RpcMcpServerConfig>>;
+
 export interface InitializeParams {
   /** @asType integer */
   readonly protocolVersion: number;
@@ -47,6 +82,7 @@ export interface InitializeParams {
   readonly dialogs: boolean;
   readonly history?: boolean;
   readonly parentId?: string;
+  readonly mcpServers?: RpcMcpServers;
 }
 
 export interface InitializeResult {

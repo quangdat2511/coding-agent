@@ -1,4 +1,5 @@
 import { Errors, type XSchema } from "typebox/schema";
+import { Settings } from "typebox/system";
 import { type InputLine, MAX_LINE_BYTES } from "./lines.ts";
 import schema from "./program-messages.schema.json";
 import { RPC_PROTOCOL_VERSION, type RpcFailure, type RpcId, type RpcRequest } from "./protocol.ts";
@@ -37,6 +38,46 @@ function asksForAnotherVersion(message: object): boolean {
   return Number.isInteger(protocolVersion) && protocolVersion !== RPC_PROTOCOL_VERSION;
 }
 
+const MCP_SERVER_ANY_OF_SUFFIX = "/mcpServers/additionalProperties";
+
+function valueAtPointer(root: unknown, pointer: string): unknown {
+  if (pointer === "") return root;
+  let current: unknown = root;
+  for (const segment of pointer.split("/").slice(1)) {
+    if (typeof current !== "object" || current === null || Array.isArray(current)) return undefined;
+    const key = segment.replaceAll("~1", "/").replaceAll("~0", "~");
+    if (!Object.hasOwn(current, key)) return undefined;
+    current = (current as Record<string, unknown>)[key];
+  }
+  return current;
+}
+
+function mcpServerBranchOf(entry: unknown): 0 | 1 | "invalid_type" | undefined {
+  if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return undefined;
+  const record = entry as Record<string, unknown>;
+  const hasCommand = Object.hasOwn(record, "command") && record.command !== undefined;
+  const hasUrl = Object.hasOwn(record, "url") && record.url !== undefined;
+  const type = Object.hasOwn(record, "type") ? record.type : undefined;
+  if (hasCommand && hasUrl) return undefined;
+  if (hasCommand || (type === "stdio" && !hasUrl)) return 0;
+  if (hasUrl || ((type === "http" || type === "streamable-http") && !hasCommand)) return 1;
+  if (type !== undefined && type !== "stdio" && type !== "http" && type !== "streamable-http") {
+    return "invalid_type";
+  }
+  return undefined;
+}
+
+function allErrors(expected: XSchema, message: unknown): ReturnType<typeof Errors>[1] {
+  const { maxErrors } = Settings.Get();
+  // TypeBox defaults maxErrors to 8, which truncates anyOf and additionalProperties errors.
+  Settings.Set({ maxErrors: Number.MAX_SAFE_INTEGER });
+  try {
+    return Errors(expected, message)[1];
+  } finally {
+    Settings.Set({ maxErrors });
+  }
+}
+
 function wrongField(id: RpcId, path: readonly string[], problem: string): RpcFailure {
   const field = path.join(".");
   const message = `The field "${field}" ${problem}.`;
@@ -66,7 +107,39 @@ export function readRequest(line: InputLine): RpcRequest | RpcFailure {
   }
   // The fields of another version are not ours to check.
   if (asksForAnotherVersion(message)) return message as RpcRequest;
-  const error = Errors(expected, message)[1].find(({ keyword }) => !FALSE_SCHEMAS.has(keyword));
+  const errors = allErrors(expected, message).filter(({ keyword }) => !FALSE_SCHEMAS.has(keyword));
+  const anyOfError = errors.find(({ keyword }) => keyword === "anyOf");
+  const first = errors[0];
+  let error = first;
+  if (
+    anyOfError !== undefined &&
+    first !== undefined &&
+    (first.instancePath === anyOfError.instancePath ||
+      first.instancePath.startsWith(`${anyOfError.instancePath}/`))
+  ) {
+    if (anyOfError.schemaPath.endsWith(MCP_SERVER_ANY_OF_SUFFIX)) {
+      const branch = mcpServerBranchOf(valueAtPointer(message, anyOfError.instancePath));
+      if (branch === "invalid_type") {
+        return wrongField(
+          id,
+          [...anyOfError.instancePath.split("/").slice(1), "type"],
+          "has a wrong value",
+        );
+      }
+      if (branch !== undefined) {
+        const branchPath = `${anyOfError.schemaPath}/anyOf/${branch}`;
+        error =
+          errors.find(
+            ({ schemaPath }) =>
+              schemaPath === branchPath || schemaPath.startsWith(`${branchPath}/`),
+          ) ?? anyOfError;
+      } else {
+        error = anyOfError;
+      }
+    } else {
+      error = anyOfError;
+    }
+  }
   if (error === undefined) return message as RpcRequest;
   const path = error.instancePath.split("/").slice(1);
   switch (error.keyword) {
