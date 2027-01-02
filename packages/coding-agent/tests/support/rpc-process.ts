@@ -1,4 +1,5 @@
 import { expect } from "bun:test";
+import { existsSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { Compile } from "typebox/schema";
@@ -177,7 +178,7 @@ export async function allowTheCall(
   ).toHaveProperty("result");
 }
 
-const inBash = (path: string) => `"${path.replaceAll("\\", "/")}"`;
+export const inBash = (path: string) => `"${path.replaceAll("\\", "/")}"`;
 
 export async function pidIn(path: string): Promise<number> {
   const pid = async () =>
@@ -273,3 +274,25 @@ export async function writeExtension(
   await Bun.write(path, `export default async (api) => {\n${body}\n};\n`);
   return path;
 }
+
+export const hangsOnShutdown = (fixture: RpcFixture, name: string) =>
+  writeExtension(
+    fixture,
+    name,
+    `api.on("session_shutdown", async () => {
+       await Bun.write(${JSON.stringify(join(fixture.directory, `${name}.stopping`))}, "");
+       await new Promise(() => {});
+     });`,
+  );
+
+export const reachedShutdown = ({ directory }: RpcFixture, name: string) =>
+  existsSync(join(directory, `${name}.stopping`));
+
+// Extensions shut down one after the other, 5 s each, so together they outlast every limit.
+export const twoThatHang = async (fixture: RpcFixture) => [
+  ...["--extension", await hangsOnShutdown(fixture, "first")],
+  ...["--extension", await hangsOnShutdown(fixture, "second")],
+];
+
+export const crashLogs = async ({ home }: RpcFixture) =>
+  (await readdir(join(home, "logs")).catch(() => [])).filter((name) => name.startsWith("crash-"));

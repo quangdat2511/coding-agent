@@ -29,6 +29,7 @@ import {
 } from "./run-config.ts";
 import { printSessions } from "./sessions-command.ts";
 import { codingAgentHome } from "./sessions-folder.ts";
+import { isSighupIgnored } from "./sighup.ts";
 import { READER_CLOSED_CODES, takeStandardOutput } from "./standard-output.ts";
 import { runTerminalLogin } from "./terminal-login.ts";
 import { gitThrough } from "./worktree.ts";
@@ -120,7 +121,17 @@ async function main(
   // Cover interactive startup too, including a stall before the TUI can accept input.
   const savesSession =
     parsed.command === "interactive" || parsed.command === "rpc" || parsed.command === "one-shot";
-  if (savesSession) sessionCancellation = listenForCancellation(true, boundary.force);
+  if (savesSession) {
+    const ignoreSighup = parsed.command === "one-shot" && isSighupIgnored();
+    sessionCancellation = listenForCancellation(
+      true,
+      boundary.force,
+      process,
+      process.platform,
+      undefined,
+      ignoreSighup,
+    );
+  }
   if (parsed.command === "interactive") {
     // Bun can deliver SIGHUP before a failed write, then throw a code-less errno 5 from
     // Ink's setRawMode(false). Probe the live descriptor before graceful unmount starts.
@@ -351,23 +362,27 @@ async function main(
     if (parsed.command === "one-shot") {
       if (takenOutput === undefined) throw new Error("standard output was not taken");
       const output = takenOutput;
+      const stdinIsTerminal = Boolean(process.stdin.isTTY);
       const { runOneShot } = await import("./one-shot.ts");
-      const code = await runOneShot(
+      const { isStdinWriteOnly, openOneShotStdin } = await import("./one-shot-stdin.ts");
+      // GNU `nohup` replaces a terminal stdin with `/dev/null` opened write-only (ADR 0026 §6).
+      const hasReadableStdin = !stdinIsTerminal && !isStdinWriteOnly();
+      return await runOneShot(
         {
           args: parsed.args,
           cwd,
           env,
-          // `failure()` keeps the error, which the exit code reads below.
-          stdout: (text) => output.write(new TextEncoder().encode(text)).catch(() => {}),
+          output,
+          ...(hasReadableStdin ? { input: openOneShotStdin() } : {}),
+          stdinIsTerminal,
           stderr: stderr.write,
           launcher: children.launcher,
           signal: cancellation.signal,
           progress: process.stderr.isTTY === true,
+          onForceClose: boundary.force,
         },
         providerDirectory,
       );
-      // A write error other than a closed reader exits 2 (ADR 0026 §6).
-      return output.failure() === "failed" ? 2 : code;
     }
     if (parsed.command === "rpc") {
       if (takenOutput === undefined) throw new Error("standard output was not taken");

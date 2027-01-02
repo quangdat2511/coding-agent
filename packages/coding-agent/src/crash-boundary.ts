@@ -1,6 +1,7 @@
 import { writeSync } from "node:fs";
 import { type ChildProcessLauncher, errnoOf } from "@coding-agent/tools";
 import { type CrashContext, type Trigger, writeCrashLog } from "./crash-log.ts";
+import type { ExitCode } from "./exit-codes.ts";
 
 type Teardown = (options?: { readonly terminalDead?: boolean }) => void;
 const disconnected = (error: unknown) =>
@@ -22,7 +23,7 @@ export function installCrashBoundary(context: CrashContext) {
   function stop(
     reason:
       | { code: 130; terminalDead: boolean }
-      | { code: 2 }
+      | { code: Exclude<ExitCode, 70 | 130> }
       | { code: 70; error: unknown; trigger: Trigger; origin?: string },
   ): never {
     if (exiting) process.exit(70);
@@ -60,8 +61,8 @@ export function installCrashBoundary(context: CrashContext) {
     terminalLost() {
       if (teardown) stop({ code: 130, terminalDead: true });
     },
-    force() {
-      return stop({ code: 130, terminalDead: false });
+    force(code: Exclude<ExitCode, 70> = 130) {
+      return code === 130 ? stop({ code: 130, terminalDead: false }) : stop({ code });
     },
     tui: {
       writeError: outputError,

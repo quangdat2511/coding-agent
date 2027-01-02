@@ -17,10 +17,10 @@ import {
 } from "./interactive-args.ts";
 import { MODELS_COMMAND, MODELS_USAGE, type ModelsArgs, parseModelsArgs } from "./models-args.ts";
 import {
-  allowWithoutPrint,
   asksForOneShot,
   ONE_SHOT_USAGE,
   type OneShotArgs,
+  oneShotFlagWithoutPrint,
   parseOneShotArgs,
 } from "./one-shot-args.ts";
 import {
@@ -73,8 +73,8 @@ export function parseCommandLine(
         ? { ok: true, command: "one-shot", args: parsed.args }
         : { ...parsed, usage: ONE_SHOT_USAGE };
     }
-    const allowAlone = allowWithoutPrint(argv);
-    if (allowAlone !== undefined) return { ...allowAlone, usage: ONE_SHOT_USAGE };
+    const oneShotOnly = oneShotFlagWithoutPrint(argv);
+    if (oneShotOnly !== undefined) return { ...oneShotOnly, usage: ONE_SHOT_USAGE };
     const parsed = parseInteractiveArgs(argv, cwd, platform);
     return parsed.ok
       ? { ok: true, command: "interactive", args: parsed.args }

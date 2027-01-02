@@ -30,10 +30,27 @@ describe("the prompt", () => {
     });
   });
 
-  it("is a usage error when missing, empty or given twice", () => {
-    expect(refused(["-p"])).toContain("requires the prompt right after it");
-    expect(refused(["-p", "--continue"])).toContain("requires the prompt right after it");
-    expect(refused(["-p", "  "])).toContain("requires the prompt right after it");
+  it("allows omitting the prompt so it can be read from standard input", () => {
+    expect(parsed(["-p"])).toEqual({
+      repoRoot: cwd,
+      approvalPolicy: "ask",
+    });
+    expect(parsed(["-p", "--continue"])).toEqual({
+      repoRoot: cwd,
+      approvalPolicy: "ask",
+      continueLatest: true,
+    });
+    expect(parsed(["-p", "--json", "--allow", "read"])).toEqual({
+      repoRoot: cwd,
+      approvalPolicy: "ask",
+      allow: ["read"],
+      json: true,
+    });
+  });
+
+  it("is a usage error when explicit prompt is empty or given twice", () => {
+    expect(refused(["-p", "  "])).toContain("non-empty prompt");
+    expect(refused(["--print="])).toContain("non-empty prompt");
     expect(refused(["-p", "one", "-p", "two"])).toBe("-p takes one prompt and was given twice");
     expect(refused(["-p", "fix", "the", "test"])).toBe(
       '-p takes one prompt, but "the" came after it; quote the whole prompt as one argument',
@@ -93,14 +110,26 @@ describe("the command line", () => {
     expect(result.ok && result.command).toBe("one-shot");
   });
 
+  it("takes --json as a valueless flag", () => {
+    expect(parsed(["-p", "fix", "--json"]).json).toBe(true);
+    expect(parsed(["--json", "-p", "fix"]).json).toBe(true);
+    expect(refused(["-p", "fix", "--json", "extra"])).toBe(
+      '-p takes one prompt, but "extra" came after it; quote the whole prompt as one argument',
+    );
+    expect(refused(["-p", "fix", "--json=true"])).toBe("--json takes no value");
+    expect(refused(["-p", "fix", "--json", "--json"])).toBe("--json was given more than once");
+  });
+
   it("shows the usage of One-shot mode with its usage errors", () => {
-    const result = parseCommandLine(["-p"], cwd, "linux");
+    const result = parseCommandLine(["-p", ""], cwd, "linux");
     expect(!result.ok && result.usage).toBe(ONE_SHOT_USAGE);
   });
 
-  it("refuses --allow without -p", () => {
-    const result = parseCommandLine(["--allow", "bash"], cwd, "linux");
-    expect(!result.ok && result.message).toBe("--allow works only with -p <prompt>");
+  it("refuses --allow and --json without -p", () => {
+    const allowResult = parseCommandLine(["--allow", "bash"], cwd, "linux");
+    expect(!allowResult.ok && allowResult.message).toBe("--allow works only with -p");
+    const jsonResult = parseCommandLine(["--json"], cwd, "linux");
+    expect(!jsonResult.ok && jsonResult.message).toBe("--json works only with -p");
   });
 
   it("leaves the interactive path as it was without -p", () => {

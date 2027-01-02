@@ -23,7 +23,7 @@ const LINE_ENDS_TO_SOME_READERS = /[\u2028\u2029\u0085]/g;
 
 const encoder = new TextEncoder();
 
-function lineOf(message: RpcAgentMessage): Uint8Array {
+export function formatJsonLine(message: object): Uint8Array {
   const json = JSON.stringify(message).replace(
     LINE_ENDS_TO_SOME_READERS,
     (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`,
@@ -73,7 +73,7 @@ export function createOutbox(output: WritableStream<Uint8Array>, options: Outbox
   }
 
   function write(message: RpcAgentMessage): void {
-    const line = lineOf(message);
+    const line = formatJsonLine(message);
     count(line);
     if (afterHistory === undefined) writeLine(line, true);
     else afterHistory.push(line);
@@ -105,7 +105,7 @@ export function createOutbox(output: WritableStream<Uint8Array>, options: Outbox
       try {
         for (const update of updates) {
           await writer.ready;
-          writeLine(lineOf(notification(update)), false);
+          writeLine(formatJsonLine(notification(update)), false);
         }
       } finally {
         afterHistory = undefined;

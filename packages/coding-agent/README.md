@@ -39,6 +39,75 @@ for example because the reader of a pipe has gone, does not change the exit code
 file that the model read can carry the credential, so the run replaces the credential value with
 `[redacted]` in everything it prints.
 
+## One-shot mode
+
+`coding-agent -p` (`--print`) runs one prompt in a saved Session, prints the answer on standard
+output, and exits ([ADR 0026](../../docs/adr/0026-one-shot-mode.md)). You can reopen the Session
+later with `--continue` or `--session <id>`, including in the Full-screen TUI. On Windows, run the
+compiled `dist\coding-agent.exe` built by `bun run build:executable` instead of `src/cli.ts`.
+
+Before you run it:
+
+- **Allowing everything means that nobody reads each command, and an allowed `bash` command can
+  read the provider key.** Commands do not run in a sandbox. Pass `--allow` only for tools you
+  would run unseen, or run Coding Agent where nothing can be lost.
+- **Other people's text can hold Slash Commands.** A prompt that starts with `/` (even after spaces
+  or blank lines) runs as a Slash Command, so `/export` writes a file and `/compact` compacts the
+  Session. Put words of your own before untrusted text from an issue, chat, or email.
+
+```text
+coding-agent -p "<prompt>"
+echo "explain this diff" | coding-agent -p
+git diff | coding-agent -p "review this change" --json
+coding-agent -p "fix the failing test" --allow write,edit,bash
+```
+
+| Option | | |
+| --- | --- | --- |
+| `-p`, `--print [<prompt>]` | required | the prompt as one argument, or read from standard input when omitted |
+| `--allow <list>` | optional | tools that may run without an Approval, separated by commas, or `all`; without it, every Approval is denied |
+| `--json` | optional | write `session`, Session log entries (without streamed deltas or progress), and `result` as one JSON object per line on standard output |
+
+One-shot mode accepts every flag of [Running interactively](#running-interactively) except
+`--resume`. `--allow` and `--json` work only with `-p`.
+
+**Standard input** is limited to 10 MiB. It must be valid UTF-8; anything else exits 2. With a prompt argument, non-empty standard input follows
+it in a `<stdin>` block. Without a prompt argument, standard input is the prompt; an empty pipe or
+a terminal exits 2. Files and shell pipes (FIFOs) are read to EOF, with a notice on standard error
+after 3 s of silence. On macOS and Linux, a socket that stays silent for 3 s (as Node or Bun often
+leave open) is left out with a line on standard error; on Windows every pipe is read to EOF.
+
+**Output.** In text mode, standard output receives only the final answer after a succeeded run, and
+stays empty after a failure. Notices, errors, the resume line, denied-call summary, and one
+progress line per Tool Call (only when standard error is a terminal) go to standard error. With
+`--json`, standard output receives one JSON object per line:
+
+1. `session`: `protocolVersion`, `agent.version`, `sessionId`, and `repoRoot`.
+2. Session log entries as in RPC mode (provider `signature` and raw usage removed), without
+   streamed pieces (`assistant_content_delta`, `tool_execution_progress`, `verification_progress`).
+   Readable reasoning appears only inside `assistant_message_completed`.
+3. `result`: `outcome` (`succeeded`, `failed`, `cancelled`, `handled`, or `refused`), `exitCode`,
+   `text` (also after a failure), `denied` (`[{ tool, count }]`), `usage` (tokens of this call
+   only), optional `costUsd`, and optional `error`.
+
+If the Session cannot open, `--json` writes only `result`. A wrong flag writes nothing to
+standard output. A missing `result` otherwise means the process crashed or was forced to stop.
+
+| What ends it | What happens first | Exit code |
+| --- | --- | --- |
+| Run succeeded or failed | the answer or error (`result` with `--json`), then the resume line on standard error | 0 or 1 |
+| Nothing ran (bad flag, Session open elsewhere, no model or credentials, command needing the TUI) | the reason on standard error (`result` with `--json` once flag parsing passed) | 2 |
+| Reader closes standard output | with `--json`, the run is cancelled at the next line written; in text mode, the run goes on to its end | 0 |
+| `SIGINT`, `SIGTERM`, `SIGHUP` | the run is cancelled, the last output is sent | 130 |
+| A second signal, or 8 s after a signal | nothing more | 130 |
+| A crash | Crash Log (`entryMode: "one-shot"`) and two lines on standard error, no `result` | 70 |
+
+After writing the answer or `result`, closing the Session gets 8 s; if it hangs, the process exits
+with the run's own code and a line on standard error. A slow reader is not cut off before the
+answer or `result` is written. Under `nohup`, `SIGHUP` arrives ignored and does not stop the run.
+`--worktree` cleans up after a normal end and keeps the Worktree after a signal. A write error
+other than a closed reader exits 2.
+
 ## Running interactively
 
 `coding-agent` with no command opens the Full-screen TUI. The person types a Coding Task
