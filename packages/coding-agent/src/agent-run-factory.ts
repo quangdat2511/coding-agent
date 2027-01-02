@@ -286,6 +286,9 @@ export type PreparedAgentRuns =
       // Built from the files as they are now, once for the Session.
       readonly systemPrompt: string;
       readonly toolNames: readonly string[];
+      // The names of the tools as they are now, after an Extension Reload or an MCP Server that
+      // registered its tools.
+      readonly currentToolNames?: () => readonly string[];
       readonly skippedInstructions: readonly SkippedProjectInstructions[];
       readonly skillCatalogDiagnostic?: SkillCatalogTruncationDiagnostic;
       // Builds the system prompt again from the files as they are now, over the same tools and
@@ -437,6 +440,10 @@ export async function prepareAgentRuns(
     toolNames: currentTools()
       .registry.list()
       .map(({ name }) => name),
+    currentToolNames: () =>
+      currentTools()
+        .registry.list()
+        .map(({ name }) => name),
     skippedInstructions: prompt.skipped,
     ...(prompt.skillCatalogDiagnostic === undefined
       ? {}

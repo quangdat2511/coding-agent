@@ -28,10 +28,10 @@ const leafPackage = (name: string): RuntimeImportEntry => ({
 
 // ADR 0004 §9: a leaf package imports its siblings for types only. ADR 0004 §10 (CDA-206): the
 // TUI's format, session-html and login-choice entries, the headless path, `coding-agent auth`
-// (CDA-626) and the export path never load Ink or React, and neither does `openSession`, which
-// Clients without a TUI use too (ADR 0025 §2). ADR 0021 §1.3: the headless path never loads the MCP
-// client, not even lazily. `openSession` loads it, so that also keeps `coding-agent run` on a
-// composition of its own.
+// (CDA-626) and the export path never load Ink or React, and neither do `openSession`, which
+// Clients without a TUI use too (ADR 0025 §2), RPC mode and One-shot mode. ADR 0021 §1.3: the
+// headless path never loads the MCP client, not even lazily. `openSession` loads it, so that also
+// keeps `coding-agent run` on a composition of its own.
 export const RUNTIME_IMPORT_ENTRIES: readonly RuntimeImportEntry[] = [
   ...["ai", "agent-core", "tools", "tui"].map(leafPackage),
   // ADR 0023 §7. Relative modules are bundled, so neither entry needs any external import.
@@ -99,6 +99,11 @@ export const RUNTIME_IMPORT_ENTRIES: readonly RuntimeImportEntry[] = [
       /^(?:node:)?child_process$/,
       /^(?:node:)?(?:http|http2|https|net|tls|dgram|dns)$/,
     ],
+  },
+  {
+    name: "coding-agent one-shot path",
+    path: "packages/coding-agent/src/one-shot.ts",
+    forbidden: [TUI_MAIN_ENTRY, RENDERER],
   },
 ];
 

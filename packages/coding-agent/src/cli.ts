@@ -1,6 +1,6 @@
 #!/usr/bin/env -S bun --no-env-file --config=/dev/null --no-install
-// Usage errors are decided before any configuration I/O. Headless `run`, the interactive entry point
-// and `rpc` open Agent Runs. `sessions`, `export` and `models` dispatch to separate CLI commands.
+// Usage errors are decided before any configuration I/O. Headless `run`, the interactive entry point,
+// One-shot mode (`-p`) and `rpc` open Agent Runs. `sessions`, `export` and `models` dispatch to separate CLI commands.
 import { resolve } from "node:path";
 import { isatty } from "node:tty";
 import { errnoOf } from "@coding-agent/tools";
@@ -45,9 +45,13 @@ const context: CrashContext = {
 const boundary = installCrashBoundary(context);
 const commandLine = parseCommandLine(process.argv.slice(2), cwd);
 if (commandLine.ok) context.command = commandLine.command;
-const protocolOutput =
-  commandLine.ok && commandLine.command === "rpc" ? takeStandardOutput() : undefined;
-const closedCodes = protocolOutput === undefined ? new Set(["EPIPE"]) : READER_CLOSED_CODES;
+// RPC mode and One-shot mode keep standard output for their own output, and send what anything
+// else prints there to standard error (ADR 0025 §7.3).
+const takenOutput =
+  commandLine.ok && (commandLine.command === "rpc" || commandLine.command === "one-shot")
+    ? takeStandardOutput()
+    : undefined;
+const closedCodes = takenOutput === undefined ? new Set(["EPIPE"]) : READER_CLOSED_CODES;
 
 // Process streams can fail by throwing, reporting a callback error, or emitting an error.
 function trackedWriter(stream: NodeJS.WriteStream) {
@@ -114,7 +118,8 @@ async function main(
     return 0;
   }
   // Cover interactive startup too, including a stall before the TUI can accept input.
-  const savesSession = parsed.command === "interactive" || parsed.command === "rpc";
+  const savesSession =
+    parsed.command === "interactive" || parsed.command === "rpc" || parsed.command === "one-shot";
   if (savesSession) sessionCancellation = listenForCancellation(true, boundary.force);
   if (parsed.command === "interactive") {
     // Bun can deliver SIGHUP before a failed write, then throw a code-less errno 5 from
@@ -343,8 +348,29 @@ async function main(
         providerDirectory,
       );
     }
+    if (parsed.command === "one-shot") {
+      if (takenOutput === undefined) throw new Error("standard output was not taken");
+      const output = takenOutput;
+      const { runOneShot } = await import("./one-shot.ts");
+      const code = await runOneShot(
+        {
+          args: parsed.args,
+          cwd,
+          env,
+          // `failure()` keeps the error, which the exit code reads below.
+          stdout: (text) => output.write(new TextEncoder().encode(text)).catch(() => {}),
+          stderr: stderr.write,
+          launcher: children.launcher,
+          signal: cancellation.signal,
+          progress: process.stderr.isTTY === true,
+        },
+        providerDirectory,
+      );
+      // A write error other than a closed reader exits 2 (ADR 0026 §6).
+      return output.failure() === "failed" ? 2 : code;
+    }
     if (parsed.command === "rpc") {
-      if (protocolOutput === undefined) throw new Error("standard output was not taken");
+      if (takenOutput === undefined) throw new Error("standard output was not taken");
       const { runRpc } = await import("./rpc/command.ts");
       return await runRpc(
         {
@@ -352,7 +378,7 @@ async function main(
           cwd,
           env,
           input: Bun.stdin.stream(),
-          output: protocolOutput,
+          output: takenOutput,
           stderr: stderr.write,
           launcher: children.launcher,
           signal: cancellation.signal,
@@ -398,6 +424,6 @@ process.exit(finalExitCode());
 function finalExitCode(): ExitCode {
   if (stdoutFailure === 2 || stderrFailure === 2) return 2;
   if (sessionCancellation?.signal.aborted) return 130;
-  if (protocolOutput !== undefined) return exitCode;
+  if (takenOutput !== undefined) return exitCode;
   return stdoutFailure ?? stderrFailure ?? exitCode;
 }

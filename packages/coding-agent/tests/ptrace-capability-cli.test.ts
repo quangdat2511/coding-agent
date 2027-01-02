@@ -97,7 +97,7 @@ describe("the coding-agent executable when CAP_SYS_PTRACE cannot be dropped", ()
     // have refused under auto-approve.
     expect(exitCode).toBe(2);
     expect(firstLine(stderr)).toBe(
-      "coding-agent: the interactive path needs a terminal on standard input and output; use `coding-agent run` for a task without one",
+      'coding-agent: the interactive path needs a terminal on standard input and output; use `coding-agent -p "<prompt>"` for one prompt without one',
     );
   });
 });

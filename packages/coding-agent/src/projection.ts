@@ -893,6 +893,11 @@ function outcomeOf(id: string, result: AgentResult): Entry<"outcome"> {
     : { kind: "outcome", id, status: result.outcome, workspaceChanged, partialChangesPossible };
 }
 
+// The line of the Session view for a Tool Call whose arguments are already redacted, as in a Session
+// log entry, without the call renderer of an Extension tool.
+export const toolCallSummary = (toolName: string, args: string): string =>
+  summarizeArguments(toolName, args, (text) => text);
+
 // One line naming what a Tool Call acts on: the path or command of a known tool, otherwise every
 // argument. Arguments that are not a JSON object, as a model may send, show as they came.
 function summarizeArguments(

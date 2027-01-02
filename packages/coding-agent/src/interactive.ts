@@ -49,7 +49,7 @@ export interface InteractiveOptions
 
 const NEEDS_TERMINAL =
   "the interactive path needs a terminal on standard input and output; " +
-  "use `coding-agent run` for a task without one";
+  'use `coding-agent -p "<prompt>"` for one prompt without one';
 
 export function runInteractive(options: InteractiveOptions): Promise<ExitCode> {
   return runInteractiveWithDirectory(options);

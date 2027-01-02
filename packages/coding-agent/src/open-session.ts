@@ -323,6 +323,9 @@ export interface ComposedSession {
   // Fetches rg and fd, which a Client can do ahead of the first Tool Call.
   readonly acquirer: ToolAcquirer;
   readonly renderersOf: (toolName: string) => ExtensionToolRenderers | undefined;
+  // The names of the Session's tools as they are now: the Built-in Tools, the Extension tools and
+  // the tools of the MCP Servers that have connected.
+  readonly toolNames: () => readonly string[];
   // The argument completions of an Extension Command (ADR 0014 §3.3), or null when there are none
   // or a `/reload` made them stale.
   readonly completeArguments: (
@@ -1649,6 +1652,7 @@ export async function openSession(
       diagnosticStore,
       acquirer: prepared.acquirer,
       renderersOf: runtime.renderersOf,
+      toolNames: prepared.currentToolNames ?? (() => prepared.toolNames),
       completeArguments,
     };
   };
