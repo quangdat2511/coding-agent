@@ -2488,10 +2488,10 @@ On 2026-12-30, [Wayfinder: Stage 6 Group 1, RPC mode, SDK and ACP](https://datn-
 - **Reasoning record** (§4.9): it is written now, for each Assistant Message whose readable
   reasoning streamed. It replaces "Reasoning Blocks stay out of the Session view" for readable text.
   See ADR 0029 §5.
-- **Flags** (§9.1): RPC mode and one-shot mode take the flags of the TUI except `--resume`, and
-  one-shot mode adds `--allow` and `--json`. ADR 0028 §1 lists those of the ACP agent. Where §9.1 or
-  a later amendment says that a flag is interactive only, it means every command but
-  `coding-agent run`.
+- **Flags (CDA-638)** (§9.1). RPC and one-shot modes take the TUI flags except `--resume`
+  and `--models`. One-shot adds `--allow` and `--json`. ADR 0028 §1 lists the ACP flags.
+  The older “interactive only” convention covers every command except `coding-agent run`.
+  It does not apply to `--models`, which requires the interactive TUI.
 - **No model** (§9.5): RPC mode opens without one, and refuses a prompt with `no_model`. One-shot
   mode exits 2. A start of the TUI off a terminal still exits 2, and points to `-p`. See ADR 0025 §9
   and ADR 0026 §§1, 6.
