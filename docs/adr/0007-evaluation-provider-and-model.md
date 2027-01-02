@@ -152,7 +152,7 @@ and [CDA-270](https://datn-fit-hcmus.atlassian.net/browse/CDA-270) owns using th
    destination and excludes others in its Out of scope section.
 
 7. **Failure handling and settings.** A gateway returns an HTTP status on error like any other
-   provider, and the adapter drops it today: `packages/ai/src/api/openai-responses.ts` catches the
+   provider, and the adapter drops it today: `packages/ai/src/api/chat-completions.ts` catches the
    SDK error and emits `{ message }` with no `code`.
    [CDA-83](https://datn-fit-hcmus.atlassian.net/browse/CDA-83) carries it for this adapter; until
    then a `MODEL_FAILURE` without a status is not rerun-eligible and counts as an agent outcome.

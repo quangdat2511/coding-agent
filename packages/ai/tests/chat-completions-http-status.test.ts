@@ -8,7 +8,7 @@
  */
 
 import { describe, expect, it } from "bun:test";
-import { stream } from "../src/api/openai-responses.ts";
+import { stream } from "../src/api/chat-completions.ts";
 import { createCustomProvider, createProviderDirectory } from "../src/index.ts";
 import type { Context, Model, ModelStreamEvent } from "../src/types.ts";
 import { loadFixture, withCapturingFixtureFetch } from "./fixtures/fixture-fetch.ts";
@@ -132,7 +132,7 @@ describe("the HTTP status of a failed Chat Completions request", () => {
     );
   });
 
-  // Every provider whose adapter is openai-responses.ts, anthropic-responses.ts, or
+  // Every provider whose adapter is chat-completions.ts, anthropic-responses.ts, or
   // google-generate-content.ts carries the HTTP status on HTTP error responses.
   it.each([
     ["openai", "gpt-4o-mini"],

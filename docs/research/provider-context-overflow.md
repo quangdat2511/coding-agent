@@ -14,15 +14,15 @@ three adapters:
 | Provider id | Adapter (API family) | Wire endpoint |
 | --- | --- | --- |
 | `anthropic` | [`anthropic-responses.ts`](../../packages/ai/src/api/anthropic-responses.ts) (Messages) | Anthropic SDK default |
-| `openai` | [`openai-responses.ts`](../../packages/ai/src/api/openai-responses.ts) (Chat Completions) | OpenAI SDK default |
+| `openai` | [`chat-completions.ts`](../../packages/ai/src/api/chat-completions.ts) (Chat Completions) | OpenAI SDK default |
 | `openrouter` | same Chat Completions adapter | `https://openrouter.ai/api/v1` ([`openrouter.ts` L27-L43](../../packages/ai/src/providers/openrouter.ts#L27-L43)) |
 | `xai` | same Chat Completions adapter | `https://api.x.ai/v1` ([`xai.ts` L27-L35](../../packages/ai/src/providers/xai.ts#L27-L35)) |
 | `opencode` | same Chat Completions adapter | `https://opencode.ai/inference/go/openai/v1` ([`opencode.ts` L32-L43](../../packages/ai/src/providers/opencode.ts#L32-L43)) |
 | `google` | [`google-generate-content.ts`](../../packages/ai/src/api/google-generate-content.ts) (`generateContent`, raw `fetch`) | `generativelanguage.googleapis.com/v1beta/` |
 | Custom Provider | Chat Completions or Messages adapter ([`custom.ts` L30-L39](../../packages/ai/src/providers/custom.ts#L30-L39)) | user's base URL |
 
-The file name `openai-responses.ts` is misleading. That adapter calls `client.chat.completions.create`
-([L162-L176](../../packages/ai/src/api/openai-responses.ts#L162-L176)). No adapter speaks the OpenAI
+The Chat Completions adapter calls `client.chat.completions.create`
+([L162-L176](../../packages/ai/src/api/chat-completions.ts#L162-L176)). No adapter speaks the OpenAI
 Responses API today.
 
 Each claim about a provider carries one of these source labels:
@@ -89,7 +89,7 @@ does not fit.
 The error event is `{ type: "error", error: { message, code?, httpStatus? } }`
 ([`types.ts` L156-L169](../../packages/ai/src/types.ts#L156-L169)). No adapter sets `code`. Only the
 Chat Completions adapter sets `httpStatus`, from the SDK's `APIError.status`
-([`openai-responses.ts` L405-L418](../../packages/ai/src/api/openai-responses.ts#L405-L418)). The
+([`chat-completions.ts` L405-L418](../../packages/ai/src/api/chat-completions.ts#L405-L418)). The
 Anthropic adapter ([L391-L404](../../packages/ai/src/api/anthropic-responses.ts#L391-L404)) and the
 Google adapter ([L557-L564](../../packages/ai/src/api/google-generate-content.ts#L557-L564)) send
 the message alone. The comment on the type states the same limit.
@@ -211,7 +211,7 @@ Notes on Table A:
 | Provider | Raw stop for "output cap reached" | Our normalized reason | Agent Core outcome | Other length-like stops |
 | --- | --- | --- | --- | --- |
 | `anthropic` | `stop_reason: "max_tokens"` | `max_output_tokens` ([L29-L30](../../packages/ai/src/api/anthropic-responses.ts#L29-L30)) | `MODEL_FAILURE`, phase `finish` | `model_context_window_exceeded` maps to `other` ([L37-L38](../../packages/ai/src/api/anthropic-responses.ts#L37-L38)), so the run treats a truncated answer as a success |
-| `openai`, `openrouter`, `xai`, `opencode` | `finish_reason: "length"` | `max_output_tokens` ([L31-L32](../../packages/ai/src/api/openai-responses.ts#L31-L32)) | `MODEL_FAILURE`, phase `finish` | OpenRouter's mid-stream `finish_reason: "error"` is thrown by the SDK as an `APIError` first, so it arrives as an error event, not a finish reason |
+| `openai`, `openrouter`, `xai`, `opencode` | `finish_reason: "length"` | `max_output_tokens` ([L31-L32](../../packages/ai/src/api/chat-completions.ts#L31-L32)) | `MODEL_FAILURE`, phase `finish` | OpenRouter's mid-stream `finish_reason: "error"` is thrown by the SDK as an `APIError` first, so it arrives as an error event, not a finish reason |
 | `google` | `finishReason: "MAX_TOKENS"` | `max_output_tokens` ([L121](../../packages/ai/src/api/google-generate-content.ts#L121)) | `MODEL_FAILURE`, phase `finish` | `CONTINUATION` maps to `other` ([L131-L132](../../packages/ai/src/api/google-generate-content.ts#L131-L132)), so it also passes as a success |
 
 When each stop happens:
@@ -243,7 +243,7 @@ When each stop happens:
 | Adapter | Wire fields | Our `Usage` mapping | Is cache inside `inputTokens`? | Context Tokens |
 | --- | --- | --- | --- | --- |
 | Anthropic Messages | `input_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`, `output_tokens` | `inputTokens = input_tokens`, `cachedInputTokens = cache_read_input_tokens`, `cacheWriteTokens = cache_creation_input_tokens` ([L57-L72](../../packages/ai/src/api/anthropic-responses.ts#L57-L72), [L253-L263](../../packages/ai/src/api/anthropic-responses.ts#L253-L263)) | No. Anthropic splits the input across the three fields, and "all three count toward the window" [Doc] | `inputTokens + cachedInputTokens + cacheWriteTokens + outputTokens` |
-| Chat Completions (`openai`, `openrouter`, `xai`, `opencode`) | `prompt_tokens`, `prompt_tokens_details.cached_tokens`, `prompt_tokens_details.cache_write_tokens`, `completion_tokens` | `inputTokens = prompt_tokens - cached - cacheWrite` ([L317-L320](../../packages/ai/src/api/openai-responses.ts#L317-L320)) | No, after our subtraction. OpenAI documents `cached_tokens` as "Cached tokens present in the prompt" [Doc]. OpenRouter does not say whether `cache_write_tokens` is inside `prompt_tokens` [Unverified] | Same sum. It equals `prompt_tokens + completion_tokens` when the subtraction holds |
+| Chat Completions (`openai`, `openrouter`, `xai`, `opencode`) | `prompt_tokens`, `prompt_tokens_details.cached_tokens`, `prompt_tokens_details.cache_write_tokens`, `completion_tokens` | `inputTokens = prompt_tokens - cached - cacheWrite` ([L317-L320](../../packages/ai/src/api/chat-completions.ts#L317-L320)) | No, after our subtraction. OpenAI documents `cached_tokens` as "Cached tokens present in the prompt" [Doc]. OpenRouter does not say whether `cache_write_tokens` is inside `prompt_tokens` [Unverified] | Same sum. It equals `prompt_tokens + completion_tokens` when the subtraction holds |
 | Google `generateContent` | `promptTokenCount`, `cachedContentTokenCount`, `candidatesTokenCount`, `thoughtsTokenCount` | `inputTokens = promptTokenCount - cachedContentTokenCount`, `outputTokens = candidates + thoughts`, no `cacheWriteTokens` ([L85-L106](../../packages/ai/src/api/google-generate-content.ts#L85-L106)) | No, after our subtraction. `promptTokenCount` "is still the total effective prompt size" with cached content [Doc] | `inputTokens + cachedInputTokens + outputTokens` |
 
 Caveats for Table C:

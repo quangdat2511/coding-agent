@@ -951,7 +951,8 @@ code adapted from Pi keeps that notice; renaming symbols does not satisfy the re
 `packages/ai/src/utils/event-stream.ts`, added in `1da45ea` (CDA-8), matches Pi's
 `packages/ai/src/utils/event-stream.ts` at the commit the Pi architecture research examined, except
 for removed comments and lint fixes. It must carry the notice or be rewritten; that work is separate
-from this decision.
+from this decision. **Amendment (CDA-649):** the file now carries the notice, which names Pi commit
+`ae9450dc`, the last change to Pi's file before `1da45ea`.
 
 The divergences that matter are structural: the allowlisted, type-only package graph with one
 composition root; sequential Tool Call execution (ADR 0002 §3), where Pi runs calls in parallel by
@@ -1922,4 +1923,4 @@ On 2027-01-01, [CDA-626](https://datn-fit-hcmus.atlassian.net/browse/CDA-626) am
 - `ToolProgress` is shaped with the first tool that reports progress, `bash` in CDA-71; Agent
   Core owns and bounds it.
 - Adding Pi's MIT notice to `packages/ai/src/utils/event-stream.ts`, or rewriting that file, remains
-  separate follow-up work (§8).
+  separate follow-up work (§8). Done in CDA-649.

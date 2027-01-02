@@ -6,7 +6,7 @@ import {
   buildTools,
   mapOpenAIFinishReason,
   stream,
-} from "../src/api/openai-responses.ts";
+} from "../src/api/chat-completions.ts";
 import type { Context, Model, ToolDeclaration } from "../src/types.ts";
 import { loadFixture, sseResponse, withFixtureFetch } from "./fixtures/fixture-fetch.ts";
 import { collectTurnEndEvent } from "./test-utils.ts";

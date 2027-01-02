@@ -98,7 +98,7 @@ describe("settling a failed Model Turn", () => {
     },
     // Agent Core's contract, not the adapter's behaviour: it keeps a status in any phase. The Chat
     // Completions adapter sets none after the stream opened, because the SDK raises such an error
-    // without one (packages/ai/tests/openai-http-status.test.ts).
+    // without one (packages/ai/tests/chat-completions-http-status.test.ts).
     {
       name: "an error event carries an HTTP status after the stream opened",
       turn: [

@@ -104,7 +104,7 @@ there accepts no empty device as `--config`. On Windows, run the `dist/coding-ag
     `tests/examples.test.ts` runs
   ADR 0004 defines the package APIs and this dependency direction.
 - **Imports**: within a package, import its own files by relative path with the source extension
-  (`./types.ts`, `../api/openai-responses.ts`, `./render.tsx`, `./anthropic.models.json`); import
+  (`./types.ts`, `../api/chat-completions.ts`, `./render.tsx`, `./anthropic.models.json`); import
   another package only by its `@coding-agent/*` name. Keep `tsconfig.json` free of `paths`
   aliases: `tsc` applies the compiling package's `paths` to every sibling source it reads, so an
   alias inside one package breaks typechecking in the packages that import it.

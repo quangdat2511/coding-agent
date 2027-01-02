@@ -5,7 +5,7 @@ import { loadRootEnv } from "./utils/env.ts";
 // Records raw SSE bodies from the OpenCode Go gateway into tests/fixtures/opencode/.
 // It calls the gateway directly rather than through the provider adapter, so a recording does not
 // depend on the code the fixture is meant to test. The request body matches what
-// packages/ai/src/api/openai-responses.ts sends.
+// packages/ai/src/api/chat-completions.ts sends.
 // Usage: bun packages/ai/examples/opencode-record-fixtures.ts [model-id]
 
 const BASE_URL = "https://opencode.ai/inference/go/openai/v1";
