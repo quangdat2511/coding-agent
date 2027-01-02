@@ -225,7 +225,7 @@ export function parseOneShotArgs(
 }
 
 // `--allow` or `--json` without `-p` is a usage error of the interactive path.
-export const allowWithoutPrint = (argv: readonly string[]): UsageError | undefined => {
+export const oneShotFlagWithoutPrint = (argv: readonly string[]): UsageError | undefined => {
   if (argv.some((token) => token === ALLOW_FLAG || token.startsWith(`${ALLOW_FLAG}=`))) {
     return fail(problem(ALLOW_FLAG, `${ALLOW_FLAG} works only with ${PRINT_SHORT_FLAG}`));
   }

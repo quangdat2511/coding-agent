@@ -1,6 +1,8 @@
 import { describe, expect, it } from "bun:test";
+import { closeSync, openSync } from "node:fs";
 import { runOneShot } from "../../src/one-shot.ts";
-import { detectStdinKind, readOneShotStdin } from "../../src/one-shot-stdin.ts";
+import { detectStdinKind, isStdinWriteOnly, readOneShotStdin } from "../../src/one-shot-stdin.ts";
+import { onWindows } from "../support/platform.ts";
 
 const encoder = new TextEncoder();
 
@@ -36,6 +38,29 @@ describe("detectStdinKind", () => {
 
   it("falls back to other when fstatSync fails on an invalid descriptor", () => {
     expect(detectStdinKind(999_999, "linux")).toBe("other");
+  });
+});
+
+describe("isStdinWriteOnly", () => {
+  it("returns false on Windows", () => {
+    expect(isStdinWriteOnly(0, "win32")).toBe(false);
+  });
+
+  // Windows has neither `/dev/null` nor POSIX `fcntl(F_GETFL)`.
+  it.skipIf(onWindows)("detects write-only descriptors on POSIX", () => {
+    const writeOnly = openSync("/dev/null", "w");
+    const readOnly = openSync("/dev/null", "r");
+    const readWrite = openSync("/dev/null", "r+");
+    try {
+      expect(isStdinWriteOnly(writeOnly)).toBe(true);
+      expect(isStdinWriteOnly(readOnly)).toBe(false);
+      expect(isStdinWriteOnly(readWrite)).toBe(false);
+      expect(isStdinWriteOnly(999_999)).toBe(false);
+    } finally {
+      closeSync(writeOnly);
+      closeSync(readOnly);
+      closeSync(readWrite);
+    }
   });
 });
 
@@ -88,8 +113,8 @@ describe("readOneShotStdin", () => {
     expect(notices[0]).toContain("leaving it out");
   });
 
-  it("leaves out a socket that writes bytes and then goes silent without closing", async () => {
-    const { input, push } = delayedStream();
+  it("reads a socket to EOF with a waiting notice after bytes already arrived", async () => {
+    const { input, push, close } = delayedStream();
     const notices: string[] = [];
     const reading = readOneShotStdin({
       input,
@@ -99,8 +124,12 @@ describe("readOneShotStdin", () => {
       silenceMs: 40,
     });
     push("partial ");
-    expect(await reading).toEqual({ ok: true, text: undefined });
+    await Bun.sleep(100);
     expect(notices).toHaveLength(1);
+    expect(notices[0]).toContain("waiting for standard input");
+    push("rest");
+    close();
+    expect(await reading).toEqual({ ok: true, text: "partial rest" });
   });
 
   it("rejects input larger than the byte limit", async () => {

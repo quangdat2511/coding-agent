@@ -364,14 +364,16 @@ async function main(
       const output = takenOutput;
       const stdinIsTerminal = Boolean(process.stdin.isTTY);
       const { runOneShot } = await import("./one-shot.ts");
-      const { openOneShotStdin } = await import("./one-shot-stdin.ts");
+      const { isStdinWriteOnly, openOneShotStdin } = await import("./one-shot-stdin.ts");
+      // GNU `nohup` replaces a terminal stdin with `/dev/null` opened write-only (ADR 0026 §6).
+      const hasReadableStdin = !stdinIsTerminal && !isStdinWriteOnly();
       return await runOneShot(
         {
           args: parsed.args,
           cwd,
           env,
           output,
-          ...(stdinIsTerminal ? {} : { input: openOneShotStdin() }),
+          ...(hasReadableStdin ? { input: openOneShotStdin() } : {}),
           stdinIsTerminal,
           stderr: stderr.write,
           launcher: children.launcher,

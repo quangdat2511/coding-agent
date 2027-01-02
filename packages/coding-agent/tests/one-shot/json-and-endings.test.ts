@@ -1,9 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { closeSync, existsSync, openSync } from "node:fs";
-import { mkdtemp, readdir, realpath } from "node:fs/promises";
+import { mkdtemp, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import type { OneShotResultLine, OneShotSessionLine } from "../../src/one-shot.ts";
+import { dirname, join, resolve } from "node:path";
+import { type OneShotResultLine, type OneShotSessionLine, runOneShot } from "../../src/one-shot.ts";
+import { parseOneShotArgs } from "../../src/one-shot-args.ts";
 import { MAX_STDIN_BYTES } from "../../src/one-shot-stdin.ts";
 import { TEST_MS } from "../support/fake-tui-driver.ts";
 import { git, initRepository } from "../support/git.ts";
@@ -23,11 +24,16 @@ import {
   startOnTerminal,
 } from "../support/process.ts";
 import {
+  crashLogs,
   eventOf,
   expectNothingLeftBehind,
+  inBash,
   linesOf,
   pidIn,
   type RpcFixture,
+  reachedShutdown,
+  twoThatHang,
+  willKeepBusy,
   withRpcFixture,
   writeExtension,
 } from "../support/rpc-process.ts";
@@ -36,30 +42,22 @@ import {
 
 const cli = join(import.meta.dir, "../../src/cli.ts");
 const cliShortLimit = join(import.meta.dir, "../support/cli-short-limit.ts");
-const busyChild = join(import.meta.dir, "../support/busy-child.ts");
 
-const inBash = (path: string) => `"${path.replaceAll("\\", "/")}"`;
-
-const crashLogs = async ({ home }: RpcFixture) =>
-  (await readdir(join(home, "logs")).catch(() => [])).filter((name) => name.startsWith("crash-"));
-
-const hangsOnShutdown = (fixture: RpcFixture, name: string) =>
-  writeExtension(
-    fixture,
-    name,
-    `api.on("session_shutdown", async () => {
-       await Bun.write(${JSON.stringify(join(fixture.directory, `${name}.stopping`))}, "");
-       await new Promise(() => {});
-     });`,
-  );
-
-const reachedShutdown = ({ directory }: RpcFixture, name: string) =>
-  existsSync(join(directory, `${name}.stopping`));
-
-const twoThatHang = async (fixture: RpcFixture) => [
-  ...["--extension", await hangsOnShutdown(fixture, "first")],
-  ...["--extension", await hangsOnShutdown(fixture, "second")],
-];
+function findTestBash(): string {
+  if (!onWindows) return "bash";
+  const candidates = [
+    process.env.ProgramFiles,
+    process.env["ProgramFiles(x86)"],
+    process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, "Programs") : undefined,
+  ]
+    .filter((root): root is string => root !== undefined && root !== "")
+    .map((root) => join(root, "Git", "bin", "bash.exe"));
+  const gitExe = Bun.which("git");
+  if (gitExe !== null) candidates.push(resolve(dirname(gitExe), "..", "bin", "bash.exe"));
+  const found = candidates.find((candidate) => existsSync(candidate));
+  if (found === undefined) throw new Error("Git Bash not found on Windows for slow-reader test");
+  return found;
+}
 
 interface SpawnOneShotOptions {
   readonly prompt?: string;
@@ -162,15 +160,6 @@ function startLiveOneShot(fixture: RpcFixture, options: SpawnOneShotOptions = {}
       await exited;
     },
   };
-}
-
-function willKeepBusy({ directory, model }: RpcFixture): string {
-  const pidFile = join(directory, "busy.pid");
-  model.willReply({
-    tool: "bash",
-    input: { command: [process.execPath, busyChild, pidFile].map(inBash).join(" ") },
-  });
-  return pidFile;
 }
 
 describe("--json", () => {
@@ -332,6 +321,22 @@ describe("--json", () => {
           type: "result",
           outcome: "refused",
           exitCode: 2,
+          text: "",
+        });
+
+        const unknownSkill = await runOneShotProcess(fixture, {
+          prompt: "/skill:nope",
+          args: ["--json"],
+        });
+        expect(unknownSkill.exitCode).toBe(1);
+        const skillLast = parseJsonLines(unknownSkill.stdout).at(
+          -1,
+        ) as unknown as OneShotResultLine;
+        expect(typeof skillLast.error).toBe("string");
+        expect(skillLast).toMatchObject({
+          type: "result",
+          outcome: "failed",
+          exitCode: 1,
           text: "",
         });
       });
@@ -581,22 +586,99 @@ describe("endings", () => {
     "does not cut off a slow reader before the answer is written",
     async () => {
       await withRpcFixture(async (fixture) => {
-        // Large enough to overflow a pipe buffer so write/flush waits for the reader to drain.
+        // Large enough to overflow the OS pipe buffer so write/flush blocks until the slow reader
+        // wakes up (piping directly in bash avoids Bun auto-draining `child.stdout`).
         const large = "A".repeat(256 * 1024);
         fixture.model.willReply({ text: large });
-        const child = spawnOneShot(fixture, {
-          prompt: "big answer",
-          command: [...bunLikeShebang, cliShortLimit],
-        });
-        // Wait past the 1.5 s short close limit before reading stdout.
-        await Bun.sleep(2_000);
-        const [exitCode, stdout] = await Promise.all([
+        const at = performance.now();
+        const child = Bun.spawn(
+          [
+            findTestBash(),
+            "-c",
+            'set -o pipefail; "$@" | (sleep 2; cat)',
+            "bash",
+            ...bunLikeShebang,
+            cliShortLimit,
+            "-p",
+            "big answer",
+            ...LOOPBACK_MODEL_FLAGS,
+          ],
+          {
+            cwd: fixture.root,
+            env: { PATH: process.env.PATH ?? "", ...fixture.env },
+            stdin: "ignore",
+            stdout: "pipe",
+            stderr: "pipe",
+          },
+        );
+        const [exitCode, stdout, stderr] = await Promise.all([
           child.exited,
           new Response(child.stdout).text(),
           new Response(child.stderr).text(),
         ]);
+        expect(performance.now() - at).toBeGreaterThan(1_900);
         expect(exitCode).toBe(0);
+        expect(stderr).not.toContain("did not close within");
         expect(stdout).toBe(`${large}\n`);
+      });
+    },
+    TEST_MS,
+  );
+
+  it(
+    "reports cancelled and exit 130 in --json when aborted during an Extension input hook",
+    async () => {
+      await withRpcFixture(async (fixture) => {
+        const started = join(fixture.directory, "input.started");
+        const ext = await writeExtension(
+          fixture,
+          "slow-input",
+          `api.on("input", async ({ text }) => {
+             await Bun.write(${JSON.stringify(started)}, "1");
+             await Bun.sleep(2_000);
+             return { action: "continue", text };
+           });`,
+        );
+        const parsed = parseOneShotArgs(
+          ["-p", "hello", "--json", "--extension", ext, ...LOOPBACK_MODEL_FLAGS],
+          fixture.root,
+        );
+        if (!parsed.ok) throw new Error(parsed.message);
+        const abort = new AbortController();
+        const chunks: Uint8Array[] = [];
+        const running = runOneShot({
+          args: parsed.args,
+          cwd: fixture.root,
+          env: fixture.env,
+          output: {
+            shared: false,
+            failure: () => undefined,
+            write: async (chunk) => {
+              chunks.push(chunk);
+            },
+          },
+          stdinIsTerminal: true,
+          stderr: () => {},
+          launcher: {
+            launch: () => {
+              throw new Error("unexpected launch");
+            },
+            terminateAll: () => {},
+          },
+          signal: abort.signal,
+          progress: false,
+        });
+        await eventually(() => existsSync(started), "input hook started");
+        abort.abort("SIGINT");
+        expect(await running).toBe(130);
+        const objects = parseJsonLines(Buffer.concat(chunks).toString("utf8"));
+        expect(objects.at(-1)).toMatchObject({
+          type: "result",
+          outcome: "cancelled",
+          exitCode: 130,
+          text: "",
+          error: "SIGINT",
+        });
       });
     },
     TEST_MS,
@@ -690,36 +772,41 @@ describe("endings", () => {
            });`,
         );
         fixture.model.willReply({ text: "Survived SIGHUP." });
-        const child = Bun.spawn(
-          [
-            "nohup",
-            ...bunLikeShebang,
-            cli,
-            "-p",
-            "stay alive",
-            ...LOOPBACK_MODEL_FLAGS,
-            "--extension",
-            ext,
-          ],
-          {
-            cwd: fixture.root,
-            env: { PATH: process.env.PATH ?? "", ...fixture.env },
-            stdin: "ignore",
-            stdout: "pipe",
-            stderr: "pipe",
-          },
-        );
-        await eventually(() => existsSync(started), "extension started");
-        const realPid = await pidIn(pidFile);
-        process.kill(realPid, "SIGHUP");
-        const [exitCode, stdout] = await Promise.all([
-          child.exited,
-          new Response(child.stdout).text(),
-          new Response(child.stderr).text(),
-        ]);
-        expect(exitCode).toBe(0);
-        expect(stdout).toBe("Survived SIGHUP.\n");
-        await eventually(() => !isAlive(realPid), "nohup child exited");
+        const devNull = openSync("/dev/null", "w");
+        try {
+          const child = Bun.spawn(
+            [
+              "nohup",
+              ...bunLikeShebang,
+              cli,
+              "-p",
+              "stay alive",
+              ...LOOPBACK_MODEL_FLAGS,
+              "--extension",
+              ext,
+            ],
+            {
+              cwd: fixture.root,
+              env: { PATH: process.env.PATH ?? "", ...fixture.env },
+              stdin: devNull,
+              stdout: "pipe",
+              stderr: "pipe",
+            },
+          );
+          await eventually(() => existsSync(started), "extension started");
+          const realPid = await pidIn(pidFile);
+          process.kill(realPid, "SIGHUP");
+          const [exitCode, stdout] = await Promise.all([
+            child.exited,
+            new Response(child.stdout).text(),
+            new Response(child.stderr).text(),
+          ]);
+          expect(exitCode).toBe(0);
+          expect(stdout).toBe("Survived SIGHUP.\n");
+          await eventually(() => !isAlive(realPid), "nohup child exited");
+        } finally {
+          closeSync(devNull);
+        }
       });
     },
     TEST_MS,

@@ -580,6 +580,10 @@ async function driveSession({
     }
     const reply = await controller.act("session.submit", { text: prompt, kind: "followUp" });
     if (!reply.ok) {
+      if (signal.aborted) {
+        const reason = typeof signal.reason === "string" ? signal.reason : undefined;
+        return finishResult("cancelled", 130, "", reason);
+      }
       if (output.failure() === "reader_closed") return 0;
       stderr(diagnostic(reply.message));
       // Nothing ran: no model, or a sign-in that needs the Full-screen TUI (ADR 0026 §6).
@@ -587,12 +591,8 @@ async function driveSession({
         reply.reason.code === "failed" &&
         (reply.reason.message === signInElsewhere("login") ||
           reply.reason.message === signInElsewhere("logout"));
-      return finishResult(
-        "refused",
-        reply.reason.code === "no_model" || signIn ? 2 : 1,
-        "",
-        reply.message,
-      );
+      const refused = reply.reason.code === "no_model" || signIn;
+      return finishResult(refused ? "refused" : "failed", refused ? 2 : 1, "", reply.message);
     }
     if ("handled" in reply && reply.clientAction !== undefined) {
       if (output.failure() === "reader_closed") return 0;

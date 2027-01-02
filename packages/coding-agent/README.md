@@ -71,7 +71,7 @@ coding-agent -p "fix the failing test" --allow write,edit,bash
 One-shot mode accepts every flag of [Running interactively](#running-interactively) except
 `--resume`. `--allow` and `--json` work only with `-p`.
 
-**Standard input** is limited to 10 MiB. With a prompt argument, non-empty standard input follows
+**Standard input** is limited to 10 MiB. It must be valid UTF-8; anything else exits 2. With a prompt argument, non-empty standard input follows
 it in a `<stdin>` block. Without a prompt argument, standard input is the prompt; an empty pipe or
 a terminal exits 2. Files and shell pipes (FIFOs) are read to EOF, with a notice on standard error
 after 3 s of silence. On macOS and Linux, a socket that stays silent for 3 s (as Node or Bun often
@@ -97,7 +97,7 @@ standard output. A missing `result` otherwise means the process crashed or was f
 | --- | --- | --- |
 | Run succeeded or failed | the answer or error (`result` with `--json`), then the resume line on standard error | 0 or 1 |
 | Nothing ran (bad flag, Session open elsewhere, no model or credentials, command needing the TUI) | the reason on standard error (`result` with `--json` once flag parsing passed) | 2 |
-| Reader closes standard output | the run is cancelled | 0 |
+| Reader closes standard output | with `--json`, the run is cancelled at the next line written; in text mode, the run goes on to its end | 0 |
 | `SIGINT`, `SIGTERM`, `SIGHUP` | the run is cancelled, the last output is sent | 130 |
 | A second signal, or 8 s after a signal | nothing more | 130 |
 | A crash | Crash Log (`entryMode: "one-shot"`) and two lines on standard error, no `result` | 70 |

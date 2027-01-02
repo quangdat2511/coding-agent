@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { closeSync, existsSync, openSync } from "node:fs";
-import { mkdtemp, readdir, realpath } from "node:fs/promises";
+import { mkdtemp, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TEST_MS } from "../support/fake-tui-driver.ts";
@@ -21,6 +21,7 @@ import {
 } from "../support/process.ts";
 import {
   allowTheCall,
+  crashLogs,
   eventOf,
   expectEnding,
   expectNothingLeftBehind,
@@ -29,9 +30,11 @@ import {
   openBusySession,
   type RpcFixture,
   type RpcProcess,
+  reachedShutdown,
   rpcFromSource,
   rpcWithExitFile,
   rpcWithShortLimit,
+  twoThatHang,
   withRpc,
   withRpcFixture,
   writeExtension,
@@ -39,28 +42,6 @@ import {
 import { INITIALIZE } from "../support/rpc-program.ts";
 
 const rpcParent = join(import.meta.dir, "../support/rpc-parent.ts");
-
-const hangsOnShutdown = (fixture: RpcFixture, name: string) =>
-  writeExtension(
-    fixture,
-    name,
-    `api.on("session_shutdown", async () => {
-       await Bun.write(${JSON.stringify(join(fixture.directory, `${name}.stopping`))}, "");
-       await new Promise(() => {});
-     });`,
-  );
-
-const reachedShutdown = ({ directory }: RpcFixture, name: string) =>
-  existsSync(join(directory, `${name}.stopping`));
-
-// Extensions shut down one after the other, 5 s each, so together they outlast every limit.
-const twoThatHang = async (fixture: RpcFixture) => [
-  ...["--extension", await hangsOnShutdown(fixture, "first")],
-  ...["--extension", await hangsOnShutdown(fixture, "second")],
-];
-
-const crashLogs = async ({ home }: RpcFixture) =>
-  (await readdir(join(home, "logs")).catch(() => [])).filter((name) => name.startsWith("crash-"));
 
 describe("a normal end", () => {
   it(
