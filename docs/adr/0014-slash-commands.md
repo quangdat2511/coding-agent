@@ -806,8 +806,9 @@ On 2026-12-30, [Wayfinder: Stage 6 Group 1, RPC mode, SDK and ACP](https://datn-
 - **`newSession` of an Extension Command** (§3.4): where the Client cannot switch Session, it
   returns `ok: false` with a code of its own. See ADR 0025 §5.6.
 - **A running Extension Command** (§3.6): `session.submit` still replies at once, but the command
-  counts as running until its handler ends, and its failure is reported. A cancel aborts its
-  `ctx.signal`, beside `Extension Reload` and `session_shutdown`. See ADR 0025 §6.
+  counts as running until its handler ends and all that it sent has started, and its failure is
+  reported. A cancel aborts its `ctx.signal`, beside `Extension Reload` and `session_shutdown`. See
+  ADR 0025 §6 and §12.
 
 On 2026-12-30, [Wayfinder: Stage 6 Group 2, Package manager](https://datn-fit-hcmus.atlassian.net/browse/CDA-566) ([ADR 0030](./0030-package-manager.md)) amended this record:
 

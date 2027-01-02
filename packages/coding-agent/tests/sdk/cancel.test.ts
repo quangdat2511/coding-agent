@@ -47,7 +47,7 @@ describe("cancel", () => {
         expect(await errors).toMatchObject([
           {
             code: "cancelled",
-            result: { outcome: "cancelled", text: "Let me see.", usage: { inputTokens: 1 } },
+            result: { outcome: "cancelled", text: "", usage: { inputTokens: 1 } },
           },
           { code: "refused", result: { outcome: "refused" } },
         ]);
@@ -370,7 +370,7 @@ describe("close", () => {
         await session.close();
 
         expect(await errors).toMatchObject([
-          { code: "cancelled", result: { text: "Let me see." } },
+          { code: "cancelled", result: { text: "" } },
           { code: "cancelled" },
         ]);
         expect(await thrownBy(session.prompt("Three"))).toMatchObject({ code: "ended" });

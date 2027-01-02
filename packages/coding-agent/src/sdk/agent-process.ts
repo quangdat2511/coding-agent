@@ -30,7 +30,6 @@ export interface AgentProcessOptions {
 
 export interface AgentProcess {
   request<M extends RpcMethod>(method: M, params: RpcParams[M] | undefined): Promise<RpcResults[M]>;
-  /** Keeps the program running until `call` has settled. */
   keepRunningFor<T>(call: Promise<T>): Promise<T>;
   close(): Promise<void>;
   readonly ended: Promise<SessionEnd>;

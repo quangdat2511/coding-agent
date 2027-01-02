@@ -150,6 +150,9 @@ agent    {"jsonrpc":"2.0","method":"session.update","params":{"type":"appended",
      `extensionCommands` until it ends, with the `startedIds` of the runs, Manual Compactions, Steers
      and Follow-ups that it started, and `cancelled` once it is. If it fails, a `session_notice` with
      the same `commandId` says why.
+
+   When the run of a waiting Follow-up cannot start, a `session_notice` with `refusedStart` has the
+   `itemIds` of the Follow-ups and the `message`. They are then back in the Prompt Queue.
 3. **Follow.** `session.update` has a `type`:
    - `appended`: a new entry of the Session log. An answer arrives in pieces as
      `assistant_content_delta`, cut anywhere, and then whole in `assistant_message_completed`. The

@@ -21,8 +21,9 @@ export interface SubmitOptions {
    */
   readonly kind?: SubmitParams["kind"];
   /**
-   * Cancels this prompt, which throws once its run or Extension Command has ended. The reason of
-   * the signal is the `cause` of the error.
+   * Cancels this prompt, which throws once its run or Extension Command has ended, or at once when
+   * another prompt shares the run, which then goes on. To cancel a run also aborts every Extension
+   * Command. The reason of the signal is the `cause` of the error.
    */
   readonly signal?: AbortSignal;
 }
@@ -37,8 +38,11 @@ export interface Prompts {
 }
 
 interface Stop {
+  readonly code: "cancelled" | "refused";
   readonly message: string;
   readonly cause?: unknown;
+  /** The last prompt that was there when it came. */
+  readonly latest: number;
 }
 
 interface Reply {
@@ -48,6 +52,7 @@ interface Reply {
 }
 
 interface Prompt {
+  readonly text: string;
   readonly ended: PromiseWithResolvers<PromptResult>;
   readonly cancelledIds: Set<string>;
   routedBefore: readonly string[];
@@ -95,12 +100,16 @@ function replyOf(outcome: SubmitOutcome, newCompactionId: string | undefined): R
   return { startedId: newCompactionId, commandId, clientAction };
 }
 
-const usageOf = (requests: readonly RpcLogEntry[]) =>
-  sessionUsageOf(requests as readonly SessionLogEntry[]) ?? {
-    inputTokens: 0,
-    outputTokens: 0,
-    costUsd: 0,
-  };
+function usageOf(requests: readonly RpcLogEntry[]): Pick<PromptResult, "usage" | "costUsd"> {
+  const total = sessionUsageOf(requests as readonly SessionLogEntry[]);
+  if (total === undefined) return { usage: { inputTokens: 0, outputTokens: 0 } };
+  const { costUsd, ...usage } = total;
+  return { usage, ...(costUsd === undefined ? {} : { costUsd }) };
+}
+
+// The last run decides what came of a prompt, and a compaction only when there was no run.
+const decisiveOf = (own: readonly Work[]): Work | undefined =>
+  own.findLast(({ kind }) => kind === "run") ?? own.at(-1);
 
 function resultOf(
   outcome: PromptOutcome,
@@ -112,7 +121,7 @@ function resultOf(
     outcome,
     text: work.findLast(({ kind }) => kind === "run")?.text ?? "",
     deniedCalls: work.flatMap(({ deniedCalls }) => deniedCalls),
-    usage: usageOf([...requests, ...work.flatMap((each) => each.requests)]),
+    ...usageOf([...requests, ...work.flatMap((each) => each.requests)]),
     ...rest,
   };
 }
@@ -122,6 +131,13 @@ export function createPrompts(agent: AgentProcess, state: () => RpcState): Promp
   const live = new Set<Prompt>();
   const sequence = createSequence();
   let nextState = Promise.withResolvers<void>();
+
+  const stopNow = (code: Stop["code"], message: string, cause?: unknown): Stop => ({
+    code,
+    message,
+    cause,
+    latest: sequence.latest(),
+  });
 
   const isQuiet = (): boolean => state().idle && !work.all().some(isActive);
 
@@ -138,7 +154,13 @@ export function createPrompts(agent: AgentProcess, state: () => RpcState): Promp
   }
 
   // The agent ends the routing of a prompt before it refuses that prompt.
-  function takeRoutingCallsOf(prompt: Prompt, code: CodingAgentErrorCode): readonly RpcLogEntry[] {
+  function takeRoutingCallsOf(
+    prompt: Prompt,
+    own: readonly Work[],
+    code?: CodingAgentErrorCode,
+  ): readonly RpcLogEntry[] {
+    const mayHaveSome = own.length === 0 || prompt.reply?.commandId !== undefined;
+    if (!prompt.isSent || !mayHaveSome) return [];
     const routedNow = code === "ended" ? undefined : state().routing?.submissionId;
     return work
       .routedWithoutRun()
@@ -146,7 +168,6 @@ export function createPrompts(agent: AgentProcess, state: () => RpcState): Promp
       .flatMap(work.takeRoutingCalls);
   }
 
-  // A prompt that was stopped throws `cancelled`, whatever came of it.
   function fail(
     prompt: Prompt,
     code: CodingAgentErrorCode,
@@ -155,13 +176,13 @@ export function createPrompts(agent: AgentProcess, state: () => RpcState): Promp
   ): void {
     live.delete(prompt);
     const own = workOf(prompt);
-    const routing = prompt.isSent && own.length === 0 ? takeRoutingCallsOf(prompt, code) : [];
+    const routing = takeRoutingCallsOf(prompt, own, code);
     const { stop } = prompt;
     if (stop !== undefined) {
-      const error = { code: "cancelled", message: stop.message };
-      const result = resultOf("cancelled", own, routing, { error });
+      const error = { code: stop.code, message: stop.message };
+      const result = resultOf(OUTCOME_OF[stop.code], own, routing, { error });
       prompt.ended.reject(
-        new CodingAgentError("cancelled", stop.message, { cause: stop.cause, result }),
+        new CodingAgentError(stop.code, stop.message, { cause: stop.cause, result }),
       );
       return;
     }
@@ -235,7 +256,8 @@ export function createPrompts(agent: AgentProcess, state: () => RpcState): Promp
     const isMissing = startedIdsOf(prompt).some((id) => work.startedAs([id]).length === 0);
     if (isMissing && !prompt.isRemoved) {
       if (!state().idle) return;
-      if (own.every(({ end }) => end?.outcome === "succeeded")) {
+      const last = decisiveOf(own);
+      if (last === undefined || last.end?.outcome === "succeeded") {
         fail(prompt, "cancelled", TAKEN_OUT);
         return;
       }
@@ -249,9 +271,7 @@ export function createPrompts(agent: AgentProcess, state: () => RpcState): Promp
     own: readonly Work[],
   ): void {
     const command = commandId === undefined ? undefined : work.command(commandId);
-    const run = own.findLast(({ kind }) => kind === "run");
-    const last = run ?? own.at(-1);
-    if (last !== undefined && last.end?.outcome !== "succeeded") sequence.refuseWaiting();
+    const last = decisiveOf(own);
 
     if (prompt.stop !== undefined || command?.isCancelled || last?.end?.outcome === "cancelled") {
       fail(prompt, "cancelled", CANCELLED);
@@ -260,14 +280,28 @@ export function createPrompts(agent: AgentProcess, state: () => RpcState): Promp
     } else if (last?.end?.outcome === "failed") {
       fail(prompt, "failed", last.end.error.message, { error: last.end.error });
     } else if (prompt.isRemoved) {
-      fail(prompt, "refused", NOT_STARTED);
-    } else if (run === undefined && command?.failure !== undefined) {
+      const message = startedIdsOf(prompt).map(work.startRefusalOf).find(Boolean);
+      const reason = message === undefined ? undefined : ({ code: "failed", message } as const);
+      fail(prompt, "refused", message ?? NOT_STARTED, { reason });
+    } else if (last?.kind !== "run" && command?.failure !== undefined) {
       fail(prompt, "failed", command.failure);
     } else {
       live.delete(prompt);
-      const outcome = run === undefined ? "handled" : "succeeded";
+      const outcome = last?.kind === "run" ? "succeeded" : "handled";
       const rest = clientAction === undefined ? {} : { clientAction };
-      prompt.ended.resolve(resultOf(outcome, own, [], rest));
+      prompt.ended.resolve(resultOf(outcome, own, takeRoutingCallsOf(prompt, own), rest));
+    }
+    if (last !== undefined && last.end?.outcome !== "succeeded") refuseBehind(prompt);
+  }
+
+  // Those that the agent has not answered yet would otherwise start, as the run before is over.
+  function refuseBehind(prompt: Prompt): void {
+    // What follows a prompt that was itself refused was sent knowing of the failure.
+    if (prompt.stop?.code === "refused") return;
+    sequence.refuseUpTo(sequence.latest());
+    for (const other of [...live]) {
+      if (!other.isSent || other.reply !== undefined || other.stop !== undefined) continue;
+      stopOne(other, stopNow("refused", NOT_STARTED));
     }
   }
 
@@ -287,7 +321,12 @@ export function createPrompts(agent: AgentProcess, state: () => RpcState): Promp
       prompt.isSent = true;
       prompt.routedBefore = work.routedWithoutRun();
       const compactionBefore = state().compaction?.id;
-      const outcome = await submitNow(params);
+      const outcome = await submitNow(params).catch((error: unknown) => {
+        if (prompt.stop?.code === "cancelled") sequence.refuseUpTo(prompt.stop.latest);
+        throw error;
+      });
+      // A command does not wait for the run before it, so that run's failure is not its own.
+      if ("handled" in outcome && prompt.stop?.code === "refused") prompt.stop = undefined;
       const compactionId = state().compaction?.id;
       prompt.reply = replyOf(outcome, compactionId === compactionBefore ? undefined : compactionId);
       if (live.has(prompt)) advance(prompt);
@@ -309,7 +348,7 @@ export function createPrompts(agent: AgentProcess, state: () => RpcState): Promp
   const cancelEverything = () => unlessRefused(agent.request("run.cancel", {}));
 
   function stopRunning(stop: Stop): readonly Prompt[] {
-    sequence.refuseWaiting();
+    sequence.refuseUpTo(sequence.latest());
     const running = [...live].filter((prompt) => prompt.isSent && !isBehindARun(prompt));
     for (const prompt of running) prompt.stop ??= stop;
     return running;
@@ -319,10 +358,11 @@ export function createPrompts(agent: AgentProcess, state: () => RpcState): Promp
     prompt.stop = stop;
     const isAlone =
       !work.all().some(isActive) && [...live].every((other) => other === prompt || !other.isSent);
+    const mayBeCommand = stop.code === "refused" && prompt.text.trimStart().startsWith("/");
     if (!prompt.isSent) fail(prompt, "cancelled", CANCELLED);
     else if (prompt.reply !== undefined) advance(prompt);
     // Its start can take long, and there is no id to name before the reply.
-    else if (isAlone) cancelEverything().catch(ignore);
+    else if (isAlone && !mayBeCommand) cancelEverything().catch(ignore);
   }
 
   const lost = agent.ended.then((end) => {
@@ -335,6 +375,7 @@ export function createPrompts(agent: AgentProcess, state: () => RpcState): Promp
   return {
     async prompt(text, { kind = "followUp", signal } = {}) {
       const prompt: Prompt = {
+        text,
         ended: Promise.withResolvers(),
         cancelledIds: new Set(),
         routedBefore: [],
@@ -345,7 +386,7 @@ export function createPrompts(agent: AgentProcess, state: () => RpcState): Promp
         stop: undefined,
         tooLateToRemoveIn: undefined,
       };
-      const abort = () => stopOne(prompt, { message: CANCELLED, cause: signal?.reason });
+      const abort = () => stopOne(prompt, stopNow("cancelled", CANCELLED, signal?.reason));
       live.add(prompt);
       if (signal?.aborted) abort();
       else void send(prompt, { text, kind });
@@ -361,7 +402,7 @@ export function createPrompts(agent: AgentProcess, state: () => RpcState): Promp
 
     async cancel() {
       const earlier = [...live].map(({ ended }) => ended.promise);
-      stopRunning({ message: CANCELLED });
+      stopRunning(stopNow("cancelled", CANCELLED));
       const cancelled = cancelEverything();
       advanceAll();
       const quiet = sequence.run(async () => {
@@ -378,12 +419,12 @@ export function createPrompts(agent: AgentProcess, state: () => RpcState): Promp
     },
 
     async close() {
-      for (const prompt of live) prompt.stop ??= { message: CLOSED };
+      for (const prompt of live) prompt.stop ??= stopNow("cancelled", CLOSED);
       await agent.close();
     },
 
     async giveUp(cause) {
-      const stopped = stopRunning({ message: NOT_ANSWERED, cause });
+      const stopped = stopRunning(stopNow("cancelled", NOT_ANSWERED, cause));
       if (stopped.length === 0) void Promise.reject(cause);
       await cancelEverything().catch(ignore);
     },

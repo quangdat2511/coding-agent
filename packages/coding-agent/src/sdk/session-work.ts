@@ -32,6 +32,8 @@ export interface SessionWork {
   command(id: string): Command;
   routedWithoutRun(): readonly string[];
   takeRoutingCalls(submissionId: string): readonly RpcLogEntry[];
+  /** Why the run of this Follow-up could not start. */
+  startRefusalOf(itemId: string): string | undefined;
   takeState(state: RpcState): void;
   takeEntry(entry: RpcLogEntry): void;
   forgetEnded(): void;
@@ -66,6 +68,7 @@ export function createSessionWork(): SessionWork {
   const tracked = new Map<string, TrackedWork>();
   const commands = new Map<string, Command>();
   const routingCalls = new Map<string, RpcLogEntry[]>();
+  const startRefusals = new Map<string, string>();
   let routedNow: string | undefined;
 
   function takeRoutingCalls(submissionId: string): RpcLogEntry[] {
@@ -119,8 +122,11 @@ export function createSessionWork(): SessionWork {
         work.messageId = messageId;
         return;
       }
+      case "model_turn_started":
+        work.text = "";
+        return;
       case "assistant_message_completed":
-        work.text = textOf(entry.data.message) || work.text;
+        work.text = textOf(entry.data.message);
         return;
       case "model_turn_completed":
       case "compaction_completed":
@@ -159,6 +165,7 @@ export function createSessionWork(): SessionWork {
     command,
     routedWithoutRun: () => [...routingCalls.keys()],
     takeRoutingCalls,
+    startRefusalOf: (itemId) => startRefusals.get(itemId),
     takeState({ run, compaction, routing, extensionCommands = [] }) {
       takeCommands(extensionCommands);
       if (run !== undefined) {
@@ -181,8 +188,14 @@ export function createSessionWork(): SessionWork {
       } else if (entry.type === "routing_call") {
         const { submissionId } = entry;
         routingCalls.set(submissionId, [...(routingCalls.get(submissionId) ?? []), entry]);
-      } else if (entry.type === "session_notice" && entry.commandId !== undefined) {
-        commands.set(entry.commandId, { ...command(entry.commandId), failure: entry.text });
+      } else if (entry.type === "session_notice") {
+        const { commandId, refusedStart, text } = entry;
+        if (commandId !== undefined) {
+          commands.set(commandId, { ...command(commandId), failure: text });
+        }
+        for (const itemId of refusedStart?.itemIds ?? []) {
+          startRefusals.set(itemId, refusedStart?.message ?? text);
+        }
       } else if (entry.type === "compaction") {
         const work = track("compaction", entry.compactionId);
         work.requests.push(entry);
@@ -198,6 +211,7 @@ export function createSessionWork(): SessionWork {
       for (const { id, active } of tracked.values()) if (!active) tracked.delete(id);
       for (const [id, { isRunning }] of commands) if (!isRunning) commands.delete(id);
       routingCalls.clear();
+      startRefusals.clear();
     },
   };
 }

@@ -464,6 +464,8 @@ On 2027-01-02, [CDA-590](https://datn-fit-hcmus.atlassian.net/browse/CDA-590) am
     counts as running until all that it sent has started, also when its handler did not wait.
   - The Session notice of a command that failed has its `commandId`.
   - `run.cancel` takes a `commandId` instead of a `runId`, and aborts that command alone.
+- **Follow-ups that cannot start** (§6): their Session notice has `refusedStart`, with the `itemIds` of
+  the Follow-ups and the `message` of the refusal, so that a program can tell whose start it was.
 
 ## Considered options
 

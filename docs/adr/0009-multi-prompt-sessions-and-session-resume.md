@@ -2537,6 +2537,16 @@ On 2026-12-31, [CDA-624](https://datn-fit-hcmus.atlassian.net/browse/CDA-624) am
   Compaction is shown, also when a command started the compaction, and a command that waits for
   the compaction to end would otherwise start an Agent Run after it.
 
+On 2027-01-02, [CDA-590](https://datn-fit-hcmus.atlassian.net/browse/CDA-590) amended this record:
+
+- **State** (§7.2): an Extension Command stays in `extensionCommands` until its handler ends and all
+  that it sent has started. Its entry gains `startedIds`, the ids of the Agent Runs, Manual
+  Compactions, Steers and Follow-ups that it started, and `cancelled` once its signal was aborted.
+- **Session notices** (§7.2): the notice of a command that failed has its `commandId`. The notice of
+  Follow-ups whose run could not start has `refusedStart`, with their `itemIds` and the `message`.
+- **`run.cancel`** (§7.3): it also takes a `commandId` instead of a `runId`, and then aborts the
+  signal of that Extension Command alone.
+
 ## Considered options
 
 - **A `steer` command that pushes Steers into the Agent Run**, as the proposal named it. A pushed

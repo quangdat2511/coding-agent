@@ -18,7 +18,8 @@ describe("prompt", () => {
           outcome: "succeeded",
           text: "Two files.",
           deniedCalls: [],
-          usage: { inputTokens: 2, outputTokens: 2, costUsd: expect.any(Number) },
+          usage: { inputTokens: 2, outputTokens: 2 },
+          costUsd: expect.any(Number),
         });
         expect(session.state.idle).toBe(true);
 
@@ -124,7 +125,7 @@ describe("a prompt that is a Slash Command", () => {
           outcome: "handled",
           text: "",
           deniedCalls: [],
-          usage: { inputTokens: 0, outputTokens: 0, costUsd: 0 },
+          usage: { inputTokens: 0, outputTokens: 0 },
         });
         expect(await session.prompt("/new")).toMatchObject({
           outcome: "handled",
@@ -385,6 +386,61 @@ describe("a prompt on a Virtual Model", () => {
     },
     TEST_MS,
   );
+
+  it(
+    "counts the routing calls of a command whose message started no run",
+    async () => {
+      await withRpcFixture(async (fixture) => {
+        const path = await withRouter(fixture);
+        fixture.model.willReply({ text: "Small." });
+        await using session = await startIn(fixture, {
+          model: "router/auto",
+          args: ["--extension", path],
+        });
+
+        expect(await session.prompt("/go lost")).toMatchObject({
+          outcome: "handled",
+          usage: { inputTokens: 1, outputTokens: 1 },
+        });
+      });
+    },
+    TEST_MS,
+  );
+
+  it(
+    "has the reason when it waited as a Follow-up and its own start was refused",
+    async () => {
+      await withRpcFixture(async (fixture) => {
+        const path = await withRouter(fixture);
+        const held = heldReply();
+        fixture.model.willReply(
+          { text: "Small." },
+          { text: "Small." },
+          { text: "First.", heldUntil: held.released },
+        );
+        await using session = await startIn(fixture, {
+          model: "router/auto",
+          args: ["--extension", path],
+        });
+
+        const prompts = ["One", "lost two", "Three"].map((text) => session.prompt(text));
+        const errors = Promise.all(prompts.map(thrownBy));
+        await eventually(() => session.state.queue.items.length === 2, "two waiting Follow-ups");
+        held.release();
+
+        const [first, second, third] = await errors;
+        expect(first).toBeUndefined();
+        expect(second).toMatchObject({
+          code: "refused",
+          message: expect.stringContaining("No model fits."),
+          reason: { code: "failed", message: expect.stringContaining("No model fits.") },
+          result: { outcome: "refused", usage: { inputTokens: 1 } },
+        });
+        expect(third).toMatchObject({ code: "refused", reason: undefined });
+      });
+    },
+    TEST_MS,
+  );
 });
 
 describe("two prompts at once", () => {
@@ -491,6 +547,151 @@ describe("two prompts at once", () => {
 
         expect(await second).toMatchObject({ code: "cancelled" });
         expect(await first).toMatchObject({ text: "First." });
+      });
+    },
+    TEST_MS,
+  );
+});
+
+describe("the text of a prompt", () => {
+  it(
+    "is that of the last Model Turn, also when that one wrote none",
+    async () => {
+      await withRpcFixture(async (fixture) => {
+        const look = { text: "I will look.", tool: "ls", input: {} };
+        await using session = await startIn(fixture);
+
+        fixture.model.willReply(look, { status: 400, message: "No." });
+        expect(await thrownBy(session.prompt("One"))).toMatchObject({
+          code: "failed",
+          result: { text: "" },
+        });
+
+        fixture.model.willReply(look, { reasoning: "Nothing to add.", text: "" });
+        expect(await session.prompt("Two")).toMatchObject({ outcome: "succeeded", text: "" });
+      });
+    },
+    TEST_MS,
+  );
+});
+
+describe("a prompt that is still being sent", () => {
+  const withSlowInput = (fixture: Parameters<typeof writeExtension>[0]) =>
+    writeExtension(
+      fixture,
+      "slow-input",
+      `api.on("input", ({ text }) => text.startsWith("slow") ? Bun.sleep(500) : undefined);`,
+    );
+
+  it(
+    "is refused with those behind it when the run before it fails",
+    async () => {
+      await withRpcFixture(async (fixture) => {
+        const path = await withSlowInput(fixture);
+        const held = heldReply();
+        fixture.model.willReply({ streamError: "The stream broke.", heldUntil: held.released });
+        await using session = await startIn(fixture, { args: ["--extension", path] });
+
+        const first = session.prompt("One");
+        const next = first.catch(() => session.prompt("Four"));
+        await eventually(() => (session.state.run?.modelTurn ?? 0) > 0, "run");
+        const errors = Promise.all(
+          [first, session.prompt("slow two"), session.prompt("Three")].map(thrownBy),
+        );
+        await Bun.sleep(100);
+        held.release();
+
+        expect(await errors).toMatchObject([
+          { code: "failed" },
+          { code: "refused", result: { outcome: "refused" } },
+          { code: "refused", result: { outcome: "refused" } },
+        ]);
+        expect(await next).toMatchObject({ outcome: "succeeded" });
+        expect(fixture.model.requests).toHaveLength(2);
+      });
+    },
+    TEST_MS,
+  );
+
+  it(
+    "is refused when the run before it is cancelled by its signal",
+    async () => {
+      await withRpcFixture(async (fixture) => {
+        const path = await withSlowInput(fixture);
+        fixture.model.willReply({ text: "Never.", heldUntil: new Promise(() => {}) });
+        await using session = await startIn(fixture, { args: ["--extension", path] });
+
+        const controller = new AbortController();
+        const first = session.prompt("One", { signal: controller.signal });
+        await eventually(() => (session.state.run?.modelTurn ?? 0) > 0, "run");
+        const errors = Promise.all([first, session.prompt("slow two")].map(thrownBy));
+        await Bun.sleep(100);
+        controller.abort();
+
+        expect(await errors).toMatchObject([{ code: "cancelled" }, { code: "refused" }]);
+        expect(fixture.model.requests).toHaveLength(1);
+      });
+    },
+    TEST_MS,
+  );
+
+  it(
+    "refuses those behind it when its signal aborts it",
+    async () => {
+      await withRpcFixture(async (fixture) => {
+        const path = await withSlowInput(fixture);
+        await using session = await startIn(fixture, { args: ["--extension", path] });
+
+        const controller = new AbortController();
+        const prompts = [
+          session.prompt("slow one", { signal: controller.signal }),
+          session.prompt("Two"),
+        ];
+        const errors = Promise.all(prompts.map(thrownBy));
+        await Bun.sleep(100);
+        controller.abort();
+
+        expect(await errors).toMatchObject([{ code: "cancelled" }, { code: "refused" }]);
+        expect(fixture.model.requests).toEqual([]);
+      });
+    },
+    TEST_MS,
+  );
+});
+
+describe("a command that started several runs", () => {
+  it(
+    "throws `cancelled` when a message was taken out, also after an earlier run failed",
+    async () => {
+      await withRpcFixture(async (fixture) => {
+        const path = await writeExtension(
+          fixture,
+          "several",
+          `api.registerCommand("go", { description: "Goes", async handler(_args, ctx) {
+             await ctx.sendUserMessage("One");
+             await ctx.waitForIdle();
+             await ctx.sendUserMessage("Two");
+             await ctx.sendUserMessage("Three", { deliverAs: "followUp" });
+           } });`,
+        );
+        const held = heldReply();
+        fixture.model.willReply(
+          { status: 400, message: "No." },
+          { text: "Two done.", heldUntil: held.released },
+        );
+        await using session = await startIn(fixture, { args: ["--extension", path] });
+
+        const error = thrownBy(session.prompt("/go"));
+        await eventually(() => session.state.queue.items.length === 1, "waiting Follow-up");
+        const itemId = session.state.queue.items[0]?.id ?? "";
+        await session.request("queue.delete", { itemId });
+        held.release();
+
+        expect(await error).toMatchObject({
+          code: "cancelled",
+          message: expect.stringContaining("taken out"),
+          result: { text: "Two done." },
+        });
       });
     },
     TEST_MS,

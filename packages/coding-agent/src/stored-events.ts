@@ -247,7 +247,8 @@ export function redactStoredValue<T>(
       (name === "toolCallId" && type !== "tool_call" && type !== "tool_result") ||
       (name === "id" &&
         (parentKey === "toolCall" || type === "session_notice" || type === "extension_message")) ||
-      (name === "commandId" && type === "session_notice");
+      (name === "commandId" && type === "session_notice") ||
+      (name === "itemIds" && parentKey === "refusedStart");
     const isFailureEnum =
       (name === "code" && parentKey === "failure") || (name === "phase" && parentKey === "details");
     const isThinkingLevelEnum =

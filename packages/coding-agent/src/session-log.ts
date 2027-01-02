@@ -17,8 +17,9 @@ export interface SessionNotice {
   // Set when the text names a Slash Command or a flag of the TUI, so that another Client can drop
   // or reword it (ADR 0025 §6).
   readonly code?: NoticeCode;
-  // The Extension Command whose failure the notice tells.
   readonly commandId?: string;
+  // The Follow-ups whose run could not start, and why.
+  readonly refusedStart?: { readonly itemIds: readonly string[]; readonly message: string };
 }
 
 // Read back from the Session file: a live run streams the same text in deltas, which are not stored.

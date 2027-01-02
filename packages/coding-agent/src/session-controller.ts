@@ -122,6 +122,7 @@ import {
   type ModelSelection,
   type SessionExtensionMessage,
   type SessionLogEntry,
+  type SessionNotice,
   type StoredCompaction,
   type StoredRoutingCallCompleted,
 } from "./session-log.ts";
@@ -183,16 +184,14 @@ const START_CANCELLED = "Cancelled before the run started";
 // and put the whole queue back in the client's Prompt, and reply synchronously (§3.6, §3.7, §7.5).
 // The first physical Model Turn supplies the model for the optional naming request (ADR 0009 §4.10).
 
-// An Extension Command whose handler has not ended (ADR 0025 §6). `command` is the name it was
-// invoked by, `<name>:1` after cross-extension disambiguation.
+// An Extension Command that is still running (ADR 0025 §6). `command` is the name it was invoked by,
+// `<name>:1` after cross-extension disambiguation.
 export interface RunningExtensionCommand {
   readonly id: string;
   readonly extensionId: string;
   readonly command: string;
-  // The ids of the Agent Runs, Manual Compactions, Steers and Follow-ups that it started. It counts
-  // as running until each has one. Left out while there are none.
+  // The ids of the Agent Runs, Manual Compactions, Steers and Follow-ups that it started.
   readonly startedIds?: readonly string[];
-  // Its signal was aborted, and its handler has not ended yet.
   readonly cancelled?: true;
 }
 
@@ -1512,9 +1511,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
   // run id moves `submitCancels` on, and each such wait then opens no run.
   let preparingSubmits = 0;
   let submitCancels = 0;
-  // The Extension Commands whose handler has not ended, by id, in start order (ADR 0025 §6).
+  // The Extension Commands that are still running, by id, in start order (ADR 0025 §6).
   const runningCommands = new Map<string, ExtensionCommandRun>();
-  // The Extension Command whose handler calls an action of its `ctx`.
   const callingCommand = new AsyncLocalStorage<ExtensionCommandRun>();
   let commandCount = 0;
   // How the latest Extension Commands of this controller ended, by id, once their handlers end. Only
@@ -1850,7 +1848,11 @@ export function createSessionController(options: SessionControllerOptions): Sess
     publish({ type: "appended", entry: shown });
   }
 
-  const noticeEntry = (text: string, tone?: ExtensionTone, commandId?: string): SessionLogEntry => {
+  const noticeEntry = (
+    text: string,
+    tone?: ExtensionTone,
+    about: Partial<Pick<SessionNotice, "commandId" | "refusedStart">> = {},
+  ): SessionLogEntry => {
     const code = noticeCodeOf(text);
     return {
       type: "session_notice",
@@ -1858,12 +1860,17 @@ export function createSessionController(options: SessionControllerOptions): Sess
       text,
       ...(tone === undefined ? {} : { tone }),
       ...(code === undefined ? {} : { code }),
-      ...(commandId === undefined ? {} : { commandId }),
+      ...about,
     };
   };
 
-  function notify(text: string, tone?: ExtensionTone, commandId?: string): void {
-    append(noticeEntry(text, tone, commandId));
+  function notify(...notice: Parameters<typeof noticeEntry>): void {
+    append(noticeEntry(...notice));
+  }
+
+  function notifyRefusedStart(items: readonly QueuedItem[], message: string): void {
+    const refusedStart = { itemIds: items.map(({ id }) => id), message };
+    notify(followUpRefusedNotice(message, items.length), undefined, { refusedStart });
   }
 
   function stopSaving(reason: string): void {
@@ -2512,7 +2519,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
       if (queue.followUps() > 0) waiting = "cancelled";
     } else if (followUps !== undefined) {
       restoreFollowUps(followUps);
-      notify(followUpRefusedNotice(message, followUps.length));
+      notifyRefusedStart(followUps, message);
     } else if (session.virtual && queue.editing() === undefined && queue.followUps() > 0) {
       // An edit that ended while the Virtual Model was picking a model moved nothing on.
       waiting ??= "failed";
@@ -2765,7 +2772,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
         restoreFollowUps(current.followUps);
         current.followUps = undefined;
       }
-      notify(followUpRefusedNotice(started.message, items.length));
+      notifyRefusedStart(items, started.message);
       publishState();
     });
   }
@@ -2805,7 +2812,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
         }
         if (!synced.ok) {
           restoreFollowUps(items);
-          notify(followUpRefusedNotice(synced.message, items.length));
+          notifyRefusedStart(items, synced.message);
           publishState();
           return;
         }
@@ -2825,7 +2832,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
           // Nothing moves the queue on after an Extension Reload, so the Follow-ups wait as after
           // a refused start, and the Session is idle again.
           restoreFollowUps(items);
-          notify(followUpRefusedNotice(RELOADED_DURING_SUBMIT, items.length));
+          notifyRefusedStart(items, RELOADED_DURING_SUBMIT);
           publishState();
           return;
         }
@@ -2850,8 +2857,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
   }
 
   // Starts an Extension Command's handler without waiting for it (ADR 0014 §3.6). The command counts
-  // as running until the handler ends, and the end reaches every Client: a failure as a Session
-  // notice, then a state without the command (ADR 0025 §6).
+  // as running until the handler ends and all that it sent has started, and the end reaches every
+  // Client: a failure as a Session notice, then a state without the command (ADR 0025 §6).
   function runExtensionCommand(
     command: Extract<SlashCommandLookup, { kind: "extension" }>,
   ): string {
@@ -2882,14 +2889,14 @@ export function createSessionController(options: SessionControllerOptions): Sess
           // the Extension diagnostic that the TUI showed before.
           if (end?.ok !== false) return "succeeded";
           if (abort.signal.aborted) return "cancelled";
-          notify(`[${invocation.extensionId}] ${end.message}`, undefined, id);
+          notify(`[${invocation.extensionId}] ${end.message}`, undefined, { commandId: id });
           return "failed";
         },
         (error: unknown): ExtensionCommandEnd => {
           notify(
             `Extension "${invocation.extensionId}" command "/${invocation.invokedName}" failed: ${messageOf(error)}`,
             "error",
-            id,
+            { commandId: id },
           );
           return "failed";
         },
@@ -2907,8 +2914,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     return id;
   }
 
-  // Aborts the signal of these running Extension Commands. Each still counts as running until its
-  // handler ends.
+  // Each still counts as running until its handler ends and what it sent has started.
   function abortCommands(commands = [...runningCommands.values()]): boolean {
     const cancelled = commands.filter(({ abort }) => !abort.signal.aborted);
     for (const command of cancelled) {

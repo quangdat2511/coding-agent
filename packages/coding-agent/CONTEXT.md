@@ -262,7 +262,7 @@ _Avoid_: Core command, native command, system command
 **Extension Command**:
 A Slash Command registered by an Extension through the Extension API, executed asynchronously under
 Extension Runner error isolation with access to `ExtensionCommandContext`. It counts as running
-until its handler ends, and a cancel aborts its `ctx.signal`.
+until its handler ends and all that it sent has started, and a cancel aborts its `ctx.signal`.
 _Avoid_: Custom command, plugin command, user command
 
 **Prompt Template**:

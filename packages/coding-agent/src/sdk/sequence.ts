@@ -1,14 +1,17 @@
 export interface Sequence {
   /** Starts `call` once the calls before it have ended, and at once when there are none. */
   run<T>(call: () => Promise<T>): Promise<T>;
-  /** As `run`, but throws `refusal()` when `refuseWaiting` came before its start. */
+  /** As `run`, but throws `refusal()` when `refuseUpTo` came before its start. */
   runUnlessRefused<T>(call: () => Promise<T>, refusal: () => Error): Promise<T>;
-  refuseWaiting(): void;
+  /** The number of the last `runUnlessRefused`. */
+  latest(): number;
+  refuseUpTo(number: number): void;
 }
 
 export function createSequence(): Sequence {
   let last: Promise<void> | undefined;
-  let refusals = 0;
+  let latest = 0;
+  let refusedUpTo = 0;
 
   async function run<T>(call: () => Promise<T>): Promise<T> {
     const previous = last;
@@ -26,14 +29,16 @@ export function createSequence(): Sequence {
   return {
     run,
     runUnlessRefused(call, refusal) {
-      const refusalsBefore = refusals;
+      latest += 1;
+      const number = latest;
       return run(async () => {
-        if (refusals !== refusalsBefore) throw refusal();
+        if (number <= refusedUpTo) throw refusal();
         return await call();
       });
     },
-    refuseWaiting() {
-      refusals += 1;
+    latest: () => latest,
+    refuseUpTo(number) {
+      refusedUpTo = Math.max(refusedUpTo, number);
     },
   };
 }
