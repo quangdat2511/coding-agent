@@ -37,6 +37,9 @@
                 },
                 "kind": {
                   "$ref": "#/definitions/QueuedKind"
+                },
+                "afterRunId": {
+                  "type": "string"
                 }
               },
               "required": ["text", "kind"],
@@ -358,13 +361,27 @@
           "additionalProperties": false,
           "properties": {
             "params": {
-              "type": "object",
-              "properties": {
-                "runId": {
-                  "type": "string"
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "runId": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "commandId": {
+                      "type": "string"
+                    }
+                  },
+                  "required": ["commandId"],
+                  "additionalProperties": false
                 }
-              },
-              "additionalProperties": false
+              ]
             },
             "jsonrpc": {
               "type": "string",

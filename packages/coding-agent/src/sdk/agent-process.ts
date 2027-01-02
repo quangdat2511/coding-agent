@@ -30,6 +30,7 @@ export interface AgentProcessOptions {
 
 export interface AgentProcess {
   request<M extends RpcMethod>(method: M, params: RpcParams[M] | undefined): Promise<RpcResults[M]>;
+  keepRunningFor<T>(call: Promise<T>): Promise<T>;
   close(): Promise<void>;
   readonly ended: Promise<SessionEnd>;
 }
@@ -64,7 +65,7 @@ const errorOf = ({ error }: RpcFailure): CodingAgentError =>
       })
     : new CodingAgentError("invalid", error.message);
 
-const endedError = (end: SessionEnd): CodingAgentError =>
+export const endedError = (end: SessionEnd): CodingAgentError =>
   new CodingAgentError(
     "ended",
     end.exitCode === null
@@ -249,6 +250,7 @@ export async function startAgentProcess(options: AgentProcessOptions): Promise<A
 
   return {
     request,
+    keepRunningFor,
     ended: ended.promise,
     close() {
       closing ??= endChild();

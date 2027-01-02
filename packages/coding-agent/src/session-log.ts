@@ -17,6 +17,8 @@ export interface SessionNotice {
   // Set when the text names a Slash Command or a flag of the TUI, so that another Client can drop
   // or reword it (ADR 0025 §6).
   readonly code?: NoticeCode;
+  readonly commandId?: string;
+  readonly refusedStart?: { readonly itemIds: readonly string[]; readonly message: string };
 }
 
 // Read back from the Session file: a live run streams the same text in deltas, which are not stored.

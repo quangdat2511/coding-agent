@@ -31,6 +31,7 @@ const STRUCTURAL_KEYS: ReadonlySet<string> = new Set([
   "code",
   "codingAgent",
   "command",
+  "commandId",
   "commit",
   "compaction",
   "compactionId",
@@ -67,6 +68,7 @@ const STRUCTURAL_KEYS: ReadonlySet<string> = new Set([
   "input",
   "inputTokens",
   "isError",
+  "itemIds",
   "keptMessagesBudget",
   "kind",
   "lastSequence",
@@ -117,6 +119,7 @@ const STRUCTURAL_KEYS: ReadonlySet<string> = new Set([
   "reasoningTokens",
   "record",
   "redacted",
+  "refusedStart",
   "repoRoot",
   "requestedFrom",
   "result",
@@ -245,7 +248,9 @@ export function redactStoredValue<T>(
     const isLocalId =
       (name === "toolCallId" && type !== "tool_call" && type !== "tool_result") ||
       (name === "id" &&
-        (parentKey === "toolCall" || type === "session_notice" || type === "extension_message"));
+        (parentKey === "toolCall" || type === "session_notice" || type === "extension_message")) ||
+      (name === "commandId" && type === "session_notice") ||
+      (name === "itemIds" && parentKey === "refusedStart");
     const isFailureEnum =
       (name === "code" && parentKey === "failure") || (name === "phase" && parentKey === "details");
     const isThinkingLevelEnum =

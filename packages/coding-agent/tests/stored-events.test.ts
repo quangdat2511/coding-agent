@@ -21,6 +21,22 @@ describe("redacting a Session log entry", () => {
     });
   });
 
+  it("keeps the field names of a refused start when a secret matches part of them", () => {
+    const refusedStart = { itemIds: ["item-1"], message: "No model fits." };
+    const notice = {
+      type: "session_notice",
+      id: "notice-1",
+      text: "Refused.",
+      refusedStart,
+    } as const;
+
+    const redacted = redactSessionLogEntry(notice, (text) =>
+      text.replaceAll("Start", "[REDACTED]").replaceAll("item", "[REDACTED]"),
+    );
+
+    expect(redacted).toMatchObject({ refusedStart });
+  });
+
   it("keeps the textField name of a Reasoning Block when a secret matches part of it", () => {
     const record = {
       record: "message",

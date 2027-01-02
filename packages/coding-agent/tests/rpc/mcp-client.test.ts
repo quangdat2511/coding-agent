@@ -577,19 +577,19 @@ describe("Client MCP Servers over RPC and SDK", () => {
         });
         fixture.model.willReply({ tool: "mcp__sdk_docs__ping", input: {} }, { text: "Pong." });
         await mkdir(fixture.home, { recursive: true });
+        const asked: string[] = [];
         await using session = await startSession({
           repoRoot: fixture.root,
           env: fixture.env,
           args: [...LOOPBACK_MODEL_FLAGS],
           mcpServers: { sdk_docs: docs.config },
+          onApproval: ({ toolName }) => {
+            asked.push(toolName);
+            return "allow";
+          },
         });
-        await session.request("session.submit", { text: "Ping", kind: "followUp" });
-        await eventually(() => session.state.run?.approval !== undefined, "Approval");
-        await session.request("run.resolveApproval", {
-          runId: session.state.run?.id ?? "",
-          approvalId: session.state.run?.approval?.approvalId ?? "",
-          decision: "allow",
-        });
+        await session.prompt("Ping");
+        expect(asked).toEqual(["mcp__sdk_docs__ping"]);
         await eventually(() => fixture.model.requests.length === 2, "second Model Turn");
         expect(JSON.stringify(fixture.model.requests[0])).toContain("mcp__sdk_docs__ping");
         await session.close();

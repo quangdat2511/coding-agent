@@ -67,6 +67,13 @@ function mcpServerBranchOf(entry: unknown): 0 | 1 | "invalid_type" | undefined {
   return undefined;
 }
 
+// Both shapes at once fit neither branch.
+function runCancelBranchOf(params: unknown): 0 | 1 | undefined {
+  if (typeof params !== "object" || params === null) return undefined;
+  if (!Object.hasOwn(params, "commandId")) return 0;
+  return Object.hasOwn(params, "runId") ? undefined : 1;
+}
+
 function allErrors(expected: XSchema, message: unknown): ReturnType<typeof Errors>[1] {
   const { maxErrors } = Settings.Get();
   // TypeBox defaults maxErrors to 8, which truncates anyOf and additionalProperties errors.
@@ -117,28 +124,19 @@ export function readRequest(line: InputLine): RpcRequest | RpcFailure {
     (first.instancePath === anyOfError.instancePath ||
       first.instancePath.startsWith(`${anyOfError.instancePath}/`))
   ) {
-    if (anyOfError.schemaPath.endsWith(MCP_SERVER_ANY_OF_SUFFIX)) {
-      const branch = mcpServerBranchOf(valueAtPointer(message, anyOfError.instancePath));
-      if (branch === "invalid_type") {
-        return wrongField(
-          id,
-          [...anyOfError.instancePath.split("/").slice(1), "type"],
-          "has a wrong value",
-        );
-      }
-      if (branch !== undefined) {
-        const branchPath = `${anyOfError.schemaPath}/anyOf/${branch}`;
-        error =
-          errors.find(
-            ({ schemaPath }) =>
-              schemaPath === branchPath || schemaPath.startsWith(`${branchPath}/`),
-          ) ?? anyOfError;
-      } else {
-        error = anyOfError;
-      }
-    } else {
-      error = anyOfError;
+    const value = valueAtPointer(message, anyOfError.instancePath);
+    let branch: ReturnType<typeof mcpServerBranchOf>;
+    if (anyOfError.schemaPath.endsWith(MCP_SERVER_ANY_OF_SUFFIX)) branch = mcpServerBranchOf(value);
+    else if (method === "run.cancel") branch = runCancelBranchOf(value);
+    if (branch === "invalid_type") {
+      const path = anyOfError.instancePath.split("/").slice(1);
+      return wrongField(id, [...path, "type"], "has a wrong value");
     }
+    const branchPath = `${anyOfError.schemaPath}/anyOf/${branch}`;
+    error =
+      errors.find(
+        ({ schemaPath }) => schemaPath === branchPath || schemaPath.startsWith(`${branchPath}/`),
+      ) ?? anyOfError;
   }
   if (error === undefined) return message as RpcRequest;
   const path = error.instancePath.split("/").slice(1);

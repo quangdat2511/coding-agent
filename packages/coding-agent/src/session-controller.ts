@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import {
   type AgentResult,
   type AgentRun,
@@ -121,6 +122,7 @@ import {
   type ModelSelection,
   type SessionExtensionMessage,
   type SessionLogEntry,
+  type SessionNotice,
   type StoredCompaction,
   type StoredRoutingCallCompleted,
 } from "./session-log.ts";
@@ -182,12 +184,21 @@ const START_CANCELLED = "Cancelled before the run started";
 // and put the whole queue back in the client's Prompt, and reply synchronously (§3.6, §3.7, §7.5).
 // The first physical Model Turn supplies the model for the optional naming request (ADR 0009 §4.10).
 
-// An Extension Command whose handler has not ended (ADR 0025 §6). `command` is the name it was
-// invoked by, `<name>:1` after cross-extension disambiguation.
+// An Extension Command that is still running (ADR 0025 §6). `command` is the name it was invoked by,
+// `<name>:1` after cross-extension disambiguation.
 export interface RunningExtensionCommand {
   readonly id: string;
   readonly extensionId: string;
   readonly command: string;
+  // The ids of the Agent Runs, Manual Compactions, Steers and Follow-ups that it started.
+  readonly startedIds?: readonly string[];
+  readonly cancelled?: true;
+}
+
+interface ExtensionCommandRun {
+  shown: RunningExtensionCommand;
+  readonly abort: AbortController;
+  readonly sending: Set<Promise<unknown>>;
 }
 
 export interface ControllerState {
@@ -227,7 +238,12 @@ export interface ControllerState {
   readonly compaction?: { readonly id: string; readonly startedAt: number };
   // While a Virtual Model picks the model of an accepted Coding Task, before its Agent Run opens.
   // `run.cancel` without a run id ends it.
-  readonly routing?: { readonly submissionId: string };
+  // `commandId` or `itemIds` names the Extension Command or the Follow-ups that it is for.
+  readonly routing?: {
+    readonly submissionId: string;
+    readonly commandId?: string;
+    readonly itemIds?: readonly string[];
+  };
   // While an Extension Reload runs, with the latest redacted Package progress (ADR 0030 §5.2).
   readonly reload?: { readonly progress?: string };
   // From the run's start until it settles.
@@ -361,6 +377,7 @@ type RunActive = { readonly code: "run_active" };
 type FollowUpsWaiting = { readonly code: "follow_ups_waiting"; readonly count: number };
 type Current = { readonly code: "current" };
 type EmptyText = { readonly code: "empty_text" };
+type RunBeforeUnsuccessful = { readonly code: "run_before_unsuccessful" };
 type Compacting = { readonly code: "compacting" };
 // A Virtual Model is picking the model of an accepted Coding Task (ADR 0011 §7.2).
 type RoutingActive = { readonly code: "routing_active" };
@@ -525,11 +542,18 @@ export interface ControllerActions {
     // and the reply carries its runId; during a run, the reply carries the queued item's id. An
     // Extension `input` hook or a Slash Command that handles the input short-circuits with
     // `handled: true` (and an optional `clientAction` for Client-local UI effects, ADR 0014 §2.3).
-    readonly args: { readonly text: string; readonly kind: QueuedKind };
+    // With `afterRunId`, the text starts no run and is not queued once that run, or one after it,
+    // has ended without success.
+    readonly args: {
+      readonly text: string;
+      readonly kind: QueuedKind;
+      readonly afterRunId?: string;
+    };
     readonly reply: Promise<
       ActionReply<
         SubmitOutcome,
         | EmptyText
+        | RunBeforeUnsuccessful
         | RunActive
         | RoutingActive
         | Compacting
@@ -592,7 +616,8 @@ export interface ControllerActions {
     // Command. Without it, stops whatever runs or is about to start: the Agent Run, a Virtual Model
     // that is picking, a Manual Compaction, the Extension Commands, and a Follow-up whose run is
     // being prepared or that starts next. `settled` when nothing was there to stop.
-    readonly args: { readonly runId?: string };
+    // With `commandId`, it aborts the signal of that Extension Command alone.
+    readonly args: { readonly runId?: string } | { readonly commandId: string };
     // `failed` when the cancel could not be dispatched, which Agent Core never causes.
     readonly reply: Promise<ActionReply<object, Settled | Failed | Stopping>>;
   };
@@ -782,7 +807,8 @@ export interface SessionController {
   // False when no run is active or the cancel was not accepted.
   cancelRunForExtension(): Promise<boolean>;
   // Resolves once the handler of the Extension Command `commandId`, which a `session.submit` reply
-  // named, has ended. It is not an Action: One-shot mode reads it for its exit code (ADR 0026 §5).
+  // named, has ended and what it sent has started. It is not an Action: One-shot mode reads it for
+  // its exit code (ADR 0026 §5).
   // Undefined for an id that this controller never issued, or one older than the last
   // COMMAND_ENDS_KEPT commands.
   extensionCommandEnd(commandId: string): Promise<ExtensionCommandEnd> | undefined;
@@ -795,6 +821,7 @@ export type ExtensionCommandEnd = "succeeded" | "failed" | "cancelled";
 // How many Extension Commands `extensionCommandEnd` still knows. One-shot mode asks about the one
 // command that its prompt started.
 export const COMMAND_ENDS_KEPT = 16;
+const RUN_ENDS_KEPT = 100;
 
 export type SessionNoticeInput = string | { readonly text: string; readonly tone?: ExtensionTone };
 
@@ -1295,8 +1322,9 @@ type Opening =
 interface Routing {
   readonly kind: "routing";
   readonly submissionId: string;
-  // How many Follow-ups the Coding Task was made of. They go back to the queue if none starts.
-  readonly followUps: number;
+  readonly commandId?: string;
+  // The Follow-ups that the Coding Task was made of. They go back to the queue if none starts.
+  readonly itemIds: readonly string[];
   readonly abort: AbortController;
   // Resolves once it is no longer the start under way.
   readonly ended: PromiseWithResolvers<void>;
@@ -1308,6 +1336,7 @@ interface AcceptedTask {
   readonly submissionId: string;
   readonly followUps?: readonly QueuedItem[];
   readonly extensionMessage?: StoredExtensionMessage;
+  readonly commandId?: string;
 }
 
 interface RunningCompaction {
@@ -1493,17 +1522,17 @@ export function createSessionController(options: SessionControllerOptions): Sess
   // Set by a `run.cancel` without a run id that aborts the start under way or the preparation
   // of a Follow-up's run, so the Follow-ups go back to wait as after a cancelled run.
   let startCancelled = false;
+  // The latest Agent Runs that ended, oldest first.
+  const runEnds: { readonly id: string; readonly succeeded: boolean }[] = [];
   // A `session.submit`, or an Extension's message that triggers a turn, waits before its run opens:
   // for the `input` hook, a Skill's expansion or the run's preparation (ADR 0025 §9). Meanwhile its
   // run is about to start, so the Session is not idle (ADR 0025 §5.8). A `run.cancel` without a
   // run id moves `submitCancels` on, and each such wait then opens no run.
   let preparingSubmits = 0;
   let submitCancels = 0;
-  // The Extension Commands whose handler has not ended, by id, in start order (ADR 0025 §6).
-  const runningCommands = new Map<
-    string,
-    { readonly shown: RunningExtensionCommand; readonly abort: AbortController }
-  >();
+  // The Extension Commands that are still running, by id, in start order (ADR 0025 §6).
+  const runningCommands = new Map<string, ExtensionCommandRun>();
+  const callingCommand = new AsyncLocalStorage<ExtensionCommandRun>();
   let commandCount = 0;
   // How the latest Extension Commands of this controller ended, by id, once their handlers end. Only
   // the last COMMAND_ENDS_KEPT are kept, so a long Session does not keep one for each command.
@@ -1549,7 +1578,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   let openingFollowUps = 0;
   const waitingFollowUps = (): number => queue.followUps() + openingFollowUps;
   // A switch cancels the routing first, which puts its Follow-ups back in the queue.
-  const switchedFollowUps = (): number => waitingFollowUps() + (routingNow()?.followUps ?? 0);
+  const switchedFollowUps = (): number => waitingFollowUps() + (routingNow()?.itemIds.length ?? 0);
   const MAX_SYSTEM_PROMPT_SYNC_ATTEMPTS = 8;
   let keybindings = options.keybindings;
   let keyTableRevision = 0;
@@ -1700,6 +1729,14 @@ export function createSessionController(options: SessionControllerOptions): Sess
     );
   }
 
+  function shownRouting({ submissionId, commandId, itemIds }: Routing) {
+    return {
+      submissionId,
+      ...(commandId === undefined ? {} : { commandId }),
+      ...(itemIds.length === 0 ? {} : { itemIds }),
+    };
+  }
+
   function state(): ControllerState {
     const routing = routingNow();
     const shownWaiting =
@@ -1750,7 +1787,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
       ...(compaction === undefined
         ? {}
         : { compaction: { id: compaction.id, startedAt: compaction.startedAt } }),
-      ...(routing === undefined ? {} : { routing: { submissionId: routing.submissionId } }),
+      ...(routing === undefined ? {} : { routing: shownRouting(routing) }),
       ...(activeReload === undefined
         ? {}
         : {
@@ -1838,7 +1875,11 @@ export function createSessionController(options: SessionControllerOptions): Sess
     publish({ type: "appended", entry: shown });
   }
 
-  const noticeEntry = (text: string, tone?: ExtensionTone): SessionLogEntry => {
+  const noticeEntry = (
+    text: string,
+    tone?: ExtensionTone,
+    about: Partial<Pick<SessionNotice, "commandId" | "refusedStart">> = {},
+  ): SessionLogEntry => {
     const code = noticeCodeOf(text);
     return {
       type: "session_notice",
@@ -1846,11 +1887,17 @@ export function createSessionController(options: SessionControllerOptions): Sess
       text,
       ...(tone === undefined ? {} : { tone }),
       ...(code === undefined ? {} : { code }),
+      ...about,
     };
   };
 
-  function notify(text: string, tone?: ExtensionTone): void {
-    append(noticeEntry(text, tone));
+  function notify(...notice: Parameters<typeof noticeEntry>): void {
+    append(noticeEntry(...notice));
+  }
+
+  function notifyRefusedStart(items: readonly QueuedItem[], message: string): void {
+    const refusedStart = { itemIds: items.map(({ id }) => id), message };
+    notify(followUpRefusedNotice(message, items.length), undefined, { refusedStart });
   }
 
   function stopSaving(reason: string): void {
@@ -2289,6 +2336,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
   function finish(current: ActiveRun, result: AgentResult | undefined): void {
     if (current.settled) return;
     current.settled = true;
+    runEnds.push({ id: current.id, succeeded: current.adopt && result?.outcome === "succeeded" });
+    if (runEnds.length > RUN_ENDS_KEPT) runEnds.shift();
     options.extensionUi?.clearWorkingMessage();
     cacheWarmer.onRunSettled();
     // Clear any pending Approval even when the event stream ended abnormally before `run_settled`,
@@ -2424,7 +2473,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
     const current: Routing = {
       kind: "routing",
       submissionId: task.submissionId,
-      followUps: task.followUps?.length ?? 0,
+      ...(task.commandId === undefined ? {} : { commandId: task.commandId }),
+      itemIds: task.followUps?.map(({ id }) => id) ?? [],
       abort: new AbortController(),
       ended: Promise.withResolvers<void>(),
     };
@@ -2499,7 +2549,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
       if (queue.followUps() > 0) waiting = "cancelled";
     } else if (followUps !== undefined) {
       restoreFollowUps(followUps);
-      notify(followUpRefusedNotice(message, followUps.length));
+      notifyRefusedStart(followUps, message);
     } else if (session.virtual && queue.editing() === undefined && queue.followUps() > 0) {
       // An edit that ended while the Virtual Model was picking a model moved nothing on.
       waiting ??= "failed";
@@ -2752,7 +2802,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
         restoreFollowUps(current.followUps);
         current.followUps = undefined;
       }
-      notify(followUpRefusedNotice(started.message, items.length));
+      notifyRefusedStart(items, started.message);
       publishState();
     });
   }
@@ -2792,7 +2842,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
         }
         if (!synced.ok) {
           restoreFollowUps(items);
-          notify(followUpRefusedNotice(synced.message, items.length));
+          notifyRefusedStart(items, synced.message);
           publishState();
           return;
         }
@@ -2812,7 +2862,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
           // Nothing moves the queue on after an Extension Reload, so the Follow-ups wait as after
           // a refused start, and the Session is idle again.
           restoreFollowUps(items);
-          notify(followUpRefusedNotice(RELOADED_DURING_SUBMIT, items.length));
+          notifyRefusedStart(items, RELOADED_DURING_SUBMIT);
           publishState();
           return;
         }
@@ -2837,8 +2887,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
   }
 
   // Starts an Extension Command's handler without waiting for it (ADR 0014 §3.6). The command counts
-  // as running until the handler ends, and the end reaches every Client: a failure as a Session
-  // notice, then a state without the command (ADR 0025 §6).
+  // as running until the handler ends and all that it sent has started, and the end reaches every
+  // Client: a failure as a Session notice, then a state without the command (ADR 0025 §6).
   function runExtensionCommand(
     command: Extract<SlashCommandLookup, { kind: "extension" }>,
   ): string {
@@ -2852,31 +2902,37 @@ export function createSessionController(options: SessionControllerOptions): Sess
       ...(active === undefined ? {} : { runId: active.id }),
       signal: abort.signal,
     };
-    runningCommands.set(id, {
+    const running: ExtensionCommandRun = {
       shown: { id, extensionId: command.extensionId, command: command.name },
       abort,
-    });
+      sending: new Set(),
+    };
+    runningCommands.set(id, running);
     publishState();
     const ended = Promise.resolve()
-      .then(() => options.extensions?.dispatchCommand?.(invocation))
+      .then(() =>
+        callingCommand.run(running, () => options.extensions?.dispatchCommand?.(invocation)),
+      )
       .then(
         (end): ExtensionCommandEnd => {
           // A command that the person cancelled did not fail. Otherwise this is the same row as
           // the Extension diagnostic that the TUI showed before.
           if (end?.ok !== false) return "succeeded";
           if (abort.signal.aborted) return "cancelled";
-          notify(`[${invocation.extensionId}] ${end.message}`);
+          notify(`[${invocation.extensionId}] ${end.message}`, undefined, { commandId: id });
           return "failed";
         },
         (error: unknown): ExtensionCommandEnd => {
           notify(
             `Extension "${invocation.extensionId}" command "/${invocation.invokedName}" failed: ${messageOf(error)}`,
             "error",
+            { commandId: id },
           );
           return "failed";
         },
       )
-      .finally(() => {
+      .finally(async () => {
+        while (running.sending.size > 0) await Promise.allSettled(running.sending);
         runningCommands.delete(id);
         publishState();
       });
@@ -2888,11 +2944,35 @@ export function createSessionController(options: SessionControllerOptions): Sess
     return id;
   }
 
-  // Aborts the signal of every running Extension Command. Each still counts as running until its
-  // handler ends.
-  function abortCommands(): boolean {
-    for (const { abort } of runningCommands.values()) abort.abort();
-    return runningCommands.size > 0;
+  // Each still counts as running until its handler ends and what it sent has started.
+  function abortCommands(commands = [...runningCommands.values()]): boolean {
+    const cancelled = commands.filter(({ abort }) => !abort.signal.aborted);
+    for (const command of cancelled) {
+      command.shown = { ...command.shown, cancelled: true };
+      command.abort.abort();
+    }
+    if (cancelled.length > 0) publishState();
+    return commands.length > 0;
+  }
+
+  // Keeps the Extension Command that calls running until what it sends has started.
+  function sendFromCommand(
+    send: (
+      onStarted: (startedId: string) => void,
+      commandId: string | undefined,
+    ) => Promise<ExtensionCommandActionResult>,
+  ): Promise<ExtensionCommandActionResult> {
+    const command = callingCommand.getStore();
+    const sent = send((startedId) => {
+      if (command === undefined || !runningCommands.has(command.shown.id)) return;
+      const { startedIds = [] } = command.shown;
+      command.shown = { ...command.shown, startedIds: [...startedIds, startedId] };
+      publishState();
+    }, command?.shown.id);
+    command?.sending.add(sent);
+    const settled = () => command?.sending.delete(sent);
+    sent.then(settled, settled);
+    return sent;
   }
 
   // `text` is given while it can still be a Slash Command. Compaction permits exports and diagnostics.
@@ -3107,8 +3187,13 @@ export function createSessionController(options: SessionControllerOptions): Sess
     }
   }
 
+  function isAfterFailure(runId: string | undefined): boolean {
+    const index = runEnds.findIndex(({ id }) => id === runId);
+    return index !== -1 && runEnds.slice(index).some(({ succeeded }) => !succeeded);
+  }
+
   async function submitPrepared(
-    { text, kind }: ControllerActions["session.submit"]["args"],
+    { text, kind, afterRunId }: ControllerActions["session.submit"]["args"],
     preparing: ReturnType<typeof beginPreparing>,
   ): HandlerReply<"session.submit"> {
     let effectiveText = text;
@@ -3207,6 +3292,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
         if (effectiveText.trim() === "") return refused("empty_text");
       }
     }
+    if (isAfterFailure(afterRunId)) return refused("run_before_unsuccessful");
     if (active !== undefined) {
       const itemId = queue.enqueue(kind, effectiveText);
       if (itemId === undefined) return refused("empty_text");
@@ -3226,6 +3312,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
       if (expectedSession !== sessionGeneration) return failed(SWITCH_UNDER_WAY);
       if (expectedReload !== reloadGeneration) return failed(RELOADED_DURING_SUBMIT);
       if (!synced.ok) return failed(synced.message);
+      if (isAfterFailure(afterRunId)) return refused("run_before_unsuccessful");
       if (active !== undefined) {
         const itemId = queue.enqueue(kind, effectiveText);
         if (itemId === undefined) return refused("empty_text");
@@ -3258,12 +3345,16 @@ export function createSessionController(options: SessionControllerOptions): Sess
     return active !== undefined && active.id === runId && !active.settled ? active : undefined;
   }
 
-  async function cancel({
-    runId,
-  }: ControllerActions["run.cancel"]["args"]): HandlerReply<"run.cancel"> {
+  async function cancel(args: ControllerActions["run.cancel"]["args"]): HandlerReply<"run.cancel"> {
     if (stopping) return refused("stopping");
-    if (runId === undefined) return cancelEverything();
-    const current = named(runId);
+    if ("commandId" in args) {
+      const command = runningCommands.get(args.commandId);
+      if (command === undefined) return refused("settled");
+      abortCommands([command]);
+      return ok;
+    }
+    if (args.runId === undefined) return cancelEverything();
+    const current = named(args.runId);
     // A cancel for a run that has settled changes nothing (ADR 0009 §3.9).
     if (current === undefined) return refused("settled");
     // A command that started this run would otherwise start the next one (ADR 0025 §6).
@@ -4565,9 +4656,12 @@ export function createSessionController(options: SessionControllerOptions): Sess
   async function commandCompact(focus?: string): Promise<ExtensionCommandActionResult> {
     const blocked = commandIdleGuard();
     if (blocked !== undefined) return blocked;
-    const reply = await compactSession(focus === undefined ? {} : { focus });
-    if (reply.ok) return { ok: true };
-    return toCommandActionFailure(reply.reason);
+    return sendFromCommand(async (onStarted) => {
+      const reply = await compactSession(focus === undefined ? {} : { focus });
+      if (!reply.ok) return toCommandActionFailure(reply.reason);
+      onStarted(reply.compactionId);
+      return { ok: true };
+    });
   }
 
   async function commandReload(): Promise<ExtensionCommandActionResult> {
@@ -4578,29 +4672,36 @@ export function createSessionController(options: SessionControllerOptions): Sess
     return toCommandActionFailure(reply.reason);
   }
 
-  async function submitNonReentrantTurn(
+  function submitNonReentrantTurn(
     text: string,
     deliverAs: QueuedKind,
     extensionMessage?: StoredExtensionMessage,
   ): Promise<ExtensionCommandActionResult> {
-    // Refused before the system prompt is synced, which can write to the Session file.
-    if (active === undefined && session.model === undefined) {
-      return { ok: false, code: "failed", message: NO_MODEL_SELECTED };
-    }
-    const preparing = beginPreparing();
-    try {
-      return await submitPreparedTurn(text, deliverAs, preparing, extensionMessage);
-    } finally {
-      preparing.end();
-      publishIdleChange();
-    }
+    return sendFromCommand(async (onStarted, commandId) => {
+      // Refused before the system prompt is synced, which can write to the Session file.
+      if (active === undefined && session.model === undefined) {
+        return { ok: false, code: "failed", message: NO_MODEL_SELECTED };
+      }
+      const preparing = beginPreparing();
+      try {
+        const origin = {
+          ...(commandId === undefined ? {} : { commandId }),
+          ...(extensionMessage === undefined ? {} : { extensionMessage }),
+        };
+        return await submitPreparedTurn(text, deliverAs, preparing, onStarted, origin);
+      } finally {
+        preparing.end();
+        publishIdleChange();
+      }
+    });
   }
 
   async function submitPreparedTurn(
     text: string,
     deliverAs: QueuedKind,
     preparing: ReturnType<typeof beginPreparing>,
-    extensionMessage?: StoredExtensionMessage,
+    onStarted: (startedId: string) => void,
+    origin: Pick<AcceptedTask, "commandId" | "extensionMessage">,
   ): Promise<ExtensionCommandActionResult> {
     if (active === undefined && runNeedsPreparing()) {
       const expectedSession = sessionGeneration;
@@ -4620,17 +4721,19 @@ export function createSessionController(options: SessionControllerOptions): Sess
       if (!synced.ok) return { ok: false, code: "failed", message: redact(synced.message) };
     }
     if (active !== undefined) {
-      const itemId = queue.enqueue(deliverAs, text, extensionMessage);
+      const itemId = queue.enqueue(deliverAs, text, origin.extensionMessage);
       if (itemId === undefined) return { ok: false, code: "empty_text" };
       publishState();
+      onStarted(itemId);
       return { ok: true };
     }
     const started = await startTask({
       text,
       submissionId: acceptTask(text),
-      ...(extensionMessage === undefined ? {} : { extensionMessage }),
+      ...origin,
     });
     if (!started.ok) return { ok: false, code: "failed", message: redact(started.message) };
+    onStarted(started.runId);
     return { ok: true };
   }
 

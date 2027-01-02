@@ -2,15 +2,11 @@ import { existsSync } from "node:fs";
 import { type StartSessionOptions, startSession } from "@coding-agent/coding-agent/sdk";
 
 const [options = "{}", pidFile = "", ending] = process.argv.slice(2);
-const session = await startSession(JSON.parse(options) as StartSessionOptions);
-await session.request("session.submit", { text: "Keep busy", kind: "followUp" });
-while (session.state.run?.approval === undefined) await Bun.sleep(25);
-const { id: runId, approval } = session.state.run;
-await session.request("run.resolveApproval", {
-  runId,
-  approvalId: approval.approvalId,
-  decision: "allow",
+const session = await startSession({
+  ...(JSON.parse(options) as StartSessionOptions),
+  onApproval: () => "allow",
 });
+await session.request("session.submit", { text: "Keep busy", kind: "followUp" });
 while (!existsSync(pidFile)) await Bun.sleep(25);
 console.log(session.id);
 if (ending === "stay") setInterval(() => undefined, 1_000);

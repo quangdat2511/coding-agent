@@ -2400,6 +2400,24 @@
         },
         "code": {
           "$ref": "#/definitions/NoticeCode"
+        },
+        "commandId": {
+          "type": "string"
+        },
+        "refusedStart": {
+          "type": "object",
+          "properties": {
+            "itemIds": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": ["itemIds", "message"]
         }
       },
       "required": ["type", "id", "text"]
@@ -2691,6 +2709,15 @@
           "properties": {
             "submissionId": {
               "type": "string"
+            },
+            "commandId": {
+              "type": "string"
+            },
+            "itemIds": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             }
           },
           "required": ["submissionId"]
@@ -2916,6 +2943,16 @@
         },
         "command": {
           "type": "string"
+        },
+        "startedIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "cancelled": {
+          "type": "boolean",
+          "const": true
         }
       },
       "required": ["id", "extensionId", "command"]
@@ -3998,6 +4035,16 @@
                 "code": {
                   "type": "string",
                   "const": "empty_text"
+                }
+              },
+              "required": ["code"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "const": "run_before_unsuccessful"
                 }
               },
               "required": ["code"]

@@ -456,6 +456,24 @@ On 2026-12-30, [Wayfinder: Stage 6 Group 2, Package manager](https://datn-fit-hc
 - **Exposed Actions** (§5.6): adds `packages.list` and `extensions.cancelReload` to the `Exposed`
   Actions table. See ADR 0030 §§5.1, 5.2.
 
+On 2027-01-02, [CDA-590](https://datn-fit-hcmus.atlassian.net/browse/CDA-590) amended this record:
+
+- **Extension Commands** (§6): a program can follow a command that it sent to its end.
+  - In `extensionCommands`, `startedIds` has the ids of the runs, Manual Compactions, Steers and
+    Follow-ups that the command started, and `cancelled` says that its signal was aborted. A command
+    counts as running until all that it sent has started, also when its handler did not wait.
+  - The Session notice of a command that failed has its `commandId`.
+  - `run.cancel` takes a `commandId` instead of a `runId`, and aborts that command alone.
+- **Prompts behind a run** (§6): `session.submit` takes an `afterRunId`. Once that run, or one after
+  it, has ended without success, a prompt that would start a run or wait in the Prompt Queue is
+  refused with `run_before_unsuccessful`. A program cannot know of such an end in time, for example
+  while an `input` hook still runs. The agent knows the last 100 runs of its process, and an
+  `afterRunId` that it does not know refuses nothing.
+- **Virtual Models** (§6): `routing` in the state has the `commandId` of the Extension Command or the
+  `itemIds` of the Follow-ups that the model is picked for, and neither for a `session.submit`.
+- **Follow-ups that cannot start** (§6): their Session notice has `refusedStart`, with the `itemIds` of
+  the Follow-ups and the `message` of the refusal, so that a program can tell whose start it was.
+
 ## Considered options
 
 - **Several Sessions in one process**, as the servers of Codex and OpenCode do. Two loads of one
