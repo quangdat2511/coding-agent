@@ -7,6 +7,7 @@ import { BUILD_INFO } from "./build-info.ts";
 import type { ParseCommandLineResult } from "./command-line.ts";
 import { type Redact, sanitizeStage3, withoutControls } from "./diagnostics.ts";
 import { createOwnerOnlyFile } from "./files.ts";
+import type { PackagesSubcommand } from "./packages-args.ts";
 import { shownPath } from "./session-lock.ts";
 
 type Command =
@@ -23,8 +24,6 @@ const ENTRY_MODES: Readonly<Partial<Record<Command, string>>> = {
   "one-shot": "one-shot",
 };
 
-export type PackageAction = "install" | "remove" | "update" | "list";
-
 export interface CrashContextFlags {
   readonly profile?: "terminalbench" | "default";
   readonly approvalPolicy?: "ask" | "auto-approve";
@@ -38,7 +37,7 @@ export interface CrashContext {
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly redact: Redact;
   command?: Command;
-  packageAction?: PackageAction;
+  packageAction?: PackagesSubcommand;
   flags?: CrashContextFlags;
 }
 

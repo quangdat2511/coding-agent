@@ -375,7 +375,11 @@ export class PackageManager {
 
   async #runGit(options: Parameters<typeof runGit>[0]): Promise<PackageRunResult> {
     const result = await runGit(options);
-    this.#gitAvailable = result.errorCode !== "git_not_found";
+    if (result.errorCode === "git_not_found") {
+      this.#gitAvailable = false;
+    } else if (result.ok || result.errorCode === "non_zero_exit") {
+      this.#gitAvailable = true;
+    }
     return result;
   }
 

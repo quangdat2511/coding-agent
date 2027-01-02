@@ -11,6 +11,7 @@ import { readCredentialsFile } from "./credentials-file.ts";
 import {
   createAddOnlyRedactor,
   diagnostic,
+  PUBLIC_GIT_HOSTS,
   type Redact,
   redactPackageIdentity,
   sanitizeStage3,
@@ -20,7 +21,12 @@ import { createOwnerOnlyFile } from "./files.ts";
 import { readKeybindingsFile } from "./keybindings-file.ts";
 import { readMcpAuthStore } from "./mcp/auth-store.ts";
 import { type ModelsFileResult, readModelsFile } from "./models-file.ts";
-import { type PackageScope, parsePackageSource } from "./packages/source.ts";
+import type { PackageResolveSummary, RepositoryTrustStatus } from "./packages/manager.ts";
+import type {
+  PackageInventoryDebugEntry,
+  PackagesDebugSnapshot,
+} from "./packages/session-packages.ts";
+import { parsePackageSource } from "./packages/source.ts";
 import {
   type DiagnosticStoreSnapshot,
   fromKeybindingsFileNotice,
@@ -121,47 +127,7 @@ export interface SettingsInput {
   readonly repoRaw?: Readonly<SettingsObject>;
 }
 
-export type BugReportRepositoryTrustStatus = "trusted" | "untrusted" | "none";
-
-export interface PackageInventoryDebugEntry {
-  readonly canonicalIdentity: string;
-  readonly scope: PackageScope;
-  readonly sourceType: "npm" | "git" | "local";
-  readonly status:
-    | "installed"
-    | "missing"
-    | "filtered"
-    | "delta"
-    | "pinned"
-    | "untrusted"
-    | "failed";
-  readonly pinned: boolean;
-  readonly filtered: boolean;
-  readonly counts: {
-    readonly extensions: number;
-    readonly skills: number;
-    readonly prompts: number;
-  };
-}
-
-export interface PackageLastResolveSummary {
-  readonly phase: "startup" | "reload";
-  readonly attempted: number;
-  readonly installed: number;
-  readonly skippedOffline: number;
-  readonly skippedUntrusted: number;
-  readonly failed: number;
-  readonly cancelled: boolean;
-  readonly durationMs: number;
-}
-
-export interface PackagesDebugSnapshot {
-  readonly repositoryTrust: BugReportRepositoryTrustStatus;
-  readonly offline: boolean;
-  readonly gitAvailable: boolean | "unknown";
-  readonly inventory: readonly PackageInventoryDebugEntry[];
-  readonly lastResolve: PackageLastResolveSummary;
-}
+export type { PackageInventoryDebugEntry, PackagesDebugSnapshot };
 
 interface DiagnosticFileOptions {
   readonly home: string;
@@ -184,7 +150,7 @@ export interface WriteDebugLogOptions extends DiagnosticFileOptions {
 }
 
 export interface StandalonePackagesSummary {
-  readonly repositoryTrust: BugReportRepositoryTrustStatus;
+  readonly repositoryTrust: RepositoryTrustStatus;
   readonly offline: boolean;
   readonly configuredCounts: {
     readonly byScope: {
@@ -260,6 +226,38 @@ function repositoryScrubber(name: string): Redact {
   return (text) => text.replace(pattern, "<REPO>");
 }
 
+const FREE_TEXT_GIT_IDENTITY_PATTERN = /\bgit:(?!\/\/)([^\s'",;)}\]]+\/[^\s'",;)}\]]+)/g;
+const GIT_PACKAGE_STORE_PATH_PATTERN =
+  /((?:<CODING_AGENT_HOME>|<REPO>(?:[\\/]\.coding-agent)?)[\\/]packages[\\/]git[\\/])([^\\/\s'",;)}\]]+)([\\/])([^\\/\s'",;)}\]]+)([\\/])([^\\/\s'",;)}\]]+)/g;
+
+function scrubPrivateGitIdentitiesAndStorePaths(text: string): string {
+  const afterIdentities = text.replace(FREE_TEXT_GIT_IDENTITY_PATTERN, (match) => {
+    const trailing = match.match(/[.,;:!?]+$/)?.[0] ?? "";
+    const identity = trailing ? match.slice(0, -trailing.length) : match;
+    if (!identity.includes("/")) return match;
+    return `${redactPackageIdentity(identity, { tier: "bugReport" })}${trailing}`;
+  });
+  return afterIdentities.replace(
+    GIT_PACKAGE_STORE_PATH_PATTERN,
+    (
+      match,
+      prefix: string,
+      host: string,
+      sep1: string,
+      owner: string,
+      _sep2: string,
+      repo: string,
+    ) => {
+      if (PUBLIC_GIT_HOSTS.has(host.toLowerCase())) return match;
+      const redacted = redactPackageIdentity(`git:${host}/${owner}/${repo}`, {
+        tier: "bugReport",
+      });
+      const suffix = redacted.startsWith("git:") ? redacted.slice("git:".length) : redacted;
+      return `${prefix}${suffix.replaceAll("/", sep1)}`;
+    },
+  );
+}
+
 function buildSanitizer(options: PrivacyOptions): Redact {
   const { home, repoRoot, redact, stripIdentifiers, platform } = options;
   const sanitize = diagnosticSanitizer({ home, repoRoot, redact }, platform);
@@ -276,6 +274,7 @@ function buildSanitizer(options: PrivacyOptions): Redact {
   return (input: string): string => {
     let clean = sanitize(stripIdentifiers ? sanitizeStage3(input, { bugReport: true }) : input);
     if (stripIdentifiers) {
+      clean = scrubPrivateGitIdentitiesAndStorePaths(clean);
       if (userPathPattern !== undefined) clean = clean.replace(userPathPattern, "$1<USER>");
       clean = clean.replace(/([\\/]+(?:Users|home)[\\/]+)[^\\/\s]+/gi, "$1<USER>");
       if (stripRepo) clean = stripRepo(clean);
@@ -285,11 +284,11 @@ function buildSanitizer(options: PrivacyOptions): Redact {
   };
 }
 
-function buildBugReportPackageIdRedactor(
+function buildBugReportIdentityRedactor(
   options: PrivacyOptions,
   clean: Redact,
 ): (value: string) => string {
-  const redactIdentity = (identity: string): string =>
+  const redactCanonical = (identity: string): string =>
     clean(
       redactPackageIdentity(identity, {
         tier: "bugReport",
@@ -302,7 +301,7 @@ function buildBugReportPackageIdRedactor(
     const prefix = value.startsWith("package:") ? "package:" : "";
     const body = prefix ? value.slice(prefix.length) : value;
     if (body.startsWith("npm:") || body.startsWith("git:") || body.startsWith("local:")) {
-      return `${prefix}${redactIdentity(body)}`;
+      return `${prefix}${redactCanonical(body)}`;
     }
     return clean(value);
   };
@@ -310,10 +309,10 @@ function buildBugReportPackageIdRedactor(
 
 function mapPackageInventoryEntry(
   entry: PackageInventoryDebugEntry,
-  redactId: (identity: string) => string,
+  redactIdentity: (identity: string) => string,
 ): PackageInventoryDebugEntry {
   return {
-    canonicalIdentity: redactId(entry.canonicalIdentity),
+    canonicalIdentity: redactIdentity(entry.canonicalIdentity),
     scope: entry.scope,
     sourceType: entry.sourceType,
     status: entry.status,
@@ -327,7 +326,7 @@ function mapPackageInventoryEntry(
   };
 }
 
-function clonePackageLastResolve(summary: PackageLastResolveSummary): PackageLastResolveSummary {
+function clonePackageLastResolve(summary: PackageResolveSummary): PackageResolveSummary {
   return {
     phase: summary.phase,
     attempted: summary.attempted,
@@ -517,7 +516,7 @@ function sanitizeDiagnosticForDebug(diag: ResourceDiagnostic, clean: Redact) {
 function sanitizeDiagnosticForBugReport(
   diag: ResourceDiagnostic,
   clean: Redact,
-  redactPackageId: (value: string) => string,
+  redactIdentity: (value: string) => string,
 ) {
   const omitPackageStderr =
     diag.subsystem === "package" && (diag.tool !== undefined || diag.exitCode !== undefined);
@@ -536,18 +535,18 @@ function sanitizeDiagnosticForBugReport(
   if (diag.code !== undefined) base.code = clean(diag.code);
   if (diag.tool !== undefined) base.tool = diag.tool;
   if (diag.exitCode !== undefined) base.exitCode = diag.exitCode;
-  if (diag.source !== undefined) base.source = redactPackageId(diag.source);
-  if (diag.origin !== undefined) base.origin = redactPackageId(diag.origin);
+  if (diag.source !== undefined) base.source = redactIdentity(diag.source);
+  if (diag.origin !== undefined) base.origin = redactIdentity(diag.origin);
   if (diag.fatal !== undefined) base.fatal = diag.fatal;
   if (diag.collision !== undefined) {
     const collision = {
       ...diag.collision,
       ...(diag.collision.winnerSource === undefined
         ? {}
-        : { winnerSource: redactPackageId(diag.collision.winnerSource) }),
+        : { winnerSource: redactIdentity(diag.collision.winnerSource) }),
       ...(diag.collision.loserSource === undefined
         ? {}
-        : { loserSource: redactPackageId(diag.collision.loserSource) }),
+        : { loserSource: redactIdentity(diag.collision.loserSource) }),
     };
     base.collision = sanitizeJsonValue(collision, clean);
   }
@@ -903,7 +902,7 @@ export async function writeDebugLog(options: WriteDebugLogOptions): Promise<Debu
             : { activeTracePath: clean(options.telemetry.activeTracePath) }),
         };
 
-  const redactLocalPackageId = (identity: string): string =>
+  const redactLocalIdentity = (identity: string): string =>
     clean(
       redactPackageIdentity(identity, {
         tier: "local",
@@ -920,7 +919,7 @@ export async function writeDebugLog(options: WriteDebugLogOptions): Promise<Debu
           offline: options.packages.offline,
           gitAvailable: options.packages.gitAvailable,
           inventory: options.packages.inventory.map((entry) =>
-            mapPackageInventoryEntry(entry, redactLocalPackageId),
+            mapPackageInventoryEntry(entry, redactLocalIdentity),
           ),
           lastResolve: clonePackageLastResolve(options.packages.lastResolve),
         };
@@ -975,12 +974,12 @@ export async function writeDebugLog(options: WriteDebugLogOptions): Promise<Debu
 
 interface BugReportRuntimePackagesSection {
   readonly kind: "runtime";
-  readonly repositoryTrust: BugReportRepositoryTrustStatus;
+  readonly repositoryTrust: RepositoryTrustStatus;
   readonly offline: boolean;
   readonly countsByScope: Readonly<Record<string, number>>;
   readonly countsBySourceType: Readonly<Record<string, number>>;
   readonly countsByStatus: Readonly<Record<string, number>>;
-  readonly lastResolve: PackageLastResolveSummary;
+  readonly lastResolve: PackageResolveSummary;
   readonly omittedCount: number;
   readonly inventory: readonly PackageInventoryDebugEntry[];
 }
@@ -995,7 +994,7 @@ type BugReportPackagesSection =
 
 function buildBugReportPackagesSection(
   packages: PackagesDebugSnapshot,
-  redactPackageId: (value: string) => string,
+  redactIdentity: (value: string) => string,
 ): BugReportRuntimePackagesSection {
   const countsByScope: Record<string, number> = {};
   const countsBySourceType: Record<string, number> = {};
@@ -1015,7 +1014,7 @@ function buildBugReportPackagesSection(
     countsByStatus,
     lastResolve: clonePackageLastResolve(packages.lastResolve),
     omittedCount: Math.max(0, packages.inventory.length - kept.length),
-    inventory: kept.map((entry) => mapPackageInventoryEntry(entry, redactPackageId)),
+    inventory: kept.map((entry) => mapPackageInventoryEntry(entry, redactIdentity)),
   };
 }
 
@@ -1231,7 +1230,7 @@ export async function writeBugReport(
     platform,
   };
   const clean = buildSanitizer(privacy);
-  const redactPackageId = buildBugReportPackageIdRedactor(privacy, clean);
+  const redactIdentity = buildBugReportIdentityRedactor(privacy, clean);
 
   const nonInfoSorted = sortDiagnosticsByPriority(
     [...options.diagnostics.resourceDiagnostics, ...options.diagnostics.runtimeDiagnostics].filter(
@@ -1240,16 +1239,14 @@ export async function writeBugReport(
   );
   const capped = nonInfoSorted.slice(0, BUG_REPORT_MAX_DIAGNOSTICS);
   const baseOmitted = nonInfoSorted.length - capped.length;
-  const entries = capped.map((diag) =>
-    sanitizeDiagnosticForBugReport(diag, clean, redactPackageId),
-  );
+  const entries = capped.map((diag) => sanitizeDiagnosticForBugReport(diag, clean, redactIdentity));
 
   const runtime = runtimeInfo(options.entryPoint, platform);
   const terminal = terminalInfo(options.env, clean);
   const effectiveSettings = buildEffectiveSettingsSection(options.settings, clean);
   const packagesSection: BugReportPackagesSection | undefined =
     options.packages !== undefined
-      ? buildBugReportPackagesSection(options.packages, redactPackageId)
+      ? buildBugReportPackagesSection(options.packages, redactIdentity)
       : options.standalonePackages !== undefined
         ? { kind: "standalone", ...options.standalonePackages }
         : undefined;
@@ -1501,6 +1498,9 @@ export async function runStandaloneBugReport(
       if (parsed.ok) bySourceType[parsed.source.kind] += 1;
     }
     standalonePackages = {
+      // Standalone bug-report intentionally does not inspect an untrusted Repository Settings File
+      // (ADR 0022 §8.3), so any untrusted repo settings file reports "untrusted" rather than
+      // probing whether it declares `packages`.
       repositoryTrust: snapshot.repoFile.trusted
         ? "trusted"
         : snapshot.repoFile.exists

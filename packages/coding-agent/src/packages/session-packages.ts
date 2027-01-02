@@ -1,15 +1,39 @@
 import type { ChildProcessLauncher } from "@coding-agent/tools";
-import type { PackagesDebugSnapshot } from "../bug-report.ts";
 import { messageOf, type Redact } from "../diagnostics.ts";
 import { fromPackageDiagnostic, type ResourceDiagnosticInput } from "../resource-diagnostics.ts";
 import type { SettingsManager } from "../settings/manager.ts";
 import type { ProjectTrust } from "../trust/project-trust.ts";
 import {
+  type ListedPackageStatus,
   PackageManager,
   type PackageProgressHandler,
+  type PackageResolveSummary,
   type RepositoryTrustStatus,
   type ResolvedPackages,
 } from "./manager.ts";
+import type { PackageScope } from "./source.ts";
+
+export interface PackageInventoryDebugEntry {
+  readonly canonicalIdentity: string;
+  readonly scope: PackageScope;
+  readonly sourceType: "npm" | "git" | "local";
+  readonly status: ListedPackageStatus;
+  readonly pinned: boolean;
+  readonly filtered: boolean;
+  readonly counts: {
+    readonly extensions: number;
+    readonly skills: number;
+    readonly prompts: number;
+  };
+}
+
+export interface PackagesDebugSnapshot {
+  readonly repositoryTrust: RepositoryTrustStatus;
+  readonly offline: boolean;
+  readonly gitAvailable: boolean | "unknown";
+  readonly inventory: readonly PackageInventoryDebugEntry[];
+  readonly lastResolve: PackageResolveSummary;
+}
 
 // The Packages of one Session (ADR 0030 §4.1): `PackageManager.resolve()` runs once at startup and
 // once per `/reload`, and Extensions, Skills and Prompt Templates all read that one snapshot.

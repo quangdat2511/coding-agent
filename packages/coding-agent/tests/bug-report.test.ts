@@ -14,6 +14,7 @@ import {
 import { realpath } from "node:fs/promises";
 import { hostname, tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
+import type { ChildProcess, ChildProcessLauncher } from "@coding-agent/tools";
 import {
   BUG_REPORT_MAX_BYTES,
   BUG_REPORT_MAX_DIAGNOSTICS,
@@ -28,6 +29,7 @@ import {
 import { parseCommandLine } from "../src/command-line.ts";
 import { createAddOnlyRedactor } from "../src/diagnostics.ts";
 import { mcpAuthStorePath, updateMcpAuthEntry } from "../src/mcp/auth-store.ts";
+import { PackageManager } from "../src/packages/manager.ts";
 import type { DiagnosticStoreSnapshot, ResourceDiagnostic } from "../src/resource-diagnostics.ts";
 import { createSessionController } from "../src/session-controller.ts";
 import { sessionsFolder } from "../src/sessions-folder.ts";
@@ -1215,5 +1217,187 @@ describe("Package Manager coverage: standalone coding-agent bug-report", () => {
     expect(trustedMd).toContain('Configured counts by source type: {"npm":2,"git":2,"local":1}');
     expect(trustedMd).not.toContain("@acme/repo-one");
     expect(trustedMd).not.toContain("repo-two");
+  });
+
+  it("redacts private Git hosts in Bug Report diagnostic message, path, winnerPath, and loserPath", async () => {
+    const home = makeTempDir("pkg-br-leak-home-");
+    const repoRoot = makeTempDir("pkg-br-leak-repo-");
+    const cwd = makeTempDir("pkg-br-leak-cwd-");
+    const privateGlobalSkill = join(
+      home,
+      "packages",
+      "git",
+      "git.corp.internal",
+      "team",
+      "secret-repo",
+      "skills",
+      "a",
+      "SKILL.md",
+    );
+    const privateRepoSkill = join(
+      repoRoot,
+      ".coding-agent",
+      "packages",
+      "git",
+      "git.corp.internal",
+      "team",
+      "secret-repo",
+      "skills",
+      "a",
+      "SKILL.md",
+    );
+    const publicGlobalSkill = join(
+      home,
+      "packages",
+      "git",
+      "github.com",
+      "open",
+      "public-tool",
+      "skills",
+      "a",
+      "SKILL.md",
+    );
+
+    const diagnostics: DiagnosticStoreSnapshot = {
+      ...emptyDiagnostics(),
+      resourceDiagnostics: [
+        makeDiag({
+          id: "pkg-offline-1",
+          severity: "warning",
+          phase: "startup",
+          subsystem: "package",
+          code: "offline_missing",
+          origin: "git:git.corp.internal/team/secret-repo",
+          message:
+            "Package git:git.corp.internal/team/secret-repo is missing and cannot be auto-installed in offline mode.",
+        }),
+        makeDiag({
+          id: "pkg-col-path-1",
+          severity: "warning",
+          phase: "startup",
+          subsystem: "skill",
+          code: "skill_collision",
+          path: privateGlobalSkill,
+          message: `Duplicate skill at ${privateGlobalSkill}`,
+          collision: {
+            resourceType: "skill",
+            name: "a",
+            winnerPath: privateRepoSkill,
+            loserPath: privateGlobalSkill,
+            winnerSource: "package:git:git.corp.internal/team/secret-repo",
+            loserSource: "package:git:git.corp.internal/team/secret-repo",
+            resolution: "skipped",
+          },
+        }),
+        makeDiag({
+          id: "pkg-col-public-1",
+          severity: "warning",
+          phase: "startup",
+          subsystem: "skill",
+          code: "skill_collision",
+          path: publicGlobalSkill,
+          message: `Public skill at ${publicGlobalSkill}`,
+        }),
+      ],
+    };
+
+    const result = await writeBugReport({
+      home,
+      repoRoot,
+      cwd,
+      outputPath: "private-git-leak.md",
+      env: {},
+      redact: (text) => text,
+      entryPoint: "tui:/bug-report",
+      diagnostics,
+    });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error("write failed");
+    const md = readFileSync(result.path, "utf8");
+    expect(md).not.toContain("git.corp.internal");
+    expect(md).not.toContain("secret-repo");
+    expect(md).toMatch(
+      /Package git:<redacted-host>\/[0-9a-f]{8} is missing and cannot be auto-installed in offline mode\./,
+    );
+    expect(md).toMatch(/<CODING_AGENT_HOME>(\\\\|\/)packages(\\\\|\/)git(\\\\|\/)<redacted-host>/);
+    expect(md).toMatch(
+      /<REPO>(\\\\|\/)\.coding-agent(\\\\|\/)packages(\\\\|\/)git(\\\\|\/)<redacted-host>/,
+    );
+    expect(md).toContain("github.com");
+    expect(md).toContain("public-tool");
+  });
+
+  it("keeps PackageManager.gitAvailable unknown on spawn_failed and aborted, sets false on git_not_found, and true on exit", async () => {
+    const home = makeTempDir("pkg-gitavail-home-");
+    const repoRoot = makeTempDir("pkg-gitavail-repo-");
+    writeFileSync(
+      join(home, "settings.json"),
+      JSON.stringify({ packages: ["git:github.com/org/demo"] }),
+    );
+    const settings = await SettingsManager.create({ home, repoRoot, env: {} });
+
+    let mode: "eacces" | "aborted" | "enoent" | "nonzero" = "eacces";
+    const launcher: ChildProcessLauncher = {
+      launch: () => {
+        if (mode === "eacces") {
+          const err = Object.assign(new Error("permission denied"), { code: "EACCES" });
+          throw err;
+        }
+        if (mode === "enoent") {
+          const err = Object.assign(new Error("not found"), { code: "ENOENT" });
+          throw err;
+        }
+        return {
+          pid: 12345,
+          stdin: undefined,
+          stdout: new ReadableStream({
+            start(controller) {
+              controller.close();
+            },
+          }),
+          stderr: new ReadableStream({
+            start(controller) {
+              controller.close();
+            },
+          }),
+          exited: Promise.resolve(128),
+          kill: () => {},
+        } as unknown as ChildProcess;
+      },
+      terminateAll: () => {},
+    };
+
+    const pm = new PackageManager({
+      codingAgentHome: home,
+      repoRoot,
+      launcher,
+      settings,
+      isRepositoryTrusted: () => false,
+      env: {},
+    });
+    expect(pm.gitAvailable()).toBe("unknown");
+
+    // 1. spawn_failed (EACCES) must leave gitAvailable as "unknown".
+    mode = "eacces";
+    await pm.resolve({ mode: "startup" });
+    expect(pm.gitAvailable()).toBe("unknown");
+
+    // 2. Pre-aborted signal must leave gitAvailable as "unknown".
+    mode = "aborted";
+    const aborted = new AbortController();
+    aborted.abort();
+    await pm.resolve({ mode: "startup", signal: aborted.signal });
+    expect(pm.gitAvailable()).toBe("unknown");
+
+    // 3. git_not_found (ENOENT) sets gitAvailable to false.
+    mode = "enoent";
+    await pm.resolve({ mode: "startup" });
+    expect(pm.gitAvailable()).toBe(false);
+
+    // 4. Process actually spawned and exited (even non-zero) sets gitAvailable to true.
+    mode = "nonzero";
+    await pm.resolve({ mode: "startup" });
+    expect(pm.gitAvailable()).toBe(true);
   });
 });
