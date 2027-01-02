@@ -39,12 +39,15 @@ export type TraceTarget =
   // A new file in `<CODING_AGENT_HOME>/logs/`, where only the newest ones are kept.
   | { readonly kind: "default"; readonly home: string }
   // The person's own file, which is appended to and never removed.
-  | { readonly kind: "custom"; readonly path: string };
+  | { readonly kind: "custom"; readonly path: string }
+  // The person gave a path that cannot name a file.
+  | { readonly kind: "unusable" };
 
 export interface TraceFileSystem {
   // Fails when the file exists.
   create(path: string, text: string): void;
-  // Gives false, and writes nothing, when the file would grow past `maxBytes`.
+  // Gives false, and writes nothing, when the file would grow past `maxBytes`. Processes that share
+  // a file do not wait for each other, so each can pass the limit by its one line (ADR 0023 §10).
   append(path: string, text: string, options: AppendOptions): boolean;
 }
 
@@ -86,20 +89,16 @@ const diskTraceFiles: TraceFileSystem = {
   },
 };
 
-// An earlier process can have been stopped in the middle of its last line.
+// An earlier process can have been stopped in the middle of its last line. This fails on a file that
+// is writable but not readable, where a new line could join the last one and spoil both.
 function endsInsideLine(path: string, size: number): boolean {
   if (size === 0) return false;
+  const fd = openSync(path, constants.O_RDONLY);
   try {
-    const fd = openSync(path, constants.O_RDONLY);
-    try {
-      const last = Buffer.alloc(1);
-      return readSync(fd, last, 0, 1, size - 1) === 1 && last.toString() !== "\n";
-    } finally {
-      closeSync(fd);
-    }
-  } catch {
-    // The file can be writable without being readable.
-    return false;
+    const last = Buffer.alloc(1);
+    return readSync(fd, last, 0, 1, size - 1) === 1 && last.toString() !== "\n";
+  } finally {
+    closeSync(fd);
   }
 }
 
@@ -163,7 +162,7 @@ export class JsonlFileTelemetryContext implements TelemetryContext {
       // A failed write ends the trace, without a retry that would block the Session.
     }
     this.stopped = true;
-    if (this.options.target.kind === "custom" && this.openedPath === undefined) {
+    if (this.options.target.kind !== "default" && this.openedPath === undefined) {
       this.options.onUnusablePath?.();
     }
   }
@@ -171,6 +170,7 @@ export class JsonlFileTelemetryContext implements TelemetryContext {
   // Gives false at the size limit.
   private writeLine(line: string): boolean {
     const { target } = this.options;
+    if (target.kind === "unusable") return false;
     if (target.kind === "default" && this.openedPath === undefined) {
       if (Buffer.byteLength(line) > TRACE_MAX_BYTES) return false;
       this.openedPath = this.createDefaultFile(target.home, line);

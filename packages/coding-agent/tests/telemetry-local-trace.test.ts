@@ -165,6 +165,22 @@ describe("a Local Telemetry Trace of a Session", () => {
     });
   });
 
+  for (const given of ["existing/", "existing/."]) {
+    it(`refuses ${given}, which names a folder, and leaves the file existing as it is`, async () => {
+      const existing = join(repoRoot, "existing");
+      writeFileSync(existing, "keep me\n");
+      await withSession({ CODING_AGENT_TELEMETRY_FILE: given }, async (session) => {
+        await saveSomething(session, "one");
+        await saveSomething(session, "two");
+        expect(readFileSync(existing, "utf8")).toBe("keep me\n");
+        expect(
+          session.diagnosticStore.all().filter(({ code }) => code === "telemetry_file_unusable"),
+        ).toHaveLength(1);
+        expect(await debugTelemetry(session)).toEqual({ localTraceEnabled: true });
+      });
+    });
+  }
+
   it("records a value-free diagnostic for an unusable path and writes nothing", () =>
     withSession({ CODING_AGENT_TELEMETRY_FILE: "private-name/trace.jsonl" }, async (session) => {
       await saveSomething(session, "one");

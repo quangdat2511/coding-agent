@@ -788,9 +788,11 @@ Telemetry Span, in `<CODING_AGENT_HOME>/logs/telemetry-*.jsonl`. The file is cre
 settled span, stops growing at 10 MiB, and only the newest 10 are kept. Set
 `CODING_AGENT_TELEMETRY_FILE` to a path to append to that file instead. A relative path resolves
 against the working directory and its folder must exist. The variable turns the trace on by itself
-unless `CODING_AGENT_TELEMETRY_TRACE=0` is set. A file that cannot be written, or that already
-holds 10 MiB, is reported in the Debug Log and nothing is traced. A later write error ends the trace without a message. `/debug`
-shows whether the trace is on and where it is written. `coding-agent run` never writes one.
+unless `CODING_AGENT_TELEMETRY_TRACE=0` is set. A path that names a folder, a file that cannot be
+read and written, and one that already holds 10 MiB are reported in the Debug Log, and nothing is
+traced. Processes that share the file do not wait for each other, so it can pass 10 MiB by a line
+for each of them. A later write error ends the trace without a message. `/debug` shows whether the
+trace is on and where it is written. `coding-agent run` never writes one.
 
 `defaultThinkingLevel` and `scopedModels` help choose [the Session's Thinking Level](#the-sessions-thinking-level). `coding-agent run` ignores both.
 

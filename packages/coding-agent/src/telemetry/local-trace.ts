@@ -8,7 +8,7 @@ import type { Redact } from "../diagnostics.ts";
 import type { DiagnosticStore } from "../resource-diagnostics.ts";
 import type { SettingsManager } from "../settings/manager.ts";
 import { LOCAL_TELEMETRY_TRACE_SETTING } from "../telemetry-settings.ts";
-import { JsonlFileTelemetryContext } from "./jsonl-sink.ts";
+import { JsonlFileTelemetryContext, type TraceTarget } from "./jsonl-sink.ts";
 
 export const TELEMETRY_FILE_ENV_VAR = "CODING_AGENT_TELEMETRY_FILE";
 
@@ -27,6 +27,14 @@ export interface LocalTelemetryTrace {
   status(): TelemetryDebugStatus;
 }
 
+function traceTarget(customPath: string, cwd: string, home: string): TraceTarget {
+  if (customPath === "") return { kind: "default", home };
+  // `resolve` drops the ending of `name/` and `name/.`, which would turn a folder into a file.
+  const namesFolder = process.platform === "win32" ? /[\\/]\.{0,2}$/ : /\/\.{0,2}$/;
+  if (namesFolder.test(customPath)) return { kind: "unusable" };
+  return { kind: "custom", path: resolve(cwd, normalizeWindowsShellPath(customPath)) };
+}
+
 // Decides whether a Session writes a Local Telemetry Trace, and where (ADR 0023 §5.2). Only
 // `openSession` calls this, never `coding-agent run`.
 export function createLocalTelemetryTrace({
@@ -40,10 +48,7 @@ export function createLocalTelemetryTrace({
 }: LocalTelemetryTraceOptions): LocalTelemetryTrace {
   const customPath = env[TELEMETRY_FILE_ENV_VAR]?.trim() ?? "";
   const sink = new JsonlFileTelemetryContext({
-    target:
-      customPath === ""
-        ? { kind: "default", home }
-        : { kind: "custom", path: resolve(cwd, normalizeWindowsShellPath(customPath)) },
+    target: traceTarget(customPath, cwd, home),
     clock: systemClock,
     sanitize: diagnosticSanitizer({ home, repoRoot, redact }),
     onUnusablePath: () => {
@@ -52,7 +57,7 @@ export function createLocalTelemetryTrace({
         phase: "runtime",
         subsystem: "settings",
         code: "telemetry_file_unusable",
-        message: `Ignored ${TELEMETRY_FILE_ENV_VAR}: the file cannot be written or is already 10 MiB.`,
+        message: `Ignored ${TELEMETRY_FILE_ENV_VAR}: it must name a file that can be read and written and is under 10 MiB.`,
       });
     },
   });

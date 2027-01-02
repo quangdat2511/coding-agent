@@ -658,7 +658,11 @@ On 2027-01-01, [CDA-541](https://datn-fit-hcmus.atlassian.net/browse/CDA-541) am
   Long-lived callers therefore read the flag at each operation. An Agent Run reads it once, at its
   start. Session writes and Extension hooks outside its spans follow a `/settings` edit at once.
 - **Custom path limits** (§5.2): the 10 MiB cap also holds for `CODING_AGENT_TELEMETRY_FILE`, and a
-  file that is already full is reported like one that cannot be written.
+  file that is already full is reported like one that cannot be written. So are a path that ends like
+  a folder (`name/`, `name/.`) and a file with content that cannot be read, because a new line could
+  join its last one. Each process checks the cap before it writes, without a lock, so processes that
+  share a file can pass it by one line each. A lock that never waits would end the trace of every
+  process that met a busy one, and a waiting lock would block the Session.
 
 ## Considered Options
 

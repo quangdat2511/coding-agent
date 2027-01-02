@@ -1,5 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,7 +17,7 @@ import {
   JsonlFileTelemetryContext,
   type JsonlFileTelemetryOptions,
 } from "../src/telemetry/jsonl-sink.ts";
-import { noModeBits } from "./support/platform.ts";
+import { noModeBits, permissionsIgnored } from "./support/platform.ts";
 
 const MIB = 1024 * 1024;
 let home: string;
@@ -217,6 +225,22 @@ describe("a custom trace path", () => {
     expect(cut).toBe('{"cut":');
     expect(JSON.parse(line)).toMatchObject({ name: "a" });
   });
+
+  // Root can read the file, and Windows has no write-only files.
+  it.skipIf(permissionsIgnored)(
+    "reports a file whose last line cannot be read, and leaves it as it is",
+    async () => {
+      const path = join(home, "mine.jsonl");
+      writeFileSync(path, '{"valid":true}');
+      chmodSync(path, 0o200);
+      let unusable = 0;
+      const sink = sinkWith({ target: custom(path), onUnusablePath: () => unusable++ });
+      await sink.startSpan({ name: "a" }, () => {});
+      expect(unusable).toBe(1);
+      chmodSync(path, 0o600);
+      expect(readFileSync(path, "utf8")).toBe('{"valid":true}');
+    },
+  );
 
   it("reports a file that is already full, and leaves it as it is", async () => {
     const path = join(home, "mine.jsonl");
