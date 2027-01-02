@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test";
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -1219,19 +1220,50 @@ describe("Package Manager coverage: standalone coding-agent bug-report", () => {
     expect(trustedMd).not.toContain("repo-two");
   });
 
-  it("redacts private Git hosts in Bug Report diagnostic message, path, winnerPath, and loserPath", async () => {
-    const home = makeTempDir("pkg-br-leak-home-");
+  it("redacts private Git hosts in Bug Report diagnostic message, path, winnerPath, and loserPath without double hashing", async () => {
+    const realHome = await realpath(makeTempDir("pkg-br-leak-real-home-"));
+    const symlinkContainer = makeTempDir("pkg-br-leak-link-");
+    const symlinkHome = join(symlinkContainer, "home-link");
+    symlinkSync(realHome, symlinkHome, process.platform === "win32" ? "junction" : "dir");
     const repoRoot = makeTempDir("pkg-br-leak-repo-");
     const cwd = makeTempDir("pkg-br-leak-cwd-");
-    const privateGlobalSkill = join(
-      home,
+
+    const simpleIdentity = "git:git.corp.internal/team/secret-repo";
+    const subgroupIdentity = "git:git.corp.internal/team/sub/nested-secret";
+    const expectedSimpleHash = createHash("sha256")
+      .update(simpleIdentity)
+      .digest("hex")
+      .slice(0, 8);
+    const expectedSubgroupHash = createHash("sha256")
+      .update(subgroupIdentity)
+      .digest("hex")
+      .slice(0, 8);
+
+    // 1. Symlinked CODING_AGENT_HOME with realpath in diagnostic + GitLab subgroup path
+    const privateRealHomeSubgroupSkill = join(
+      realHome,
       "packages",
       "git",
       "git.corp.internal",
       "team",
-      "secret-repo",
+      "sub",
+      "nested-secret",
       "skills",
       "a",
+      "SKILL.md",
+    );
+    // 2. Temporary --package store path (<CODING_AGENT_HOME>/tmp/packages/git/<hash16>/<host>/...)
+    const privateTmpSkill = join(
+      symlinkHome,
+      "tmp",
+      "packages",
+      "git",
+      "0123456789abcdef",
+      "git.corp.internal",
+      "team",
+      "temp-secret",
+      "skills",
+      "b",
       "SKILL.md",
     );
     const privateRepoSkill = join(
@@ -1247,7 +1279,7 @@ describe("Package Manager coverage: standalone coding-agent bug-report", () => {
       "SKILL.md",
     );
     const publicGlobalSkill = join(
-      home,
+      symlinkHome,
       "packages",
       "git",
       "github.com",
@@ -1267,9 +1299,17 @@ describe("Package Manager coverage: standalone coding-agent bug-report", () => {
           phase: "startup",
           subsystem: "package",
           code: "offline_missing",
-          origin: "git:git.corp.internal/team/secret-repo",
-          message:
-            "Package git:git.corp.internal/team/secret-repo is missing and cannot be auto-installed in offline mode.",
+          origin: simpleIdentity,
+          message: `Package ${simpleIdentity} is missing and cannot be auto-installed in offline mode.`,
+        }),
+        makeDiag({
+          id: "pkg-offline-subgroup",
+          severity: "warning",
+          phase: "startup",
+          subsystem: "package",
+          code: "offline_missing",
+          origin: subgroupIdentity,
+          message: `Package ${subgroupIdentity} is missing.`,
         }),
         makeDiag({
           id: "pkg-col-path-1",
@@ -1277,15 +1317,15 @@ describe("Package Manager coverage: standalone coding-agent bug-report", () => {
           phase: "startup",
           subsystem: "skill",
           code: "skill_collision",
-          path: privateGlobalSkill,
-          message: `Duplicate skill at ${privateGlobalSkill}`,
+          path: privateRealHomeSubgroupSkill,
+          message: `Duplicate skill at ${privateRealHomeSubgroupSkill} and ${privateTmpSkill}`,
           collision: {
             resourceType: "skill",
             name: "a",
             winnerPath: privateRepoSkill,
-            loserPath: privateGlobalSkill,
-            winnerSource: "package:git:git.corp.internal/team/secret-repo",
-            loserSource: "package:git:git.corp.internal/team/secret-repo",
+            loserPath: privateRealHomeSubgroupSkill,
+            winnerSource: `package:${simpleIdentity}`,
+            loserSource: `package:${subgroupIdentity}`,
             resolution: "skipped",
           },
         }),
@@ -1302,7 +1342,7 @@ describe("Package Manager coverage: standalone coding-agent bug-report", () => {
     };
 
     const result = await writeBugReport({
-      home,
+      home: symlinkHome,
       repoRoot,
       cwd,
       outputPath: "private-git-leak.md",
@@ -1317,10 +1357,22 @@ describe("Package Manager coverage: standalone coding-agent bug-report", () => {
     const md = readFileSync(result.path, "utf8");
     expect(md).not.toContain("git.corp.internal");
     expect(md).not.toContain("secret-repo");
-    expect(md).toMatch(
-      /Package git:<redacted-host>\/[0-9a-f]{8} is missing and cannot be auto-installed in offline mode\./,
+    expect(md).not.toContain("nested-secret");
+    expect(md).not.toContain("temp-secret");
+    // Exact SHA-256 hash matches in both origin and message (no double hashing).
+    expect(md).toContain(`"origin": "git:<redacted-host>/${expectedSimpleHash}"`);
+    expect(md).toContain(
+      `Package git:<redacted-host>/${expectedSimpleHash} is missing and cannot be auto-installed in offline mode.`,
     );
+    expect(md).toContain(`"origin": "git:<redacted-host>/${expectedSubgroupHash}"`);
+    expect(md).toContain(`Package git:<redacted-host>/${expectedSubgroupHash} is missing.`);
+    expect(md).toContain(`"winnerSource": "package:git:<redacted-host>/${expectedSimpleHash}"`);
+    expect(md).toContain(`"loserSource": "package:git:<redacted-host>/${expectedSubgroupHash}"`);
+    // Store paths (symlinked CODING_AGENT_HOME realpath, tmp --package, and repo store) scrubbed.
     expect(md).toMatch(/<CODING_AGENT_HOME>(\\\\|\/)packages(\\\\|\/)git(\\\\|\/)<redacted-host>/);
+    expect(md).toMatch(
+      /<CODING_AGENT_HOME>(\\\\|\/)tmp(\\\\|\/)packages(\\\\|\/)git(\\\\|\/)0123456789abcdef(\\\\|\/)<redacted-host>/,
+    );
     expect(md).toMatch(
       /<REPO>(\\\\|\/)\.coding-agent(\\\\|\/)packages(\\\\|\/)git(\\\\|\/)<redacted-host>/,
     );

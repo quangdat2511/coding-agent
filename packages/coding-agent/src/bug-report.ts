@@ -1,5 +1,13 @@
 import { randomBytes } from "node:crypto";
-import { lstatSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync } from "node:fs";
+import {
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+  unlinkSync,
+} from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { hostname, release, userInfo } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -228,32 +236,40 @@ function repositoryScrubber(name: string): Redact {
 
 const FREE_TEXT_GIT_IDENTITY_PATTERN = /\bgit:(?!\/\/)([^\s'",;)}\]]+\/[^\s'",;)}\]]+)/g;
 const GIT_PACKAGE_STORE_PATH_PATTERN =
-  /((?:<CODING_AGENT_HOME>|<REPO>(?:[\\/]\.coding-agent)?)[\\/]packages[\\/]git[\\/])([^\\/\s'",;)}\]]+)([\\/])([^\\/\s'",;)}\]]+)([\\/])([^\\/\s'",;)}\]]+)/g;
+  /((?:<CODING_AGENT_HOME>(?:[\\/]tmp)?|<REPO>(?:[\\/]\.coding-agent)?)[\\/]packages[\\/]git[\\/])((?:[0-9a-f]{16}[\\/])?)([^\\/\s'",;)}\]]+)([^\s'",;)}\]]*)/g;
+
+function safeRealpath(path: string): string | undefined {
+  try {
+    return realpathSync(path);
+  } catch {
+    return undefined;
+  }
+}
+
+function pathPrefixPattern(path: string, platform: NodeJS.Platform): RegExp {
+  return new RegExp(
+    path
+      .split(/[\\/]/)
+      .map((part) => escapeRegExp(part))
+      .join("[\\\\/]"),
+    platform === "win32" ? "gi" : "g",
+  );
+}
 
 function scrubPrivateGitIdentitiesAndStorePaths(text: string): string {
   const afterIdentities = text.replace(FREE_TEXT_GIT_IDENTITY_PATTERN, (match) => {
     const trailing = match.match(/[.,;:!?]+$/)?.[0] ?? "";
     const identity = trailing ? match.slice(0, -trailing.length) : match;
-    if (!identity.includes("/")) return match;
+    if (identity.startsWith("git:<redacted-host>/") || !identity.includes("/")) return match;
     return `${redactPackageIdentity(identity, { tier: "bugReport" })}${trailing}`;
   });
   return afterIdentities.replace(
     GIT_PACKAGE_STORE_PATH_PATTERN,
-    (
-      match,
-      prefix: string,
-      host: string,
-      sep1: string,
-      owner: string,
-      _sep2: string,
-      repo: string,
-    ) => {
-      if (PUBLIC_GIT_HOSTS.has(host.toLowerCase())) return match;
-      const redacted = redactPackageIdentity(`git:${host}/${owner}/${repo}`, {
-        tier: "bugReport",
-      });
-      const suffix = redacted.startsWith("git:") ? redacted.slice("git:".length) : redacted;
-      return `${prefix}${suffix.replaceAll("/", sep1)}`;
+    (match, prefix: string, tmpHash: string, firstSeg: string, rest: string) => {
+      if (PUBLIC_GIT_HOSTS.has(firstSeg.toLowerCase())) return match;
+      if (tmpHash !== "" && firstSeg === "repo") return match;
+      const trailing = rest.match(/[.,;:!?]+$/)?.[0] ?? "";
+      return `${prefix}${tmpHash}<redacted-host>${trailing}`;
     },
   );
 }
@@ -261,6 +277,18 @@ function scrubPrivateGitIdentitiesAndStorePaths(text: string): string {
 function buildSanitizer(options: PrivacyOptions): Redact {
   const { home, repoRoot, redact, stripIdentifiers, platform } = options;
   const sanitize = diagnosticSanitizer({ home, repoRoot, redact }, platform);
+  const realHome = safeRealpath(home);
+  const realRepoRoot = safeRealpath(repoRoot);
+  const extraPaths = [
+    ...(realRepoRoot !== undefined && realRepoRoot !== repoRoot && realRepoRoot.length > 1
+      ? [{ path: realRepoRoot, label: "<REPO>" }]
+      : []),
+    ...(realHome !== undefined && realHome !== home && realHome.length > 1
+      ? [{ path: realHome, label: "<CODING_AGENT_HOME>" }]
+      : []),
+  ]
+    .sort((a, b) => b.path.length - a.path.length)
+    .map(({ path, label }) => ({ pattern: pathPrefixPattern(path, platform), label }));
   const repoBase = basename(repoRoot);
   const host = stripIdentifiers ? safeHostname() : undefined;
   const username = stripIdentifiers ? safeUsername() : undefined;
@@ -273,6 +301,7 @@ function buildSanitizer(options: PrivacyOptions): Redact {
 
   return (input: string): string => {
     let clean = sanitize(stripIdentifiers ? sanitizeStage3(input, { bugReport: true }) : input);
+    for (const { pattern, label } of extraPaths) clean = clean.replace(pattern, label);
     if (stripIdentifiers) {
       clean = scrubPrivateGitIdentitiesAndStorePaths(clean);
       if (userPathPattern !== undefined) clean = clean.replace(userPathPattern, "$1<USER>");
