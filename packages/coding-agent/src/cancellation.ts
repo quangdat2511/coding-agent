@@ -13,11 +13,13 @@ export function listenForCancellation(
   target: ProcessSignalTarget = process,
   platform: NodeJS.Platform = process.platform,
   schedule = (action: () => void, ms: number) => setTimeout(action, ms),
+  sighupIgnored = false,
 ) {
   const signals: Signal[] = ["SIGINT", "SIGTERM"];
   // ADR 0022 §3 limits SIGHUP to POSIX. Windows can close the console without running
   // exit hooks, so Session lock recovery there must also handle a dead owner.
-  if (savesSession && platform !== "win32") signals.push("SIGHUP");
+  // Under `nohup`, SIGHUP arrives ignored; adding a listener would replace SIG_IGN (ADR 0026 §6).
+  if (savesSession && platform !== "win32" && !sighupIgnored) signals.push("SIGHUP");
   const cancellation = new AbortController();
   let runOpened = false;
   let deadline: ReturnType<typeof setTimeout> | undefined;

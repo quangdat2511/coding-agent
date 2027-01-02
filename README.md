@@ -29,7 +29,7 @@ Hệ thống được thiết kế **language-agnostic** — dựa trên khả n
 ## Tính năng chính
 
 - **Tác vụ lập trình đa năng:** sinh code mới, sửa lỗi và hỗ trợ review qua cùng một vòng lặp agent.
-- **Ba cách chạy:** TUI toàn màn hình để làm việc tương tác, `coding-agent run` chạy headless cho script và benchmark, và `coding-agent rpc` để chương trình khác điều khiển một Session ([hướng dẫn](packages/coding-agent/docs/rpc.md)).
+- **Bốn cách chạy:** TUI toàn màn hình để làm việc tương tác, `coding-agent -p` (One-shot mode) để chạy một prompt từ shell kèm `--allow` và `--json` ([hướng dẫn](packages/coding-agent/README.md#one-shot-mode)), `coding-agent run` chạy headless cho script và benchmark, và `coding-agent rpc` để chương trình khác điều khiển một Session ([hướng dẫn](packages/coding-agent/docs/rpc.md)).
 - **Công cụ:** mặc định gồm `read`, `grep`, `find`, `ls` để đọc codebase và `write`, `edit`, `bash` để thay đổi; có thể tuỳ chọn bật/tắt Built-in Tool qua `defaultTools` hoặc `--tools`, bao gồm `powershell` (chỉ trên Windows).
 - **Ngữ cảnh:** nạp `AGENTS.md` hoặc `CLAUDE.md` của repository, phần còn lại agent tự đọc khi cần.
 - **Planning:** system prompt yêu cầu agent lập kế hoạch đánh số trước khi gọi tool thay đổi đầu tiên; đây là chỉ dẫn cho model, runtime không chặn nếu model bỏ qua.

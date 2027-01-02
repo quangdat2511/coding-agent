@@ -274,6 +274,9 @@ export function redactStoredValue<T>(
 
 export const isStored = ({ type }: RunEvent): boolean => !OMITTED_EVENTS.has(type);
 
+export const isStreamedEvent = (type: SessionLogEntry["type"]): boolean =>
+  OMITTED_EVENTS.has(type as RunEventType);
+
 /** Redacts event data while preserving its schema discriminator and required structural values. */
 export function redactSessionLogEntry<T extends SessionLogEntry>(entry: T, redact: Redact): T {
   return redactStoredValue(entry, redact);

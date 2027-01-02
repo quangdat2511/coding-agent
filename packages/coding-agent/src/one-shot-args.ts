@@ -1,7 +1,8 @@
-// The options of One-shot mode (ADR 0026 §1, §3): `-p <prompt>` or `--print <prompt>`, `--allow`,
-// and every flag of the interactive path except `--resume`. Like interactive-args.ts, this decides
-// usage errors before any file or environment access. Which names `--allow` may give is known only
-// once the Session has loaded its tools, so one-shot.ts checks the names.
+// The options of One-shot mode (ADR 0026 §§1, 3, 4.3): `-p [<prompt>]` or `--print [<prompt>]`,
+// `--allow`, `--json`, and every flag of the interactive path except `--resume`. Like
+// interactive-args.ts, this decides usage errors before any file or environment access. Which names
+// `--allow` may give is known only once the Session has loaded its tools, so one-shot.ts checks the
+// names; when `-p` has no inline prompt, one-shot.ts reads it from standard input.
 import { fail, flagTable, problem, type UsageError } from "./flags.ts";
 import {
   type InteractiveArgs,
@@ -14,6 +15,7 @@ export const PRINT_FLAG = "--print";
 export const PRINT_SHORT_FLAG = "-p";
 export const ALLOW_FLAG = "--allow";
 export const ALLOW_ALL = "all";
+export const JSON_FLAG = "--json";
 
 const RESUME_FLAGS: ReadonlySet<string> = new Set(["--resume", "-r"]);
 
@@ -21,26 +23,36 @@ const RESUME_FLAGS: ReadonlySet<string> = new Set(["--resume", "-r"]);
 export type AllowedTools = typeof ALLOW_ALL | readonly string[];
 
 export type OneShotArgs = Omit<InteractiveArgs, "pickSession"> & {
-  readonly prompt: string;
+  // Absent when the prompt comes from standard input (ADR 0026 §2).
+  readonly prompt?: string;
   // Left out, every Approval is denied.
   readonly allow?: AllowedTools;
+  // Writes `session`, Session log entries (without streamed pieces), and `result` as JSON lines.
+  readonly json?: true;
 };
 
 export type ParseOneShotArgsResult = { readonly ok: true; readonly args: OneShotArgs } | UsageError;
 
 const WITHOUT_PICKER = { picker: false } as const;
 
-const FLAGS_LINE = `${PRINT_SHORT_FLAG} <prompt> [${ALLOW_FLAG} <list> | ${ALLOW_FLAG} ${ALLOW_ALL}]`;
+const FLAGS_LINE = `${PRINT_SHORT_FLAG} [<prompt>] [${ALLOW_FLAG} <list> | ${ALLOW_FLAG} ${ALLOW_ALL}] [${JSON_FLAG}]`;
 
 export const ONE_SHOT_USAGE = `${sessionFlagsUsage(`coding-agent ${FLAGS_LINE}`, WITHOUT_PICKER)}
 
 Runs one prompt in a saved Session, prints the answer on standard output, and exits.
 
 ${flagTable([
-  [`${PRINT_SHORT_FLAG}, ${PRINT_FLAG} <prompt>`, "required  the prompt, as one argument"],
+  [
+    `${PRINT_SHORT_FLAG}, ${PRINT_FLAG} [<prompt>]`,
+    "required  the prompt as one argument, or read from standard input when omitted",
+  ],
   [
     `${ALLOW_FLAG} <list>`,
     `optional  tools that may run without an Approval, separated by commas, or ${ALLOW_ALL}; an allowed bash command can read the provider key`,
+  ],
+  [
+    JSON_FLAG,
+    "optional  write session, Session log entries and result as JSON lines on standard output",
   ],
 ])}
 ${sessionFlagsTable(WITHOUT_PICKER)}`;
@@ -58,17 +70,20 @@ interface TakenFlag {
   readonly value?: string;
 }
 
-// Takes `-p`, `--print` and `--allow` with their values out of the tokens, and returns the rest for
-// the flags of the interactive path. A token right after a taken flag and its value that is not a
-// flag is `stray`: no flag before the taken one may take it as its value, so it is a second prompt.
+// Takes `-p`, `--print`, `--allow` and `--json` out of the tokens, and returns the rest for the
+// flags of the interactive path. A token right after a taken flag (and its value, if it takes one)
+// that is not a flag is `stray`: no flag before the taken one may take it as its value, so it is a
+// second prompt.
 function takeOwnFlags(argv: readonly string[]): {
   readonly print: TakenFlag[];
   readonly allow: TakenFlag[];
+  readonly json: TakenFlag[];
   readonly rest: string[];
   readonly stray?: string;
 } {
   const print: TakenFlag[] = [];
   const allow: TakenFlag[] = [];
+  const json: TakenFlag[] = [];
   const rest: string[] = [];
   let stray: string | undefined;
   let afterTaken = false;
@@ -81,7 +96,9 @@ function takeOwnFlags(argv: readonly string[]): {
         ? print
         : flag === ALLOW_FLAG
           ? allow
-          : undefined;
+          : flag === JSON_FLAG
+            ? json
+            : undefined;
     if (taken === undefined) {
       if (afterTaken && !token.startsWith("-")) stray ??= token;
       afterTaken = false;
@@ -93,6 +110,10 @@ function takeOwnFlags(argv: readonly string[]): {
       taken.push({ flag, value: token.slice(separator + 1) });
       continue;
     }
+    if (taken === json) {
+      taken.push({ flag });
+      continue;
+    }
     const next = argv[index + 1];
     if (next !== undefined && !next.startsWith("-")) {
       taken.push({ flag, value: next });
@@ -101,7 +122,7 @@ function takeOwnFlags(argv: readonly string[]): {
       taken.push({ flag });
     }
   }
-  return { print, allow, rest, ...(stray === undefined ? {} : { stray }) };
+  return { print, allow, json, rest, ...(stray === undefined ? {} : { stray }) };
 }
 
 const secondPrompt = (word: string): UsageError =>
@@ -135,21 +156,29 @@ export function parseOneShotArgs(
   cwd: string,
   platform: NodeJS.Platform = process.platform,
 ): ParseOneShotArgsResult {
-  const { print, allow, rest, stray: afterPrompt } = takeOwnFlags(argv);
+  const { print, allow, json, rest, stray: afterPrompt } = takeOwnFlags(argv);
   const [first, second] = print;
   if (first === undefined) {
-    return fail(problem(PRINT_FLAG, `${PRINT_SHORT_FLAG} <prompt> is required`));
+    return fail(problem(PRINT_FLAG, `${PRINT_SHORT_FLAG} is required`));
   }
   if (second !== undefined) {
     return fail(problem(second.flag, `${PRINT_SHORT_FLAG} takes one prompt and was given twice`));
   }
-  if (first.value === undefined || first.value.trim() === "") {
+  // An explicit empty prompt is still a usage error; an omitted one is read from standard input.
+  if (first.value !== undefined && first.value.trim() === "") {
     return fail(
       problem(
         first.flag,
-        `${first.flag} requires the prompt right after it, as one argument (for a prompt that starts with "-", use ${PRINT_FLAG}=<prompt>)`,
+        `${first.flag} requires a non-empty prompt (for a prompt that starts with "-", use ${PRINT_FLAG}=<prompt>)`,
       ),
     );
+  }
+  const [jsonFlag, secondJson] = json;
+  if (secondJson !== undefined) {
+    return fail(problem(JSON_FLAG, `${JSON_FLAG} was given more than once`));
+  }
+  if (jsonFlag?.value !== undefined) {
+    return fail(problem(JSON_FLAG, `${JSON_FLAG} takes no value`));
   }
   if (afterPrompt !== undefined) return secondPrompt(afterPrompt);
   const resume = rest.find((token) => RESUME_FLAGS.has(token));
@@ -186,12 +215,22 @@ export function parseOneShotArgs(
   const { pickSession: _pickSession, ...args } = parsed.args;
   return {
     ok: true,
-    args: { ...args, prompt: first.value, ...(allowed === undefined ? {} : { allow: allowed }) },
+    args: {
+      ...args,
+      ...(first.value === undefined ? {} : { prompt: first.value }),
+      ...(allowed === undefined ? {} : { allow: allowed }),
+      ...(jsonFlag === undefined ? {} : { json: true as const }),
+    },
   };
 }
 
-// `--allow` without `-p` is a usage error of the interactive path.
-export const allowWithoutPrint = (argv: readonly string[]): UsageError | undefined =>
-  argv.some((token) => token === ALLOW_FLAG || token.startsWith(`${ALLOW_FLAG}=`))
-    ? fail(problem(ALLOW_FLAG, `${ALLOW_FLAG} works only with ${PRINT_SHORT_FLAG} <prompt>`))
-    : undefined;
+// `--allow` or `--json` without `-p` is a usage error of the interactive path.
+export const allowWithoutPrint = (argv: readonly string[]): UsageError | undefined => {
+  if (argv.some((token) => token === ALLOW_FLAG || token.startsWith(`${ALLOW_FLAG}=`))) {
+    return fail(problem(ALLOW_FLAG, `${ALLOW_FLAG} works only with ${PRINT_SHORT_FLAG}`));
+  }
+  if (argv.some((token) => token === JSON_FLAG || token.startsWith(`${JSON_FLAG}=`))) {
+    return fail(problem(JSON_FLAG, `${JSON_FLAG} works only with ${PRINT_SHORT_FLAG}`));
+  }
+  return undefined;
+};
