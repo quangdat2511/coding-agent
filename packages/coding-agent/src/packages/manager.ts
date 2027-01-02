@@ -1220,6 +1220,18 @@ export class PackageManager {
       if (!parsed.ok) return;
       const source = parsed.source;
       const redactedId = this.#redactedIdentity(source.canonicalIdentity);
+      const pushUnresolved = (status: "failed" | "missing", filtered = hasFilterKeys(entry)) => {
+        packages.push({
+          scope,
+          canonicalIdentity: source.canonicalIdentity,
+          redactedIdentity: redactedId,
+          sourceType: source.kind,
+          status,
+          pinned: source.kind !== "local" && source.pinned,
+          filtered,
+          counts: { extensions: 0, skills: 0, prompts: 0 },
+        });
+      };
 
       let packageRoot: string | undefined;
       if (source.kind === "local") {
@@ -1232,17 +1244,10 @@ export class PackageManager {
             message: check.message,
             origin: redactedId,
           });
-          packages.push({
-            scope,
-            canonicalIdentity: source.canonicalIdentity,
-            redactedIdentity: redactedId,
-            sourceType: "local",
-            status: "failed",
-            pinned: false,
-            filtered:
-              hasFilterKeys(entry) || (deltaEntry !== undefined && hasFilterKeys(deltaEntry)),
-            counts: { extensions: 0, skills: 0, prompts: 0 },
-          });
+          pushUnresolved(
+            "failed",
+            hasFilterKeys(entry) || (deltaEntry !== undefined && hasFilterKeys(deltaEntry)),
+          );
           return;
         }
         packageRoot = check.realPath;
@@ -1257,16 +1262,7 @@ export class PackageManager {
               message: `Package ${redactedId} is missing and cannot be auto-installed in offline mode.`,
               origin: redactedId,
             });
-            packages.push({
-              scope,
-              canonicalIdentity: source.canonicalIdentity,
-              redactedIdentity: redactedId,
-              sourceType: source.kind,
-              status: "missing",
-              pinned: source.pinned,
-              filtered: hasFilterKeys(entry),
-              counts: { extensions: 0, skills: 0, prompts: 0 },
-            });
+            pushUnresolved("missing");
             return;
           }
           // A cancel skips only installs; what is on disk still loads (ADR 0030 §5.2).
@@ -1278,16 +1274,7 @@ export class PackageManager {
               message: `Installing ${redactedId} was cancelled.`,
               origin: redactedId,
             });
-            packages.push({
-              scope,
-              canonicalIdentity: source.canonicalIdentity,
-              redactedIdentity: redactedId,
-              sourceType: source.kind,
-              status: "failed",
-              pinned: source.pinned,
-              filtered: hasFilterKeys(entry),
-              counts: { extensions: 0, skills: 0, prompts: 0 },
-            });
+            pushUnresolved("failed");
             return;
           }
           attempted++;
@@ -1576,6 +1563,18 @@ export class PackageManager {
         }
         const source = parsed.source;
         const redactedId = this.#redactedIdentity(source.canonicalIdentity);
+        const pushUnresolved = (status: "failed" | "missing") => {
+          packages.push({
+            scope: "temporary",
+            canonicalIdentity: source.canonicalIdentity,
+            redactedIdentity: redactedId,
+            sourceType: source.kind,
+            status,
+            pinned: source.kind !== "local" && source.pinned,
+            filtered: false,
+            counts: { extensions: 0, skills: 0, prompts: 0 },
+          });
+        };
         let packageRoot: string | undefined;
 
         if (source.kind === "local") {
@@ -1589,6 +1588,7 @@ export class PackageManager {
               message: check.message,
               origin: redactedId,
             });
+            pushUnresolved("failed");
             return;
           }
           packageRoot = check.realPath;
@@ -1638,10 +1638,33 @@ export class PackageManager {
                 message: msg,
                 origin: redactedId,
               });
+              pushUnresolved("missing");
               return;
             }
             packageRoot = candidatePath;
           } else if (canReuseOnline) {
+            packageRoot = candidatePath;
+          } else if (options.signal?.aborted) {
+            // A cancel skips the install; a cached copy still loads (ADR 0030 §5.2).
+            cancelled = true;
+            if (!hasCache) {
+              const message = `Installing ${redactedId} was cancelled.`;
+              temporaryFailures.push({ identity: redactedId, message });
+              diagnostics.push({
+                severity: "warning",
+                code: "aborted",
+                message,
+                origin: redactedId,
+              });
+              pushUnresolved("failed");
+              return;
+            }
+            diagnostics.push({
+              severity: "warning",
+              code: "temporary_refresh_fallback",
+              message: `Could not refresh ${redactedId}; using cached copy (cancelled).`,
+              origin: redactedId,
+            });
             packageRoot = candidatePath;
           } else {
             attempted++;
@@ -1696,6 +1719,7 @@ export class PackageManager {
                   message: errMsg,
                   origin: redactedId,
                 });
+                pushUnresolved("failed");
                 return;
               }
             }
@@ -1727,6 +1751,7 @@ export class PackageManager {
             identity: redactedId,
             message: discovered.diagnostics[0]?.message ?? "Package has nothing to load.",
           });
+          pushUnresolved("failed");
           return;
         }
         if (source.kind === "local") storeRoots.add(discovered.canonicalPackageRoot);

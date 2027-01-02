@@ -1503,11 +1503,9 @@ export function createSessionController(options: SessionControllerOptions): Sess
   let transitioning = false;
   // Set while `extensions.reload` is executing, and while `trust.decide` saves the choice that its
   // reload then applies.
-  let reloading = false;
-  // Set with `reloading`: what `extensions.cancelReload` aborts, and the latest Package progress.
-  let reloadAbort: AbortController | undefined;
-  let reloadProgress: string | undefined;
-  // Called, and emptied, each time `switching`, `transitioning` or `reloading` is cleared, so a
+  // It holds what `extensions.cancelReload` aborts, and the latest Package progress.
+  let activeReload: { readonly abort: AbortController; progress?: string } | undefined;
+  // Called, and emptied, each time `switching`, `transitioning` or `activeReload` is cleared, so a
   // `trust.decide` can wait for the Session switch or Extension Reload under way.
   const onUnderWayEnd: (() => void)[] = [];
   // The trust choices being made. `idle()` waits for them, so a Quit does not lose a choice.
@@ -1679,7 +1677,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
       pendingStart === undefined &&
       compaction === undefined &&
       runningCommands.size === 0 &&
-      !reloading &&
+      activeReload === undefined &&
       !syncingFollowUps &&
       preparingSubmits === 0 &&
       !(queue.followUps() > 0 && waiting === undefined && !stopping)
@@ -1737,9 +1735,11 @@ export function createSessionController(options: SessionControllerOptions): Sess
         ? {}
         : { compaction: { id: compaction.id, startedAt: compaction.startedAt } }),
       ...(routing === undefined ? {} : { routing: { submissionId: routing.submissionId } }),
-      ...(reloading
-        ? { reload: reloadProgress === undefined ? {} : { progress: reloadProgress } }
-        : {}),
+      ...(activeReload === undefined
+        ? {}
+        : {
+            reload: activeReload.progress === undefined ? {} : { progress: activeReload.progress },
+          }),
       ...(active === undefined
         ? {}
         : {
@@ -2092,7 +2092,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
 
   notifyLoginProblems();
   const unsubscribeDirectory = options.providerDirectory?.subscribe((snapshot) => {
-    if (stopping || reloading) return;
+    if (stopping || activeReload !== undefined) return;
     projectDirectory(snapshot);
     publishState();
   });
@@ -2792,7 +2792,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
           publishState();
           return;
         }
-        if (reloading || expectedReload !== reloadGeneration) {
+        if (activeReload !== undefined || expectedReload !== reloadGeneration) {
           // Nothing moves the queue on after an Extension Reload, so the Follow-ups wait as after
           // a refused start, and the Session is idle again.
           restoreFollowUps(items);
@@ -2878,7 +2878,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   function submitGuard(text?: string) {
     if (stopping) return refused("stopping");
     if (transitioning) return failed(SWITCH_UNDER_WAY);
-    if (reloading) return refused("reloading");
+    if (activeReload !== undefined) return refused("reloading");
     const found = text === undefined ? undefined : slashCommands.lookup(text);
     const command = found?.kind === "builtin" ? found.name : undefined;
     const isAllowedDuringCompaction =
@@ -3521,7 +3521,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (stopping) return refused("stopping");
     if (compaction !== undefined) return refused("compacting");
     if (switching || transitioning) return failed(SWITCH_UNDER_WAY);
-    if (reloading) return failed(RELOAD_UNDER_WAY);
+    if (activeReload !== undefined) return failed(RELOAD_UNDER_WAY);
     if (signingIn()) return failed(SIGN_IN_UNDER_WAY);
     if (pendingStart !== undefined) return failed(startUnderWay());
     return undefined;
@@ -3609,7 +3609,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   }: ControllerActions["thinking.set"]["args"]): HandlerReply<"thinking.set"> {
     if (stopping) return refused("stopping");
     if (compaction !== undefined) return refused("compacting");
-    if (switching || transitioning || reloading) return refused("stale");
+    if (switching || transitioning || activeReload !== undefined) return refused("stale");
     if (signingIn()) return failed(SIGN_IN_UNDER_WAY);
     if (pendingStart !== undefined) return failed(startUnderWay());
     if (
@@ -3718,7 +3718,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     const before = switchRefusal(discard);
     if (before !== undefined) return { ok: false, reason: before };
     if (options.sessions === undefined) return failed(NO_SESSION_SWITCH);
-    if (switching || transitioning || reloading) return failed(SWITCH_UNDER_WAY);
+    if (switching || transitioning || activeReload !== undefined) return failed(SWITCH_UNDER_WAY);
     if (signingIn()) return failed(SIGN_IN_UNDER_WAY);
     switching = true;
     let switched: Switched<Refusal | Failed>;
@@ -3847,7 +3847,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     if (active !== undefined) return refused("run_active");
     if (compaction !== undefined) return refused("compacting");
     if (pendingStart?.kind === "routing") return refused("routing_active");
-    if (switching || transitioning || reloading) return failed(RELOAD_UNDER_WAY);
+    if (switching || transitioning || activeReload !== undefined) return failed(RELOAD_UNDER_WAY);
     if (signingIn()) return failed(SIGN_IN_UNDER_WAY);
     if (pendingStart !== undefined) return failed(startUnderWay());
     const reload = options.extensions?.reload;
@@ -3884,8 +3884,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
       const result = await reload(session.id, {
         signal: abort.signal,
         onPackageProgress: (message) => {
-          if (reloadAbort !== abort) return;
-          reloadProgress = message === undefined ? undefined : redact(message);
+          if (activeReload?.abort !== abort) return;
+          activeReload.progress = message === undefined ? undefined : redact(message);
           publishState();
         },
       });
@@ -4037,18 +4037,15 @@ export function createSessionController(options: SessionControllerOptions): Sess
     }
   }
 
-  // Sets `reloading` and returns what clears it. The caller publishes the state once it ends, so
+  // Sets `activeReload` and returns what clears it. The caller publishes the state once it ends, so
   // that the new shortcuts and the new keys arrive together.
   function beginReload(abort: AbortController): () => void {
-    reloading = true;
-    reloadAbort = abort;
+    activeReload = { abort };
     publishIdleChange();
     // A Client shows the reload and its cancel key while the Session was already busy.
     publishState();
     return () => {
-      reloading = false;
-      reloadAbort = undefined;
-      reloadProgress = undefined;
+      activeReload = undefined;
       underWayEnded();
     };
   }
@@ -4061,7 +4058,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   // A Session switch, an Extension Reload or a sign-in under way refuses the reload that applies a
   // trust choice.
   function underWay(): boolean {
-    return signingIn() || switching || transitioning || reloading;
+    return signingIn() || switching || transitioning || activeReload !== undefined;
   }
 
   // Resolves once the sign-in, Session switch or Extension Reload under way ends, or once the
@@ -4131,7 +4128,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
     // reload, a Session switch or a sign-in in between.
     const after = trustRefusal();
     if (after !== undefined) return after;
-    // `reloading` stays set while the choice is saved, so no Agent Run, Manual Compaction, Session
+    // `activeReload` stays set while the choice is saved, so no Agent Run, Manual Compaction, Session
     // switch or other reload starts before the reload that applies it.
     const abort = new AbortController();
     const endChoice = beginReload(abort);
@@ -4149,8 +4146,9 @@ export function createSessionController(options: SessionControllerOptions): Sess
       return { ok: false, reason: failure };
     }
     const reload = await reloadExtensions({}, abort);
-    // A reload refused before it began published no state.
-    if (!stopping) publishIdleChange();
+    // A reload refused before it began published no state, and the one that `beginReload` published
+    // for the save still shows a reload.
+    if (!stopping) publishState();
     if (!reload.ok && reload.reason.code !== "stopping") {
       notify(reloadAfterTrustNotice(reload.reason), "warning");
     }
@@ -4159,8 +4157,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
 
   async function cancelReload(): HandlerReply<"extensions.cancelReload"> {
     if (stopping) return refused("stopping");
-    if (reloadAbort === undefined) return refused("no_reload");
-    reloadAbort.abort();
+    if (activeReload === undefined) return refused("no_reload");
+    activeReload.abort.abort();
     return ok;
   }
 
@@ -4204,7 +4202,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   }: ControllerActions["session.compact"]["args"]): HandlerReply<"session.compact"> {
     if (stopping) return refused("stopping");
     if (switching || transitioning) return failed(SWITCH_UNDER_WAY);
-    if (reloading) return failed(RELOAD_UNDER_WAY);
+    if (activeReload !== undefined) return failed(RELOAD_UNDER_WAY);
     if (signingIn()) return failed(SIGN_IN_UNDER_WAY);
     if (pendingStart !== undefined) return failed(startUnderWay());
     if (active !== undefined) return refused("run_active");
@@ -4407,7 +4405,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
 
   function settingsGuard() {
     if (stopping) return refused("stopping");
-    if (reloading) return refused("reloading");
+    if (activeReload !== undefined) return refused("reloading");
     if (compaction !== undefined) return refused("compacting");
     return undefined;
   }
@@ -4433,7 +4431,7 @@ export function createSessionController(options: SessionControllerOptions): Sess
   }
 
   async function runShortcut(command: string): Promise<void> {
-    if (stopping || transitioning || reloading) return;
+    if (stopping || transitioning || activeReload !== undefined) return;
     try {
       await options.extensions?.runShortcut?.(command);
     } catch (error) {
@@ -4487,7 +4485,8 @@ export function createSessionController(options: SessionControllerOptions): Sess
     whileRouting?: "allowed",
   ): ExtensionCommandActionResult | undefined {
     if (stopping) return { ok: false, code: "stopping" };
-    if (reloading) return { ok: false, code: "reloading", message: RELOAD_UNDER_WAY };
+    if (activeReload !== undefined)
+      return { ok: false, code: "reloading", message: RELOAD_UNDER_WAY };
     if (switching || transitioning) {
       return { ok: false, code: "transitioning", message: SWITCH_UNDER_WAY };
     }

@@ -730,4 +730,50 @@ describe("PackageManager update and resolve", () => {
     expect(resolved.extensions).toHaveLength(1);
     expect(resolved.diagnostics.filter((d) => d.code === "aborted")).toHaveLength(2);
   });
+
+  test("an aborted resolve lists a --package source it did not install, with no progress", async () => {
+    const { launcher, commands } = createFakeLauncher(() => ({ exitCode: 0 }));
+    const manager = new PackageManager({
+      codingAgentHome: home,
+      repoRoot,
+      launcher,
+      settings: await SettingsManager.create({ home, repoRoot }),
+      isRepositoryTrusted: () => true,
+      env: {},
+    });
+    const progress: string[] = [];
+
+    const resolved = await manager.resolve({
+      mode: "reload",
+      temporarySources: ["npm:temp-missing"],
+      signal: AbortSignal.abort(),
+      onProgress: (event) => progress.push(event.message),
+    });
+
+    expect(commands).toHaveLength(0);
+    expect(progress).toEqual([]);
+    expect(resolved.summary.cancelled).toBe(true);
+    expect(resolved.packages).toMatchObject([{ scope: "temporary", status: "failed" }]);
+    expect(resolved.temporaryFailures).toHaveLength(1);
+    expect(resolved.diagnostics.map((d) => d.code)).toContain("aborted");
+  });
+
+  test("lists a --package source that is not cached offline, or cannot be read", async () => {
+    const manager = new PackageManager({
+      codingAgentHome: home,
+      repoRoot,
+      launcher: createFakeLauncher(() => ({ exitCode: 0 })).launcher,
+      settings: await SettingsManager.create({ home, repoRoot }),
+      isRepositoryTrusted: () => true,
+      env: {},
+    });
+
+    const resolved = await manager.resolve({
+      mode: "startup",
+      offline: true,
+      temporarySources: ["npm:uncached-temp@1.0.0", join(root, "no-such-dir")],
+    });
+
+    expect(resolved.packages.map((entry) => entry.status)).toEqual(["missing", "failed"]);
+  });
 });

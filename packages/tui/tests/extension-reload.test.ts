@@ -1,6 +1,16 @@
 import { afterEach, describe, expect, it } from "bun:test";
+import { QUIET_MS } from "../src/input.ts";
+import type { TuiProjectTrust } from "../src/types.ts";
 import { createTestTerminal, KEYS } from "./support/terminal.ts";
-import { hint, mountOn, recordingHandlers, type TestModel, unmountTui } from "./support/tui.ts";
+import {
+  hint,
+  manualClock,
+  mountOn,
+  recordingHandlers,
+  type TestModel,
+  unmountTui,
+  viewport,
+} from "./support/tui.ts";
 
 const RELOADING: TestModel = { sessionView: [], reload: {} };
 const INSTALLING: TestModel = {
@@ -72,5 +82,35 @@ describe("the TUI during an Extension Reload (ADR 0030 §5.2)", () => {
     await terminal.press(KEYS.ctrlC);
     await tui.flush();
     expect(calls).toEqual([CANCEL_CALL]);
+  });
+});
+
+describe("the TUI after the Trust dialog is answered (ADR 0030 §5.2)", () => {
+  const UNDECIDED: TuiProjectTrust = {
+    repoRoot: "/work/acme-shop",
+    state: { decision: "undecided", source: "none" },
+    resources: [{ label: "Repository Settings File", paths: [".coding-agent/settings.json"] }],
+    ask: true,
+  };
+
+  it("closes the dialog at once and shows the install on the bottom border", async () => {
+    const terminal = createTestTerminal(120, 24);
+    // The reply comes only once the reload ends.
+    const { handlers, calls } = recordingHandlers({
+      "trust.decide": () => new Promise(() => {}),
+    });
+    const clock = manualClock();
+    const model = { sessionView: [], projectTrust: UNDECIDED };
+    const tui = mountOn(terminal, model, handlers, {}, { now: clock.now });
+    await tui.flush();
+
+    clock.advance(QUIET_MS);
+    await terminal.press(KEYS.up, KEYS.up, KEYS.enter);
+    tui.update({ ...model, reload: { progress: "Installing npm:repo-tools..." } });
+    await tui.flush();
+
+    expect(calls).toEqual([{ id: "trust.decide", args: { choice: "trust" } }]);
+    expect(viewport(terminal).join("\n")).not.toContain("Trust this folder?");
+    expect(hint(terminal)).toBe("Installing npm:repo-tools...");
   });
 });

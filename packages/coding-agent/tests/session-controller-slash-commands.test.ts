@@ -1904,4 +1904,86 @@ describe("SessionController Packages (ADR 0030 §5)", () => {
     expect(decisions).toEqual(["trust"]);
     expect(controller.state().reload).toBeUndefined();
   });
+
+  it("publishes a state without reload when the reload after trust.decide is refused", async () => {
+    const handler = Promise.withResolvers<void>();
+    const { controller, updates } = setup({
+      // A running Extension Command keeps the Session busy, so `idle` does not change.
+      extensions: {
+        dispatchInput: passthroughInput,
+        listCommands: () => [{ extensionId: "ops", name: "deploy", description: "Deploy" }],
+        dispatchCommand: async () => {
+          await handler.promise;
+          return undefined;
+        },
+      },
+      projectTrust: {
+        repoRoot: "/repo",
+        state: () => ({ decision: "undecided", resources: [] }) as never,
+        subscribe: () => () => {},
+        decide: async () => ({ ok: true, state: {} as never }),
+      },
+    });
+
+    await controller.act("session.submit", { text: "/deploy", kind: "steer" });
+    expect(await controller.act("trust.decide", { choice: "trust" })).toMatchObject({
+      ok: true,
+      reload: { ok: false },
+    });
+
+    const published = updates.flatMap((update) => (update.type === "state" ? [update.state] : []));
+    expect(published.at(-1)?.reload).toBeUndefined();
+    handler.resolve();
+  });
+
+  const refusedPackages = <C extends string>(code: C) => ({
+    ok: false as const,
+    reason: { code },
+    message: expect.any(String),
+  });
+
+  it("refuses /packages with compacting during Manual Compaction", async () => {
+    const held = heldCompactions();
+    const { controller, notices } = setup({ packages, compact: held.compact });
+    await controller.act("session.compact", {});
+
+    expect(await controller.act("session.submit", { text: "/packages", kind: "steer" })).toEqual(
+      refusedPackages("compacting"),
+    );
+    expect(notices()).toHaveLength(0);
+    held.end();
+    await controller.idle();
+  });
+
+  it("refuses /packages with reloading during an Extension Reload", async () => {
+    const gate = Promise.withResolvers<void>();
+    const { controller } = setup({
+      packages,
+      extensions: {
+        dispatchInput: passthroughInput,
+        reload: async () => {
+          await gate.promise;
+          return { ok: true, loaded: [], failed: [], skipped: [], systemPrompt: SYSTEM_PROMPT };
+        },
+      },
+    });
+    const reload = controller.act("extensions.reload", {});
+    await Bun.sleep(0);
+
+    expect(await controller.act("session.submit", { text: "/packages", kind: "steer" })).toEqual(
+      refusedPackages("reloading"),
+    );
+    gate.resolve();
+    await reload;
+  });
+
+  it("refuses /packages and packages.list with stopping", async () => {
+    const { controller } = setup({ packages });
+    await controller.stop();
+
+    expect(await controller.act("session.submit", { text: "/packages", kind: "steer" })).toEqual(
+      refusedPackages("stopping"),
+    );
+    expect(await controller.act("packages.list", {})).toEqual(refusedPackages("stopping"));
+  });
 });
