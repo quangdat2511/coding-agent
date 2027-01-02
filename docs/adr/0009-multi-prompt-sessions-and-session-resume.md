@@ -2556,11 +2556,12 @@ On 2027-01-02, [Wayfinder: Dynamic Model Catalog and Runtime Refresh](https://da
   Phase 2 refresh (15s/20s, aborted on `close()`, skipped under `--offline` /
   `CODING_AGENT_OFFLINE`) with a targeted 15s cold-miss `--model` fallback on online non-`run`
   starts; `projectDirectory` immediately syncs idle `session.contextWindow` and
-  `carryThinkingLevel`; **Session Controller** adds `model.refresh`, `ControllerState.directoryRevision`,
-  and optional `catalogRefreshing` (never changing `idle`); `/model` and `/scoped-models` show
-  inline header refresh status, re-query on `directoryRevision` preserving search/cursor, and
-  trigger `model.refresh` via `ctrl+r`; `/reload` stays quiet while its `/help` copy adds the
-  **Models File**. See ADR 0032 §§3–5.
+  `carryThinkingLevel`; **Session Controller** adds `model.refresh`, optional `{ refresh?: boolean }`
+  on `model.list` (reactive `directoryRevision` re-queries pass `{ refresh: false }`),
+  `ControllerState.directoryRevision`, and optional `catalogRefreshing` (never changing `idle`);
+  `/model` and `/scoped-models` show inline header refresh status, re-query on `directoryRevision`
+  preserving search/cursor, and trigger `model.refresh` via `ctrl+r`; `/reload` stays quiet. See
+  ADR 0032 §§3–5.
 
 ## Considered options
 

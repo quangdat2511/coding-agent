@@ -72,17 +72,6 @@ On 2026-12-30, [Wayfinder: Stage 6 Group 1, RPC mode, SDK and ACP](https://datn-
   have no flag for a key and select no model. `coding-agent acp --login` runs the same sign-in. See
   ADR 0025 §9 and ADR 0028 §10.
 
-On 2027-01-02, [Wayfinder: Dynamic Model Catalog and Runtime Refresh](https://datn-fit-hcmus.atlassian.net/browse/CDA-686) ([ADR 0032](./0032-dynamic-model-catalog-and-runtime-refresh.md), [CDA-695](https://datn-fit-hcmus.atlassian.net/browse/CDA-695)) amended this record:
-
-- **Credential-free Catalog Refresh and curated Subscription Login gating** (§5, §7): **Catalog
-  Refresh** is strictly credential-free and `/login` / `/logout` never trigger a catalog refresh.
-  **Subscription Login** eligibility remains curated-only in the bundled **Model Catalog** overlay
-  (`catalog-overlays.json`) and cannot be supplied or forged by upstream refreshes or the **Models
-  File**; newly refreshed unmarked models stay visible in `--all` and **Model selector** with an
-  explicit refusal while per-model availability gating excludes them from **Available Models**,
-  selection, **Scoped Model** cycling, **Virtual Model** `pickableModels`, and **Agent Runs**. See
-  ADR 0032 §§3.3, 4.2.
-
 ## Consequences
 
 - Existing `CDA-374`/`CDA-377`/`CDA-381` OAuth flows and locking continue to work unchanged.

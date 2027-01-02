@@ -459,10 +459,12 @@ On 2026-12-30, [Wayfinder: Stage 6 Group 2, Package manager](https://datn-fit-hc
 On 2027-01-02, [Wayfinder: Dynamic Model Catalog and Runtime Refresh](https://datn-fit-hcmus.atlassian.net/browse/CDA-686) ([ADR 0032](./0032-dynamic-model-catalog-and-runtime-refresh.md), [CDA-695](https://datn-fit-hcmus.atlassian.net/browse/CDA-695)) amended this record:
 
 - **`model.refresh` Action and catalog state fields** (§5.4, §5.6, §6): exposes `model.refresh`
-  in the `Exposed` Actions table and `OptionalParamsAction`, adds top-level `directoryRevision`
-  and optional `catalogRefreshing` (never affecting `idle`) to `RpcState`, and shares
-  `openSession` two-stage Phase 1 **Model Cache** restore + background TTL-gated Phase 2 **Catalog
-  Refresh** on `initialize` and `/reload`. See ADR 0032 §§4.1, 4.2, 5.3.
+  in the `Exposed` Actions table and `OptionalParamsAction`, adds optional `{ refresh?: boolean }`
+  to `model.list` (default `true`; reactive `directoryRevision` re-queries pass `{ refresh: false }`),
+  adds top-level `directoryRevision` and optional `catalogRefreshing` (never affecting `idle`) to
+  `RpcState`, and shares `openSession` two-stage Phase 1 **Model Cache** restore + background
+  TTL-gated Phase 2 **Catalog Refresh** on `initialize` and `/reload`. See ADR 0032 §§4.1, 4.2,
+  5.3.
 
 ## Considered options
 

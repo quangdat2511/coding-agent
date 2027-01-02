@@ -54,7 +54,7 @@ and [Spec: Dynamic Model Catalog and Runtime Refresh](https://datn-fit-hcmus.atl
   abort rules, persistent **Model Cache** store, and domain glossary terms (§2).
 - [CDA-691](https://datn-fit-hcmus.atlassian.net/browse/CDA-691) settled dynamic merge precedence,
   relaxed **Models File** validation, active-model metadata sync, disjoint Extension namespaces, and
-  curated-only **Subscription Login** gating (§3).
+  curated-only catalog marks (§3).
 - [CDA-692](https://datn-fit-hcmus.atlassian.net/browse/CDA-692) settled the execution-mode policy
   matrix, cold-miss `--model` fallback, timing budgets, live `directoryRevision` propagation, and
   `ExtensionAPI.registerProvider` `refreshModels` contract (§4).
@@ -110,7 +110,12 @@ and [Spec: Dynamic Model Catalog and Runtime Refresh](https://datn-fit-hcmus.atl
     input/output budgets rather than a combined **Context Window**); preserve curated
     `readableReasoning` and live-verified `thinkingLevels`.
   - `openai`: map from `models.dev["openai"]`; exclude invalid upstream aliases (such as
-    `gpt-5.6`); reserve the curated-only **Subscription Login** eligibility slot (ADR 0024 §7).
+    `gpt-5.6`) and filter out models incompatible with the built-in `openai` adapter's active API
+    variant (`chat_completions` on `main` today; once `#407` / `CDA-634` switches built-in `openai`
+    to the `responses` API, require Responses-compatible models via mapper filtering and
+    `catalog-overlays.json` `excludeIds` so runtime **Catalog Refresh** cannot re-introduce
+    incompatible models); reserve a curated-only slot in `catalog-overlays.json` for future
+    **Subscription Login** plan eligibility marks (`#407` / `CDA-648`).
   - `xai`: map from `models.dev["xai"]`; keep `maxOutputTokens` omitted per
     `docs/research/model-metadata.md` (undocumented **Output Limit**); apply Pi-aligned exclusions
     (such as `grok-4.20-0309-*`).
@@ -135,8 +140,9 @@ and [Spec: Dynamic Model Catalog and Runtime Refresh](https://datn-fit-hcmus.atl
   1. `excludeIds`: upstream model IDs unconditionally dropped.
   2. `allowFilterBypassIds`: upstream IDs exempt from automatic capability filters.
   3. `modelOverrides` (keyed by `modelId`): curated/security fields (`readableReasoning` for
-     `anthropic`/`google` only, live-verified `thinkingLevels`, reserved **Subscription Login**
-     eligibility) plus explicit policy field overrides and `omitFields`.
+     `anthropic`/`google` only, live-verified `thinkingLevels`, and any future repo-curated
+     **Subscription Login** eligibility marks added by `#407` / `CDA-648`) plus explicit policy
+     field overrides and `omitFields`.
   4. `supplementalModels`: baseline entries absent from upstream (retained legacy models and newly
      launched models not yet listed upstream, while pruning retired/incompatible entries such as
      `grok-build-0.1` and `gpt-realtime-2.1`). When upstream later lists the same `id`, upstream
@@ -202,10 +208,15 @@ Preserving ADR 0004 (zero sibling dependencies, zero filesystem I/O, and zero pr
     `@coding-agent/coding-agent`: concurrent consumers coalesce into one HTTP request and one JSON
     parse, aborting the underlying HTTP request only when every active consumer has aborted or been
     superseded.
-- **Superseding and FIFO publication chains:**
-  - Starting a new refresh for `providerId` — or replacing/removing the provider, running
-    **Extension Reload**, or disposing the coordinator — increments `refreshGenerations` for that
-    provider and aborts any prior `AbortController`.
+- **Superseding, in-flight join/skip, and FIFO publication chains:**
+  - Only explicit forced/manual refresh (`model.refresh` / `force: true`), **Extension Reload**
+    (`/reload`), provider replacement/removal (`registerProvider` change / `unregisterProvider`),
+    or coordinator disposal/shutdown (`close()`) increments `refreshGenerations` for `providerId`
+    and aborts any prior in-flight `AbortController`.
+  - Background (`force: false`) triggers never abort or supersede an in-flight Phase 2 refresh
+    (whether background or manual): if `providerId` already has a Phase 2 refresh in flight, a
+    background trigger skips that provider (or coalesces onto the in-flight pass), ensuring an
+    active manual refresh continues to completion even if the person closes and reopens `/model`.
   - Every `ctx.publish(publication)` executes sequentially through a per-provider FIFO queue
     (`publicationChains`), checking `signal.aborted || currentGeneration !== generation` both
     before and after async cache persistence.
@@ -236,14 +247,20 @@ Preserving ADR 0004 (zero sibling dependencies, zero filesystem I/O, and zero pr
   1. `entry.baselineSha256 === manifest.providers[id].sha256`
   2. `Date.parse(entry.fetchedAt) > Date.parse(manifest.providers[id].generatedAt)`
 - **Freshness TTL, conditional HTTP, and safety bounds:**
-  - Default freshness TTL is **4 hours** (`checkedAt`), bypassed when `force: true`.
+  - Default freshness TTL is **4 hours** (`checkedAt`), bypassed when `force: true`. The TTL skips
+    a non-forced fetch **only when the provider currently holds a valid cached entry for the active
+    binary** (passing both `entry.baselineSha256 === manifest.providers[id].sha256` and
+    `Date.parse(entry.fetchedAt) > Date.parse(manifest.providers[id].generatedAt)` for built-in
+    providers, or matching `(providerId, extensionId, baseUrlOrigin)` for Extension providers). An
+    entry rejected by the staleness guard or origin binding is treated as a cache miss so Phase 2
+    fetches immediately even if `checkedAt` is within 4 hours.
   - `models.dev` sends `Accept-Encoding: gzip` (avoiding Cloudflare's larger dynamic brotli) and
     sends `If-None-Match` only when all five direct built-in providers currently hold valid cached
     entries matching the current binary's `baselineSha256`. HTTP `304` bumps `checkedAt` only.
   - Enforce a **15-second** per-fetch timeout via `AbortSignal`, decompressed body caps of **16 MiB**
     (`models.dev`) and **4 MiB** (`openrouter`), zero automatic HTTP retries inside the catalog
     fetcher, and zero cookie persistence/retransmission (ignoring OpenRouter's `Set-Cookie: __cf_bm`).
-- **Locking, ACP thundering-herd mitigation, and fail-open corruption recovery:**
+- **Locking, ACP thundering-herd mitigation, write cap, and fail-open corruption recovery:**
   - Extend `withSettingsLock` with `AbortSignal`-aware retry sleep; serialize writes with
     `withSettingsLock` + atomic `replaceFile` (default umask mode, since the cache holds no
     secrets).
@@ -251,17 +268,29 @@ Preserving ADR 0004 (zero sibling dependencies, zero filesystem I/O, and zero pr
     `BigIntStats` revision cache (`dev:ino:size:mtimeNs:ctimeNs`) and ref-counted abortable
     in-process reload coalescing.
   - Never hold file locks across network I/O. Before starting a non-forced HTTP fetch, perform a
-    lock-free disk re-read of `checkedAt` so sibling **ACP agent** processes adopt fresh entries
-    instead of stampeding upstream. Hold `withSettingsLock` only for the brief read-merge-write
-    commit (<5 ms), merging by `source` and `providerId` and keeping newer `checkedAt`/`fetchedAt`
-    entries.
-  - Reject symlinks and non-regular files, enforce a **4 MiB** read cap on `models-cache.json`, and
-    validate every restored `Model` via `checkComposedModel` plus finite non-negative `cost` and
-    `promptCache`. Top-level JSON corruption, unsupported `schemaVersion`, or oversize files fail
-    open to an empty cache (bad provider entries isolate and drop only that provider), emit a
-    non-blocking diagnostic, and self-heal on the next atomic write.
+    lock-free disk re-read of `checkedAt` **and entry validity for the active binary** (same
+    `baselineSha256` / `generatedAt` / origin-binding check as above) so sibling **ACP agent**
+    processes adopt valid fresh entries instead of stampeding upstream while still fetching after a
+    binary upgrade. Hold `withSettingsLock` only for the brief read-merge-write commit (<5 ms),
+    merging by `source` and `providerId` and keeping newer `checkedAt`/`fetchedAt` entries.
+  - Enforce the **4 MiB** UTF-8 serialized JSON cap on **both read and write**:
+    - During locked merge writes, opportunistically prune Extension entries whose `checkedAt` is
+      older than **30 days** so removed Extensions do not accumulate indefinitely.
+    - If the merged JSON still exceeds **4 MiB**, evict Extension provider entries in oldest
+      `checkedAt` (tie-breaking on oldest `fetchedAt`) order — evicting entries outside the current
+      write batch first, then oldest Extension entries overall, and never evicting the six built-in
+      **Model Providers** (~120 KB combined).
+    - If the payload still exceeds 4 MiB after evicting all other Extension entries, refuse the
+      write (keeping the existing valid file intact on disk), fail open in memory for the active
+      Session, and record a `model_cache_write_failed` error so writes never produce an unreadable
+      oversize file.
+  - Reject symlinks and non-regular files on read, validate every restored `Model` via
+    `checkComposedModel` plus finite non-negative `cost` and `promptCache`, and fail open to an
+    empty cache on top-level JSON corruption, unsupported `schemaVersion`, or oversize files (bad
+    provider entries isolate and drop only that provider), emitting a non-blocking diagnostic and
+    self-healing on the next atomic write.
 
-### 3. Merge Precedence, Models File Validation, Active-Model Sync, and Subscription Login Gating
+### 3. Merge Precedence, Models File Validation, Active-Model Sync, and Curated Catalog Marks
 
 #### 3.1 Built-In Provider Composition Pipeline
 
@@ -282,13 +311,13 @@ precedence:
 4. **Models File `models[]` upsert (user wins):** relax `catalog_model` from a hard
    `declaration_error` to an in-place replacement (or declaration-order append) with a non-blocking
    **Resource Diagnostic** suggesting `modelOverrides` for partial tweaks. User-declared `models[]`
-   entries compose with `defaultCapabilities` and never inherit `readableReasoning` or
-   **Subscription Login** eligibility from catalog entries.
+   entries compose with `defaultCapabilities` and never inherit repo-curated catalog marks
+   (`readableReasoning` or future **Subscription Login** eligibility marks).
 5. **Models File `modelOverrides` (lazy topmost field-level patch):** applied dynamically during
    composition rather than pre-composed at parse time so un-overridden fields stay fresh across
-   refreshes while user-specified fields remain pinned. `readableReasoning` and **Subscription
-   Login** eligibility are preserved unchanged from Layer 2 and can never be added or stripped by
-   the **Models File**.
+   refreshes while user-specified fields remain pinned. Repo-curated catalog marks
+   (`readableReasoning` and any future **Subscription Login** eligibility marks) are preserved
+   unchanged from Layer 2 and can never be added or stripped by the **Models File**.
 
 #### 3.2 Models File Validation, Conflict Isolation, and Disjoint Namespaces
 
@@ -307,10 +336,12 @@ precedence:
 - **Catalog Refresh** updates only the model layer: it never clears `configuration.usable = false`
   on blocked built-in providers or modifies `baseUrl`, headers, or auth bindings.
 - Preserve ADR 0011 §§7.1–7.2 strict disjoint namespaces: built-in IDs and **Models File**
-  **Custom Provider** IDs (including `reservedProviderIds` from an invalid file) stay reserved
-  against **Extensions**, and the **Models File** cannot overlay Extension-registered providers.
+  **Custom Provider** IDs reserved under ADR 0011 §7.1 stay disjoint from **Extensions**, and the
+  **Models File** cannot overlay Extension-registered providers (if `#407` / `CDA-637` narrows
+  **Models File** reservation to active declarations, **Catalog Refresh** inherits that rule
+  automatically without altering it).
 
-#### 3.3 Active Sessions, Scoped Models, Virtual Models, and Subscription Login Security
+#### 3.3 Active Sessions, Scoped Models, Virtual Models, and Curated Catalog Marks
 
 - **In-flight isolation:** active **Agent Runs** stay pinned to `owner.capture()`.
 - **Model disappearance:** preserve Coding Agent's strict no-fallback invariant (`projectDirectory`
@@ -322,13 +353,16 @@ precedence:
 - **Scoped Models & Virtual Models:** keep existing lazy re-resolution + sticky `named` map
   behavior in `scoped-models.ts`; **Virtual Model** routers continue calling `directory.capture()`
   at routing start so refreshed physical **Available Models** appear on the next **Agent Run**.
-- **Curated-only Subscription Login security (ADR 0024 §7):** only repo-shipped
-  `catalog-overlays.json` may attach **Subscription Login** eligibility or `readableReasoning`.
-  Newly discovered upstream models default to subscription-ineligible; when a built-in provider
-  uses a **Subscription Login**, unmarked models stay in `ProviderSnapshot.models` (visible in
-  `coding-agent models --all` and **Model selector** with an explicit refusal) while per-model
-  availability gating excludes them from `listAvailableModels()`, selection, **Scoped Model**
-  cycling, **Virtual Model** `pickableModels`, and **Agent Runs**.
+- **Curated-only catalog marks and forward dependency on `#407` (`CDA-648`):** only repo-shipped
+  `catalog-overlays.json` may attach repo-curated marks (`readableReasoning` on `anthropic`/`google`
+  and verified `thinkingLevels` on `main` today); neither upstream **Catalog Refresh** payloads nor
+  the **Models File** can supply or forge them. **Dependency on `#407` (`CDA-648`):** per-model
+  **Subscription Login** catalog eligibility (`ADR 0024 §7`) is introduced by open PR `#407`, not
+  present on `main` yet. Once `#407` merges, those plan-eligibility marks likewise live exclusively
+  in `catalog-overlays.json` so newly discovered upstream models default to unmarked/ineligible for
+  a **Subscription Login** (remaining visible in `coding-agent models --all` and **Model selector**
+  with an explicit refusal while excluded from `listAvailableModels()`, selection, **Scoped Model**
+  cycling, **Virtual Model** `pickableModels`, and **Agent Runs**).
 
 ### 4. Execution-Mode Lifecycle Matrix and Extension `refreshModels` API
 
@@ -357,8 +391,15 @@ precedence:
   refreshable provider, run one bounded **15s** Phase 2 pass targeted solely at that provider
   (fail-open preserving `unknown_model` on error/timeout) before refusing startup.
 - **In-Session triggers:**
-  - `model.list` (opening `/model` or `/scoped-models`) and `/reload` (**Extension Reload**) kick
-    off non-blocking TTL-gated Phase 2 (after Phase 1 restore on `/reload`).
+  - `model.list` accepts optional `{ readonly refresh?: boolean }` (default `true`). Opening `/model`
+    or `/scoped-models` (or an external `model.list` call with `refresh` omitted/`true`) kicks off
+    non-blocking TTL-gated Phase 2, which skips/coalesces any provider already refreshing (§2.2).
+    Reactive `model.list` re-queries triggered by `directoryRevision` increments pass
+    `{ refresh: false }` so they never launch or restart Phase 2 (preventing `refreshTtlMs: 0`
+    Extension refresh loops).
+  - `/reload` (**Extension Reload**) awaits Phase 1 restore after active **Models File** and
+    Extension declarations are in place, then kicks off non-blocking TTL-gated Phase 2 (re-reading
+    the **Models File** on `/reload` is owned by `#407` / `CDA-637`, not this record).
   - `/login` and `/logout` never trigger **Catalog Refresh**.
   - Explicit manual refresh (`model.refresh` Action) awaits a `force: true` Phase 2 pass.
 - **Timing budgets & teardown:** Phase 1 local cache restore has a **5s** bounded timeout; Phase 2
@@ -367,8 +408,9 @@ precedence:
 - **Live snapshot propagation:** expose monotonic `directoryRevision: number` (from
   `ProviderDirectorySnapshot.revision`) and optional `catalogRefreshing?: boolean` (present only
   when `true`, never affecting `state.idle`) on `ControllerState`, `RpcState`, and `TuiModel`. TUI
-  pickers and **ACP agent** re-query `model.list` when `directoryRevision` increments (preserving
-  search query and cursor in TUI; updating editor config options in ACP).
+  pickers and **ACP agent** re-query `model.list` with `{ refresh: false }` when
+  `directoryRevision` increments (preserving search query and cursor in TUI; updating editor config
+  options in ACP).
 
 #### 4.3 `ExtensionAPI.registerProvider` (`refreshModels`) Contract
 
@@ -439,17 +481,18 @@ Preserving ADR 0011 §7.1 (declarative adapter model, zero resolved credentials 
   **Diagnostic Store**.
 - Show inline status (` · Refreshing…` while `catalogRefreshing` is `true`, plus brief manual
   result/error text) only in `/model` and `/scoped-models` headers; keep **Footer** clean.
-- Keep `/reload` quiet on a clean reload (`ExtensionReloadSummary` unchanged) and update `/reload`'s
-  `/help` copy to mention the **Models File**.
+- Keep `/reload` quiet on a clean reload (`ExtensionReloadSummary` unchanged). Updating `/reload`'s
+  `/help` copy for **Models File** reloading belongs to `#407` (`CDA-637`), not this record.
 
 #### 5.3 `model.refresh` Action (**Session Controller**, **RPC mode**, **SDK**)
 
 - Exposed on **Session Controller**, **RPC mode** (added to `OptionalParamsAction`), and **SDK**
   with args `{ readonly providers?: readonly string[] }`.
 - Allowed during `run_active`, `compacting`, and `signing_in` (matching `model.list`); supersedes
-  any running background Phase 2 pass; refuses concurrent manual refresh with `{ code: "refreshing"
-  }` and also refuses `{ code: "offline" | "reloading" | "stopping" }`, `{ code:
-  "unknown_provider", provider }`, or `{ code: "failed", message }`.
+  any running background Phase 2 pass, while background triggers never abort an active manual
+  refresh (§2.2); refuses concurrent manual refresh with `{ code: "refreshing" }` and also refuses
+  `{ code: "offline" | "reloading" | "stopping" }`, `{ code: "unknown_provider", provider }`, or
+  `{ code: "failed", message }`.
 - Reply payload returns `{ directoryRevision, refreshed, unchanged, failed: [{ provider, code:
   "network" | "http" | "timeout" | "parse" | "invalid_models" | "extension_error", message }],
   persisted, persistError? }` with disjoint provider lists and redacted messages.
@@ -536,8 +579,9 @@ plus five feature-specific gates:
   `models[] ∩ modelOverrides` rejection, and post-refresh conflict isolation; `openSession`
   two-stage Phase 1 + background Phase 2 + targeted 15s cold-miss `--model` fallback;
   `projectDirectory` immediate idle `session.contextWindow` + `carryThinkingLevel` sync;
-  `model.refresh` Action; `ControllerState.directoryRevision` and optional `catalogRefreshing`;
-  inline `/model` and `/scoped-models` refresh UX; updated `/reload` `/help` copy.
+  `model.refresh` Action and optional `{ refresh?: boolean }` on `model.list`;
+  `ControllerState.directoryRevision` and optional `catalogRefreshing`; inline `/model` and
+  `/scoped-models` refresh UX.
 - **[ADR 0011](./0011-extensions-api.md) §9**: additive `ExtensionProviderDeclaration` fields
   (`models?`, `refreshModels?`, `refreshTtlMs?`, `cacheModels?`), credential-free
   `ExtensionProviderRefreshContext`, `(extensionId, baseUrlOrigin)` cache binding, 1,000-model /
@@ -549,28 +593,32 @@ plus five feature-specific gates:
   reporting/deduplication thresholds, redaction rules (no raw HTTP bodies/headers or Extension
   `baseUrl`s; `scrubLocalPath`), and redacted **Model Cache** summary in **Debug Log** (`/debug`)
   and **Bug Report**.
-- **[ADR 0024](./0024-login-storage.md) §7**: clarifies credential-free **Catalog Refresh**, no
-  refresh trigger on `/login`/`/logout`, and curated-only **Subscription Login** eligibility with
-  per-model availability gating on newly refreshed models (including **Virtual Model**
-  `pickableModels`).
 - **[ADR 0025](./0025-rpc-mode.md) §12**: exposes `model.refresh` in `Exposed` Actions and
-  `OptionalParamsAction`, adds `directoryRevision` and optional `catalogRefreshing` to `RpcState`,
-  and shares `openSession` Phase 1 + background Phase 2 lifecycle.
+  `OptionalParamsAction`, adds optional `{ refresh?: boolean }` to `model.list`, adds
+  `directoryRevision` and optional `catalogRefreshing` to `RpcState`, and shares `openSession`
+  Phase 1 + background Phase 2 lifecycle.
 - **[ADR 0026](./0026-one-shot-mode.md) §8**: awaited Phase 1 **Model Cache** restore, no
   background Phase 2, and targeted 15s cold-miss `--model` fallback on online starts.
-- **[ADR 0027](./0027-sdk.md) §8**: typed `session.request("model.refresh", ...)` Action and
-  `directoryRevision` / optional `catalogRefreshing` on `SessionState` / `state` updates.
+- **[ADR 0027](./0027-sdk.md) §8**: typed `session.request("model.refresh", ...)` Action, optional
+  `{ refresh?: boolean }` on `model.list`, and `directoryRevision` / optional `catalogRefreshing`
+  on `SessionState` / `state` updates.
 - **[ADR 0028](./0028-acp-agent.md) §13**: `--offline` forwarding to child RPC processes (refusing
   `--login` + `--offline` with exit `2`), shared `openSession` lifecycle with multi-process
-  thundering-herd mitigation, and editor config option refresh on `directoryRevision` changes.
-- **Preserved invariants and minor copy cross-references:**
+  thundering-herd mitigation, and reactive `model.list` (`{ refresh: false }`) editor config option
+  refresh on `directoryRevision` changes.
+- **Preserved invariants, minor copy cross-references, and forward dependencies (`#407` / `CDA-648`):**
   - **[ADR 0007](./0007-evaluation-provider-and-model.md)**: OpenCode Go `deepseek-v4.1-flash`
     peak-rate `cost` override (`0.30 / 1.20 / 0.006 / 0`) preserved in `catalog-overlays.json`.
-  - **[ADR 0014](./0014-slash-commands.md)**: `/reload` `/help` copy adds the **Models File**; no
-    new **Built-in Slash Command** added.
+  - **[ADR 0014](./0014-slash-commands.md)**: no new **Built-in Slash Command** added.
   - **[ADR 0023](./0023-telemetry.md)** and **[ADR 0030](./0030-package-manager.md)**: shared
     `offlineFlagHelp` notes that `--offline` disables network **Catalog Refresh** alongside package
     operations and **Install Telemetry**.
+  - **[ADR 0024](./0024-login-storage.md)**: preserved unchanged on `main` (avoiding conflict with
+    open PR `#407`); **Catalog Refresh** is strictly credential-free and `/login`/`/logout` never
+    trigger refresh. Once `#407` (`CDA-648`) lands OpenAI **Subscription Login** per-model catalog
+    gating, Responses API migration for built-in `openai`, and `/reload` **Models File** re-reading,
+    ADR 0032's curated `catalog-overlays.json` and `openai` API-variant filtering compose directly
+    with those rules (§§1.2, 3.2, 3.3, 4.2).
 
 ## Evidence Behind This Record
 
@@ -628,9 +676,10 @@ plus five feature-specific gates:
   model discovery for **Extensions**.
 - `packages/ai/CONTEXT.md` adds **Catalog Refresh** and amends **Model Cost**;
   `packages/coding-agent/CONTEXT.md` adds **Model Cache** and amends **Extension Reload**.
-- Earlier ADRs (`0004`, `0005`, `0009`, `0011`, `0017`, `0022`, `0024`, `0025`, `0026`, `0027`,
-  `0028`) record targeted amendments without breaking existing package boundaries, headless
-  schemas, or security invariants.
+- Earlier ADRs (`0004`, `0005`, `0009`, `0011`, `0017`, `0022`, `0025`, `0026`, `0027`, `0028`)
+  record targeted amendments without breaking existing package boundaries, headless schemas, or
+  security invariants (while `0024` is preserved unchanged on `main` to avoid conflicting with open
+  PR `#407`).
 - Implementation work will be sliced into vertical tracer-bullet tickets from
   [Spec: Dynamic Model Catalog and Runtime Refresh](https://datn-fit-hcmus.atlassian.net/browse/CDA-695)
   after this record merges.

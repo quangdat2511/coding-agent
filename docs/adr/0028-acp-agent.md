@@ -239,9 +239,9 @@ On 2027-01-02, [Wayfinder: Dynamic Model Catalog and Runtime Refresh](https://da
   `--offline` forwarded to every spawned `coding-agent rpc` child (alongside inherited
   `CODING_AGENT_OFFLINE`) and refuses `--login` combined with `--offline` with exit `2`. Thread
   children share `openSession` Phase 1 + background Phase 2 **Catalog Refresh** with lock-free
-  pre-fetch disk `checkedAt` re-reads to avoid multi-process thundering herds, and re-query
-  `model.list` to update editor config options whenever `directoryRevision` increments. See
-  ADR 0032 §§2.3, 4.1, 4.2, 5.1.
+  pre-fetch disk `checkedAt` re-reads (requiring entry validity for the active binary) to avoid
+  multi-process thundering herds, and re-query `model.list` (`{ refresh: false }`) to update editor
+  config options whenever `directoryRevision` increments. See ADR 0032 §§2.3, 4.1, 4.2, 5.1.
 
 ## Considered options
 
