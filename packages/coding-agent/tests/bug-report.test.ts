@@ -934,7 +934,7 @@ describe("Package Manager coverage: Debug Log (/debug)", () => {
           counts: { extensions: 0, skills: 1, prompts: 1 },
         },
         {
-          canonicalIdentity: "local:<REPO>/tools/my-pkg",
+          canonicalIdentity: `local:${join("<REPO>", "tools", "my-pkg")}`,
           scope: "repository",
           sourceType: "local",
           status: "installed",
@@ -1125,7 +1125,7 @@ describe("Package Manager coverage: TUI /bug-report", () => {
     expect(md).toContain("npm:@acme/public-pkg");
     expect(md).toContain("git:github.com/open/tool");
     expect(md).toMatch(/git:<redacted-host>\/[0-9a-f]{8}/);
-    expect(md).toContain("local:<REPO>/tools/helper");
+    expect(md).toContain(JSON.stringify(`local:${join("<REPO>", "tools", "helper")}`));
     expect(md).toContain("package:git:github.com/open/tool");
     expect(md).toMatch(/package:git:<redacted-host>\/[0-9a-f]{8}/);
     expect(md).not.toContain("git.corp.internal");
