@@ -231,6 +231,18 @@ records them. These are its own:
 - **[ADR 0022](./0022-crash-logs-bug-reports-and-diagnostics.md) §1.3**: 10 s instead of 8.
 - **[ADR 0024](./0024-login-storage.md) §5**: `coding-agent acp --login`.
 
+### 13. Amendments
+
+On 2027-01-02, [Wayfinder: Dynamic Model Catalog and Runtime Refresh](https://datn-fit-hcmus.atlassian.net/browse/CDA-686) ([ADR 0032](./0032-dynamic-model-catalog-and-runtime-refresh.md), [CDA-695](https://datn-fit-hcmus.atlassian.net/browse/CDA-695)) amended this record:
+
+- **`--offline` forwarding and live model-list refresh** (§1, §4, §10): `coding-agent acp` adds
+  `--offline` forwarded to every spawned `coding-agent rpc` child (alongside inherited
+  `CODING_AGENT_OFFLINE`) and refuses `--login` combined with `--offline` with exit `2`. Thread
+  children share `openSession` Phase 1 + background Phase 2 **Catalog Refresh** with lock-free
+  pre-fetch disk `checkedAt` re-reads (requiring entry validity for the active binary) to avoid
+  multi-process thundering herds, and re-query `model.list` (`{ refresh: false }`) to update editor
+  config options whenever `directoryRevision` increments. See ADR 0032 §§2.3, 4.1, 4.2, 5.1.
+
 ## Considered options
 
 - **All threads in one process.** One bad Extension would end every thread (ADR 0025 §1). Rejected.

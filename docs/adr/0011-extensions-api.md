@@ -1475,6 +1475,19 @@ On 2026-12-31, [CDA-578](https://datn-fit-hcmus.atlassian.net/browse/CDA-578) ([
   running Extension Command, and a command that called `ctx.cancelRun()` would otherwise abort
   itself.
 
+On 2027-01-02, [Wayfinder: Dynamic Model Catalog and Runtime Refresh](https://datn-fit-hcmus.atlassian.net/browse/CDA-686) ([ADR 0032](./0032-dynamic-model-catalog-and-runtime-refresh.md), [CDA-695](https://datn-fit-hcmus.atlassian.net/browse/CDA-695)) amended this record:
+
+- **Dynamic Extension `refreshModels` seam** (§7.1, §7.2, §8.1): `ExtensionProviderDeclaration`
+  adds optional `models?` (optional/empty only when `refreshModels` is supplied), credential-free
+  `refreshModels?(ctx: ExtensionProviderRefreshContext)` (`{ signal, force, baseUrl, providerId }`),
+  `refreshTtlMs?` (default `0`), and `cacheModels?` (default `true`). Cached Extension models bind
+  to `(providerId, extensionId, baseUrlOrigin)` and never surface when unloaded or untrusted;
+  returned payloads enforce strict validation plus a 1,000-model / 512 KiB cap and 15s fail-open
+  timeout; reload, replacement, or unregistration increments the provider's generation, aborts
+  `ctx.signal`, and drops late settlements; post-setup `registerProvider` runs Phase 1 + background
+  Phase 2 when the declaration changes. Disjoint provider namespaces and **Project Trust** gating
+  remain unchanged. See ADR 0032 §4.3.
+
 ## Considered options
 
 - **Creating a sixth workspace package (`@coding-agent/extensions`)**: rejected because Extensions

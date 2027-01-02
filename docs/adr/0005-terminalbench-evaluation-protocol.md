@@ -1031,6 +1031,13 @@ On 2026-12-30, [Wayfinder: Stage 6 Group 1, RPC mode, SDK and ACP](https://datn-
 - **Reasoning in the trajectory** (§6): live reasoning is off for `coding-agent run`, so what §6
   says about it stays true. See ADR 0029 §2.
 
+On 2027-01-02, [Wayfinder: Dynamic Model Catalog and Runtime Refresh](https://datn-fit-hcmus.atlassian.net/browse/CDA-686) ([ADR 0032](./0032-dynamic-model-catalog-and-runtime-refresh.md), [CDA-695](https://datn-fit-hcmus.atlassian.net/browse/CDA-695)) amended this record:
+
+- **Headless and TerminalBench Model Catalog isolation** (§5): `coding-agent run` (all profiles,
+  including `--profile terminalbench`) uses only the bundled **Model Catalog** baseline and never
+  reads `<CODING_AGENT_HOME>/models-cache.json` or performs network **Catalog Refresh** requests.
+  See ADR 0032 §4.1.
+
 ## Dependencies
 
 This protocol relies on two behaviors that belong to other decisions. It states what it needs from

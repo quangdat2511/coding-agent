@@ -141,6 +141,15 @@ One object on each line: first `session`, then the Session log entries, and last
 - **[ADR 0022](./0022-crash-logs-bug-reports-and-diagnostics.md) §1.1, §1.3**: the exit codes and
   the 8 s limit.
 
+### 8. Amendments
+
+On 2027-01-02, [Wayfinder: Dynamic Model Catalog and Runtime Refresh](https://datn-fit-hcmus.atlassian.net/browse/CDA-686) ([ADR 0032](./0032-dynamic-model-catalog-and-runtime-refresh.md), [CDA-695](https://datn-fit-hcmus.atlassian.net/browse/CDA-695)) amended this record:
+
+- **Model Cache restore and cold-miss `--model` fallback**: **One-shot mode** awaits Phase 1
+  **Model Cache** restore at startup without launching background Phase 2 network refreshes, and
+  runs one bounded 15s targeted Phase 2 refresh when an explicit `--model` misses on a cold cache
+  during an online start. See ADR 0032 §§4.1, 4.2.
+
 ## Considered options
 
 - **Extending `coding-agent run`.** Benchmark results depend on it (ADR 0005). Rejected.

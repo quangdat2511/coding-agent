@@ -211,6 +211,16 @@ Show `! provider/model-id` in the error tone, dropping `provider/` first when sp
 [CDA-425](https://datn-fit-hcmus.atlassian.net/browse/CDA-425) also defines the Credentials File
 problem notices and the separate Credentials File recheck on `/reload`.
 
+### 7. Amendments
+
+On 2027-01-02, [Wayfinder: Dynamic Model Catalog and Runtime Refresh](https://datn-fit-hcmus.atlassian.net/browse/CDA-686) ([ADR 0032](./0032-dynamic-model-catalog-and-runtime-refresh.md), [CDA-695](https://datn-fit-hcmus.atlassian.net/browse/CDA-695)) amended this record:
+
+- **`model.refresh` keybinding and Footer restraint** (§2, §3, §4): adds bindable action
+  `model.refresh` (default `ctrl+r`) to `modelSelector` and `scopedModels` key contexts, listed in
+  `/hotkeys` as `"refresh model catalogs"` and shown in bottom-border hints immediately before
+  `mode.leave`. Refresh status appears only inline inside `/model` and `/scoped-models` headers;
+  the **Footer** carries no background refresh indicator. See ADR 0032 §5.2.
+
 ## Consequences
 
 - The Keybindings File controls keys for the current actions. Editor kill-ring, word-jump, and

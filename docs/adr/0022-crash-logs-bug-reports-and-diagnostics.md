@@ -688,6 +688,22 @@ On 2026-12-30, [Wayfinder: Stage 6 Group 2, Package manager](https://datn-fit-hc
   `subcommand: "packages"`, `packageAction`, `flags.offline`, `flags.temporaryPackageCount`, and
   `CODING_AGENT_OFFLINE`. See ADR 0030 §7.
 
+On 2027-01-02, [Wayfinder: Dynamic Model Catalog and Runtime Refresh](https://datn-fit-hcmus.atlassian.net/browse/CDA-686) ([ADR 0032](./0032-dynamic-model-catalog-and-runtime-refresh.md), [CDA-695](https://datn-fit-hcmus.atlassian.net/browse/CDA-695)) amended this record:
+
+- **`"models"` Catalog Refresh and Model Cache diagnostics** (§4.1, §5): adds diagnostic codes
+  `catalog_refresh_failed`, `catalog_refresh_timeout`, `catalog_refresh_invalid_payload`,
+  `model_cache_corrupt`, `model_cache_write_failed`, `model_override_unmatched`,
+  `model_override_conflict`, and `models_file_catalog_shadow` under `subsystem: "models"` (with no
+  new `NoticeCode`). Background Phase 2 network failures record `severity: "info"` silently;
+  manual, cache-persistence (deduplicated once per Session), invalid Extension payload
+  (deduplicated per `(providerId, code)` per reload generation), and corrupt-cache recovery events
+  warn with single-line (max 200 chars) redaction stripping raw HTTP bodies, headers/cookies,
+  stack traces, and Extension `baseUrl`s while scrubbing cache paths via `scrubLocalPath`.
+- **`Debug Log` and `Bug Report` Model Cache summary** (§8.3, §8.4, §8.5): adds a compact,
+  redacted **Model Cache** summary section reporting file status, `schemaVersion`,
+  `sources[*].checkedAt`, and per-built-in-provider model count, `fetchedAt`, and `baselineSha256`
+  match without dumping raw model lists or Extension URLs/headers. See ADR 0032 §5.4.
+
 ## Considered Options
 
 - **Unredacted `/debug` dumping rendered TUI rows and messages (Pi's approach)**: leaks prompts,

@@ -26,6 +26,12 @@ _Avoid_: Model registry, models impl
 The model data shipped with the application for its built-in Model Providers. Models declared by the person or by an Extension are not part of it.
 _Avoid_: Model database, provider catalog, model source
 
+<!-- Amendment (CDA-695) -->
+
+**Catalog Refresh**:
+An asynchronous two-phase update of a Model Provider's models — first restoring cached entries, then fetching fresh entries from an external source — without changing Provider Credentials or the model metadata already bound to an in-flight Model Interaction.
+_Avoid_: Model sync, provider reload, dynamic provider, Extension Reload
+
 **Provider Credentials**:
 Authentication information and secret resolution needed to communicate with a Model Provider.
 _Avoid_: Provider auth, API key credential
@@ -72,8 +78,10 @@ _Avoid_: Provider features, model flags, feature set
 The caller-specified maximum number of attempts the AI transport layer may make to re-issue a request that fails before the response stream opens. It never retries after the first stream event or an HTTP 401 or 403 response.
 _Avoid_: Run retry, agent retry, loop retry
 
+<!-- Amendment (CDA-695) -->
+
 **Model Cost**:
-A model's list prices in USD per million tokens for uncached input, output, cache reads, and cache writes, bundled with that model's entry in the Provider Directory (sourced from provider price lists or declared in Custom Provider configuration). A zero rate means the Model Provider makes no separate charge; a model whose prices are not known has no Model Cost at all.
+A model's list prices in USD per million tokens for uncached input, output, cache reads, and cache writes, carried on that model's entry in the Provider Directory (from the Model Catalog, Catalog Refresh, or provider configuration). A zero rate means the Model Provider makes no separate charge; a model whose prices are not known has no Model Cost at all.
 _Avoid_: Catalog pricing, price table, rate card, pricing config
 
 **Context Window**:
