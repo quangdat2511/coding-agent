@@ -1247,6 +1247,9 @@ export interface TuiModel {
   is omitted outside Git and the separator and name are omitted for an unnamed Session. The
   right side shows the run state: a spinner with `running · turn 2/4` during a run, an amber
   `! waiting` while Follow-ups wait (§3.3), and a green `● idle` otherwise.
+  **Amendment (CDA-641).** See [ADR 0017](./0017-keybindings-and-status.md) §4 for the full list
+  of top-border run states, including Manual Compaction, Virtual Model routing, and running
+  Extension Commands (CDA-627); `● idle` is no longer shown for every other case.
 - Inside, top to bottom: the Session view (or Session picker, §8.5), Session separator, any
   Extension Widgets, Queue strip, Prompt separator (while the Queue strip or widgets show),
   Prompt, the model rows, conditional Extension Status row, and Footer
