@@ -300,8 +300,12 @@ function buildSanitizer(options: PrivacyOptions): Redact {
       : undefined;
 
   return (input: string): string => {
-    let clean = sanitize(stripIdentifiers ? sanitizeStage3(input, { bugReport: true }) : input);
-    for (const { pattern, label } of extraPaths) clean = clean.replace(pattern, label);
+    let prepared = stripIdentifiers ? sanitizeStage3(input, { bugReport: true }) : input;
+    // Replace realpaths before `diagnosticSanitizer` replaces `homedir()` with `<HOME>`,
+    // so symlinked `CODING_AGENT_HOME` / `repoRoot` inside `$HOME` (e.g. Windows `%TEMP%`)
+    // still map to `<CODING_AGENT_HOME>` / `<REPO>`.
+    for (const { pattern, label } of extraPaths) prepared = prepared.replace(pattern, label);
+    let clean = sanitize(prepared);
     if (stripIdentifiers) {
       clean = scrubPrivateGitIdentitiesAndStorePaths(clean);
       if (userPathPattern !== undefined) clean = clean.replace(userPathPattern, "$1<USER>");
