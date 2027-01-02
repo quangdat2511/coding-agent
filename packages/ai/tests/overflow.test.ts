@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { stream as streamAnthropic } from "../src/api/anthropic-responses.ts";
+import { stream as streamOpenAI } from "../src/api/chat-completions.ts";
 import { stream as streamGoogle } from "../src/api/google-generate-content.ts";
-import { stream as streamOpenAI } from "../src/api/openai-responses.ts";
 import type { Context, Model, ModelStreamEvent } from "../src/types.ts";
 import { isContextOverflowError } from "../src/utils/overflow.ts";
 
@@ -184,7 +184,7 @@ describe("isContextOverflowError", () => {
 });
 
 describe("adapter context_overflow error classification", () => {
-  it("openai-responses sets code: context_overflow for APIError.code === context_length_exceeded", async () => {
+  it("chat-completions sets code: context_overflow for APIError.code === context_length_exceeded", async () => {
     globalThis.fetch = (async () =>
       new Response(
         JSON.stringify({
@@ -206,7 +206,7 @@ describe("adapter context_overflow error classification", () => {
     }
   });
 
-  it("openai-responses sets code: context_overflow for OpenRouter error.metadata.error_type", async () => {
+  it("chat-completions sets code: context_overflow for OpenRouter error.metadata.error_type", async () => {
     globalThis.fetch = (async () =>
       new Response(
         JSON.stringify({
@@ -227,7 +227,7 @@ describe("adapter context_overflow error classification", () => {
     }
   });
 
-  it("openai-responses does not set context_overflow on HTTP 429 about tokens", async () => {
+  it("chat-completions does not set context_overflow on HTTP 429 about tokens", async () => {
     globalThis.fetch = (async () =>
       new Response(
         JSON.stringify({

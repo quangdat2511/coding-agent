@@ -353,7 +353,7 @@ export interface ResourceDiagnostic {
      failures (which emit no `AssistantMessage` in Coding Agent) still carry structured
      diagnostics (`httpStatus`, `providerErrorCode`, `requestId`, `phase`, `overflow`) without
      changing `AgentFailure` or ADR 0002.
-- **Initial emission points across all 3 `@coding-agent/ai` adapters** (`openai-responses`,
+- **Initial emission points across all 3 `@coding-agent/ai` adapters** (`chat-completions`,
   `anthropic-responses`, `google-generate-content`):
   - On `{ type: "error" }`: `provider_response_failure` (when `httpStatus` is present) or
     `provider_transport_failure` (network/stream failure without `httpStatus`), populating

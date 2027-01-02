@@ -1,7 +1,7 @@
 import { type Static, type TSchema, Type } from "typebox";
 import { Value } from "typebox/value";
 import { stream as anthropicStream } from "../api/anthropic-responses.ts";
-import { createChatCompletionsStream } from "../api/openai-responses.ts";
+import { createChatCompletionsStream } from "../api/chat-completions.ts";
 import { apiKeyFromEnv } from "../auth/helpers.ts";
 import type { ProviderCredentials } from "../auth/types.ts";
 import {

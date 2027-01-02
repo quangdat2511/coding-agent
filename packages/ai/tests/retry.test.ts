@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import { stream as anthropicStream } from "../src/api/anthropic-responses.ts";
-import { stream as openaiStream } from "../src/api/openai-responses.ts";
+import { stream as openaiStream } from "../src/api/chat-completions.ts";
 import type { Context, Model, ModelStream, ModelStreamEvent, StreamOptions } from "../src/types.ts";
 import { sanitizeMaxRetries } from "../src/utils/retry.ts";
 

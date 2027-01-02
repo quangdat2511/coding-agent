@@ -92,7 +92,7 @@ reusable instructions in the first developer message instead.
 ## 4. What this repo sends today
 
 Files: [`anthropic-responses.ts`](../../packages/ai/src/api/anthropic-responses.ts),
-[`openai-responses.ts`](../../packages/ai/src/api/openai-responses.ts),
+[`chat-completions.ts`](../../packages/ai/src/api/chat-completions.ts),
 [`opencode.ts`](../../packages/ai/src/providers/opencode.ts),
 [`openrouter.ts`](../../packages/ai/src/providers/openrouter.ts).
 
@@ -101,7 +101,7 @@ Files: [`anthropic-responses.ts`](../../packages/ai/src/api/anthropic-responses.
 | Anthropic request | `system` is the plain `context.systemPrompt` string; tools and messages carry no `cache_control`; no top-level `cache_control`. | **No caching is ever requested**, so `cache_creation_input_tokens` and `cache_read_input_tokens` stay 0 for Claude even though the 4 catalog `cacheWrite` rates exist. Cheapest fix: one top-level `cache_control` (automatic caching), TTL 5m. |
 | Anthropic `max_tokens` | `options?.maxTokens \|\| 4096`, always `stream: true`. | A `max_tokens: 0` keep-warm cannot use streaming, and `\|\| 4096` turns an explicit 0 into 4096. A keep-warm needs a separate non-streaming call path. |
 | Anthropic usage | Parses `cache_read_input_tokens` and `cache_creation_input_tokens` from `message_start`/delta usage. | Correct. Does not split 5m/1h (`cache_creation.ephemeral_*`); the 1h tier would be mispriced at the 5m rate if ever enabled. |
-| OpenAI request | **Despite its name, `openai-responses.ts` calls `client.chat.completions.create`** (Chat Completions), sets `stream_options.include_usage`, and sends no `prompt_cache_key`, `prompt_cache_retention`, `prompt_cache_options` or `prompt_cache_breakpoint`. | Implicit caching works with no parameters. `prompt_cache_key` is **not** needed on GPT-5.6+, but is recommended on earlier models and is what OpenRouter falls back to for sticky routing. OpenAI Chat Completions now documents `prompt_cache_options.mode` (including `explicit`), per-block `prompt_cache_breakpoint`, and request/per-breakpoint `ttl` (`30m`; `12h` is shown on per-breakpoint TTL but lifetimes are API-dependent). OpenRouter also accepts these on Chat Completions. Prewarm (`prompt_cache_options.prewarm`) is documented only on the Responses API, and 12h request-level TTL is documented as Responses-only in OpenAI's prompt-caching guide. A real Responses client would still be needed for prewarm / Responses-only semantics, not for basic explicit breakpoints or 30m TTL. |
+| OpenAI request | **`chat-completions.ts` calls `client.chat.completions.create`** (Chat Completions), sets `stream_options.include_usage`, and sends no `prompt_cache_key`, `prompt_cache_retention`, `prompt_cache_options` or `prompt_cache_breakpoint`. | Implicit caching works with no parameters. `prompt_cache_key` is **not** needed on GPT-5.6+, but is recommended on earlier models and is what OpenRouter falls back to for sticky routing. OpenAI Chat Completions now documents `prompt_cache_options.mode` (including `explicit`), per-block `prompt_cache_breakpoint`, and request/per-breakpoint `ttl` (`30m`; `12h` is shown on per-breakpoint TTL but lifetimes are API-dependent). OpenRouter also accepts these on Chat Completions. Prewarm (`prompt_cache_options.prewarm`) is documented only on the Responses API, and 12h request-level TTL is documented as Responses-only in OpenAI's prompt-caching guide. A real Responses client would still be needed for prewarm / Responses-only semantics, not for basic explicit breakpoints or 30m TTL. |
 | OpenAI usage | Reads `prompt_tokens_details.cached_tokens` and `cache_write_tokens`; uncached = prompt − cached − write. | Correct for GPT-5.6+ (write is a separate billed bucket). On earlier models `cache_write_tokens` is absent, which is also correct. |
 | System prompt placement | Chat Completions `role: "system"` message first. | Fine for caching; keep dynamic content (timestamps, cwd, git status) out of the prefix and after the last breakpoint. |
 | OpenRouter | Sends only `HTTP-Referer` and `X-Title`. No `session_id`/`x-session-id`, no `prompt_cache_key`. | Sticky routing falls back to a hash of the first two messages and only starts after a hit. A stable `session_id` per Agent Run would start it on turn one. Claude via OpenRouter currently gets no `cache_control` either. |
@@ -134,7 +134,7 @@ already chose the initial implementation scope (keep Chat Completions; Anthropic
 breakpoints). Re-open only if product needs change.
 
 - Add top-level `cache_control` to the Anthropic adapter (and map `ephemeral_5m/1h` usage).
-- Decide whether `openai-responses.ts` should become a real Responses client. Basic explicit
+- Decide whether to add a real Responses client. Basic explicit
   breakpoints / 30m TTL are now documented on Chat Completions (and accepted by OpenRouter), but
   prewarm and 12h request-level TTL remain Responses-only / API-dependent in OpenAI docs.
 - Send a per-run `prompt_cache_key` (OpenAI direct, especially older models) and `session_id`

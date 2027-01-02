@@ -1,4 +1,4 @@
-import { createChatCompletionsStream } from "../api/openai-responses.ts";
+import { createChatCompletionsStream } from "../api/chat-completions.ts";
 import { apiKeyFromEnv } from "../auth/helpers.ts";
 import { applyCapabilities, OPENCODE_GO_CHAT_COMPLETIONS_CAPABILITIES } from "../capabilities.ts";
 import { PROVIDER_CREDENTIAL_ENV_VARS_BY_PROVIDER } from "../credentials.ts";

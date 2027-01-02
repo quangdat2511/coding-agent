@@ -1,7 +1,7 @@
 import { expect, it } from "bun:test";
 import { stream as anthropic } from "../src/api/anthropic-responses.ts";
+import { stream as openai } from "../src/api/chat-completions.ts";
 import { stream as google } from "../src/api/google-generate-content.ts";
-import { stream as openai } from "../src/api/openai-responses.ts";
 import {
   type AssistantMessage,
   appendAssistantMessageDiagnostic,

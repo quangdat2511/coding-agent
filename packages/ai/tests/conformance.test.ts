@@ -30,8 +30,8 @@
 
 import { describe, expect, it } from "bun:test";
 import { stream as anthropicStream } from "../src/api/anthropic-responses.ts";
+import { stream as openaiStream } from "../src/api/chat-completions.ts";
 import { stream as googleStream } from "../src/api/google-generate-content.ts";
-import { stream as openaiStream } from "../src/api/openai-responses.ts";
 import type { Context, Model, ModelCapabilities, ModelStream } from "../src/types.ts";
 import {
   loadFixture,

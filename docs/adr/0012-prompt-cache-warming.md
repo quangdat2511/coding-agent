@@ -334,8 +334,8 @@ A `promptCache` override merges field by field onto the variant default, so over
   1. `runHeadless` fixes `Cache Warming` to `"off"` (Pi defaults to `"idle"` in print/SDK modes).
   2. Wire-level cache capabilities live on `ModelCapabilities` (`ADR 0006 §2`) rather than a Pi
      `compat` object or `*.models.json` fields.
-  3. OpenAI scope targets `chat_completions` (`openai-responses.ts` does not yet speak
-     `/v1/responses`), and `disableContinuation` / non-trivial Anthropic budget-thinking gating wait
+  3. OpenAI scope targets `chat_completions` (no adapter speaks `/v1/responses`
+     yet), and `disableContinuation` / non-trivial Anthropic budget-thinking gating wait
      until message threads and reasoning-budget `StreamOptions` exist in `@coding-agent/ai`.
   4. `CODING_AGENT_CACHE_WARMING` and `CODING_AGENT_CACHE_WARMING_NOTICES` provide env overrides
      alongside `<CODING_AGENT_HOME>/settings.json`.

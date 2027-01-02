@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { stream } from "../src/api/openai-responses.ts";
+import { stream } from "../src/api/chat-completions.ts";
 import { createProviderDirectory } from "../src/providers/registry.ts";
 import { loadFixture, sseResponse, withFixtureFetch } from "./fixtures/fixture-fetch.ts";
 
