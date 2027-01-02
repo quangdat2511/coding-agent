@@ -136,8 +136,6 @@ export function readRequest(line: InputLine): RpcRequest | RpcFailure {
       } else {
         error = anyOfError;
       }
-    } else {
-      error = anyOfError;
     }
   }
   if (error === undefined) return message as RpcRequest;
