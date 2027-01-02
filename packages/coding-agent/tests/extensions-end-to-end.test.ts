@@ -1,15 +1,17 @@
 import { describe, expect, it } from "bun:test";
 import { cp, mkdir, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { InMemoryTelemetryContext } from "@coding-agent/ai/telemetry";
+import { InMemoryTelemetryContext, type TelemetryContext } from "@coding-agent/ai/telemetry";
 import { assertRecordedSpansMatchSchemas } from "@coding-agent/ai/telemetry/testing";
 import type { TuiModel } from "@coding-agent/tui";
 import { createConfiguredChildLauncher } from "../src/child-launcher.ts";
+import { systemClock } from "../src/clock-and-ids.ts";
 import type { BuiltinExtensionDescriptor } from "../src/extensions/loader.ts";
 import { type ExtensionUIContext, Type } from "../src/extensions/public.ts";
 import { runHeadless } from "../src/headless.ts";
 import { runInteractive } from "../src/interactive.ts";
 import type { InteractiveArgs } from "../src/interactive-args.ts";
+import { JsonlFileTelemetryContext } from "../src/telemetry/jsonl-sink.ts";
 import { CODING_AGENT_TELEMETRY_SCHEMAS } from "../src/telemetry-schema.ts";
 import { type FakeTui, fakeTui, waitFor } from "./support/fake-tui.ts";
 import { NAMED_TASK_FILE, NAMED_TASK_REPO, READ_ONLY_RUN } from "./support/named-task.ts";
@@ -97,7 +99,7 @@ async function awaitIdle(tui: FakeTui): Promise<void> {
 }
 
 function startInteractive(options: {
-  readonly telemetry?: InMemoryTelemetryContext;
+  readonly telemetry?: TelemetryContext;
   readonly cwd: string;
   readonly repoRoot: string;
   readonly agentHome: string;
@@ -1116,8 +1118,9 @@ describe("Extensions API source-mode end-to-end integration", () => {
   }, 30_000);
 });
 
-it("records all nine span kinds in a Session without recording sensitive payloads", async () => {
-  const telemetry = new InMemoryTelemetryContext();
+// One Session with a Tool Call, an Extension failure and a Manual Compaction, whose payloads all
+// carry "private-".
+async function runPrivateTask(telemetry: TelemetryContext): Promise<void> {
   await withTemporaryDirectory(async (directory) => {
     const repoRoot = join(directory, "private-repo");
     await cp(NAMED_TASK_REPO, repoRoot, { recursive: true });
@@ -1166,11 +1169,40 @@ it("records all nine span kinds in a Session without recording sensitive payload
       },
     );
   });
+}
+
+const ALL_SPAN_NAMES = new Set(
+  CODING_AGENT_TELEMETRY_SCHEMAS.flatMap((schema) => Object.keys(schema.spans)),
+);
+
+it("writes all nine span kinds to a Local Telemetry Trace without sensitive payloads", async () => {
+  await withTemporaryDirectory(async (directory) => {
+    const path = join(directory, "trace.jsonl");
+    await runPrivateTask(
+      new JsonlFileTelemetryContext({
+        target: { kind: "custom", path },
+        clock: systemClock,
+        // The spans themselves must carry nothing private, before any redaction.
+        sanitize: (text) => text,
+      }),
+    );
+    const text = await Bun.file(path).text();
+    const names = text
+      .trimEnd()
+      .split("\n")
+      .map((line) => JSON.parse(line).name);
+    expect(new Set(names)).toEqual(ALL_SPAN_NAMES);
+    expect(text).not.toContain("private-");
+    expect(text).not.toContain(SECRET);
+  });
+});
+
+it("records all nine span kinds in a Session without recording sensitive payloads", async () => {
+  const telemetry = new InMemoryTelemetryContext();
+  await runPrivateTask(telemetry);
   const spans = telemetry.getSpans();
   assertRecordedSpansMatchSchemas(spans, CODING_AGENT_TELEMETRY_SCHEMAS);
-  expect(new Set(spans.map((s) => s.name))).toEqual(
-    new Set(CODING_AGENT_TELEMETRY_SCHEMAS.flatMap((s) => Object.keys(s.spans))),
-  );
+  expect(new Set(spans.map((s) => s.name))).toEqual(ALL_SPAN_NAMES);
   expect(spans.every((s) => s.settled)).toBe(true);
   for (const span of spans) {
     if (span.parentId !== null) {

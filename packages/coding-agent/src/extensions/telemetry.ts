@@ -67,9 +67,11 @@ export function createHookSpanStarter(
   context: TelemetryContext | undefined,
   sessionId: () => string,
 ) {
-  if (!context || context.disabled) return undefined;
+  if (!context) return undefined;
   const start = createTypedSpanStarter(context, [HOOK_SCHEMA]);
   return (extensionId: string, hook: HookName, signal?: AbortSignal) => {
+    // Read at each call: `/settings` can turn the Local Telemetry Trace on or off in a Session.
+    if (context.disabled) return undefined;
     const done = Promise.withResolvers<void>();
     let outcome: "completed" | "blocked" | "timed_out" | "failed" | "cancelled" = "completed";
     let code: "invalid_result" | "exception" | "timeout" | undefined;

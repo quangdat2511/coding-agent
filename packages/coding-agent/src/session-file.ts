@@ -274,10 +274,7 @@ function retryingWrites({
   sessionId,
 }: SessionFileAccess) {
   const retries = (platform ?? process.platform) === "win32" ? WINDOWS_RETRIES : 0;
-  const start =
-    telemetry && !telemetry.disabled
-      ? createTypedSpanStarter(telemetry, [CODING_AGENT_TELEMETRY_SCHEMA])
-      : undefined;
+  const start = telemetry && createTypedSpanStarter(telemetry, [CODING_AGENT_TELEMETRY_SCHEMA]);
   return (write: () => void, text: string, record: RecordType, event?: RunEvent["type"]) => {
     let count = 0;
     function attempt() {
@@ -291,7 +288,8 @@ function retryingWrites({
         }
       }
     }
-    if (!start) return attempt();
+    // Read at each write: `/settings` can turn the Local Telemetry Trace on or off in a Session.
+    if (!start || telemetry?.disabled) return attempt();
     runSyncSpan(start, sessionId ?? "unknown", record, event, text, attempt, () => count);
   };
 }

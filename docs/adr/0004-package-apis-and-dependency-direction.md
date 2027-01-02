@@ -1759,7 +1759,8 @@ On 2026-12-27, [Wayfinder: Stage 6 Group 3, Crash logs, diagnostics and Telemetr
   - Co-locates Structured Span Telemetry under `packages/ai/src/telemetry/` (preserving the
     5-package graph) with two new subpaths in `packages/ai/package.json`: `"./telemetry"`
     (`TelemetryContext`, `TelemetrySpan`, `NOOP_TELEMETRY_CONTEXT`, `InMemoryTelemetryContext`,
-    compile-time schema DSL, `AI_TELEMETRY_SCHEMA`) and `"./telemetry/testing"` (runner-agnostic
+    `TelemetryRecorder` (added by CDA-541, ADR 0023 §10), compile-time schema DSL,
+    `AI_TELEMETRY_SCHEMA`) and `"./telemetry/testing"` (runner-agnostic
     10-case `createTelemetryAdapterConformance` and `validateRecordedSpans` /
     `assertRecordedSpansMatchSchemas`, using pure TypeScript assertions with zero `node:*` or
     `bun:test` imports). Main entry `packages/ai/src/index.ts` re-exports only

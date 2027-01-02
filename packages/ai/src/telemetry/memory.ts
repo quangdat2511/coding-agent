@@ -68,11 +68,42 @@ function mayBeThenable(value: unknown): boolean {
   }
 }
 
-class Recording {
-  readonly spans: RecordedTelemetrySpan[] = [];
+/** What a recording adapter does with each span. The recorder ignores whatever an observer throws. */
+export interface TelemetryRecorderObserver {
+  /** Called before the callback runs. `span` stays the same live object until it settles. */
+  onStart?(span: RecordedTelemetrySpan): void;
+  /** Called after an event was added to `span.events`. */
+  onEvent?(span: RecordedTelemetrySpan): void;
+  /** Called synchronously at settlement, in `endSequence` order. */
+  onSettle?(span: RecordedTelemetrySpan): void;
+}
+
+/**
+ * The span lifecycle that recording adapters share. It keeps no span itself and reads no clock, so
+ * an adapter stores or times spans in its observer.
+ */
+export class TelemetryRecorder implements TelemetryContext {
+  private nextSpanId = 1;
   private nextEndSequence = 1;
 
-  start<T>(
+  constructor(private readonly observer: TelemetryRecorderObserver) {}
+
+  startSpan<T>(
+    options: SpanOptions,
+    callback: (span: TelemetrySpan) => T | Promise<T>,
+  ): Promise<T> {
+    return this.start(null, options, callback);
+  }
+
+  private notify(hook: "onStart" | "onEvent" | "onSettle", span: RecordedTelemetrySpan): void {
+    try {
+      this.observer[hook]?.(span);
+    } catch {
+      /* Telemetry never changes the outcome of the work it observes. */
+    }
+  }
+
+  private start<T>(
     parentId: number | null,
     options: SpanOptions,
     callback: (span: TelemetrySpan) => T | Promise<T>,
@@ -87,14 +118,15 @@ class Recording {
     const events: RecordedTelemetryEvent[] = [];
     const record = {
       ...initial,
-      id: this.spans.length + 1,
+      id: this.nextSpanId++,
       parentId,
       events,
       status: { status: "ok" } as SpanStatus,
       settled: false,
       endSequence: undefined as number | undefined,
     };
-    this.spans.push(record);
+    this.notify("onStart", record);
+    const addedEvent = () => this.notify("onEvent", record);
     let explicit = false;
     const span: TelemetrySpan = {
       startSpan: (child, run) =>
@@ -105,7 +137,9 @@ class Recording {
           events.push({ name, attributes: copyAttributes(attributes) });
         } catch {
           /* Ignore unreadable events. */
+          return;
         }
+        addedEvent();
       },
       setAttributes(attributes) {
         if (record.settled) return;
@@ -128,6 +162,7 @@ class Recording {
     const settle = () => {
       record.settled = true;
       record.endSequence = this.nextEndSequence++;
+      this.notify("onSettle", record);
     };
     const reject = (reason: unknown) => {
       if (!explicit) record.status = failure(reason);
@@ -151,13 +186,18 @@ class Recording {
   }
 }
 
+function startRecording() {
+  const spans: RecordedTelemetrySpan[] = [];
+  return { spans, recorder: new TelemetryRecorder({ onStart: (span) => void spans.push(span) }) };
+}
+
 export class InMemoryTelemetryContext implements TelemetryContext {
-  private recording = new Recording();
+  private recording = startRecording();
   startSpan<T>(
     options: SpanOptions,
     callback: (span: TelemetrySpan) => T | Promise<T>,
   ): Promise<T> {
-    return this.recording.start(null, options, callback);
+    return this.recording.recorder.startSpan(options, callback);
   }
   getSpans(): readonly RecordedTelemetrySpan[] {
     return this.recording.spans.map((span) => ({
@@ -172,6 +212,6 @@ export class InMemoryTelemetryContext implements TelemetryContext {
   }
   clear(): void {
     // Outstanding callbacks retain their old recording and cannot consume new IDs.
-    this.recording = new Recording();
+    this.recording = startRecording();
   }
 }
