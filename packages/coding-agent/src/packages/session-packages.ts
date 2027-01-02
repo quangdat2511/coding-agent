@@ -4,11 +4,36 @@ import { fromPackageDiagnostic, type ResourceDiagnosticInput } from "../resource
 import type { SettingsManager } from "../settings/manager.ts";
 import type { ProjectTrust } from "../trust/project-trust.ts";
 import {
+  type ListedPackageStatus,
   PackageManager,
   type PackageProgressHandler,
+  type PackageResolveSummary,
   type RepositoryTrustStatus,
   type ResolvedPackages,
 } from "./manager.ts";
+import type { PackageScope } from "./source.ts";
+
+export interface PackageInventoryDebugEntry {
+  readonly canonicalIdentity: string;
+  readonly scope: PackageScope;
+  readonly sourceType: "npm" | "git" | "local";
+  readonly status: ListedPackageStatus;
+  readonly pinned: boolean;
+  readonly filtered: boolean;
+  readonly counts: {
+    readonly extensions: number;
+    readonly skills: number;
+    readonly prompts: number;
+  };
+}
+
+export interface PackagesDebugSnapshot {
+  readonly repositoryTrust: RepositoryTrustStatus;
+  readonly offline: boolean;
+  readonly gitAvailable: boolean | "unknown";
+  readonly inventory: readonly PackageInventoryDebugEntry[];
+  readonly lastResolve: PackageResolveSummary;
+}
 
 // The Packages of one Session (ADR 0030 §4.1): `PackageManager.resolve()` runs once at startup and
 // once per `/reload`, and Extensions, Skills and Prompt Templates all read that one snapshot.
@@ -39,6 +64,7 @@ export interface PackageResolution {
 
 export interface SessionPackages {
   current(): ResolvedPackages;
+  debugSnapshot(): PackagesDebugSnapshot;
   // Fail-open: a failure leaves no Packages, with a diagnostic.
   resolve(
     mode: "startup" | "reload",
@@ -93,6 +119,21 @@ export function createSessionPackages(options: SessionPackagesOptions): SessionP
 
   return {
     current: () => snapshot,
+    debugSnapshot: () => ({
+      repositoryTrust: repositoryTrustStatusOf(projectTrust),
+      offline: manager.isOffline(offline),
+      gitAvailable: manager.gitAvailable(),
+      inventory: snapshot.packages.map((entry) => ({
+        canonicalIdentity: entry.redactedIdentity,
+        scope: entry.scope,
+        sourceType: entry.sourceType,
+        status: entry.status,
+        pinned: entry.pinned,
+        filtered: entry.filtered,
+        counts: entry.counts,
+      })),
+      lastResolve: snapshot.summary,
+    }),
     async resolve(mode, signal, onProgress) {
       try {
         snapshot = await manager.resolve({
@@ -121,6 +162,8 @@ export function createSessionPackages(options: SessionPackagesOptions): SessionP
             message: redact(diag.message),
             ...(diag.path === undefined ? {} : { path: redact(diag.path) }),
             ...(diag.origin === undefined ? {} : { origin: diag.origin }),
+            ...(diag.tool === undefined ? {} : { tool: diag.tool }),
+            ...(diag.exitCode === undefined ? {} : { exitCode: diag.exitCode }),
           },
           mode,
         ),

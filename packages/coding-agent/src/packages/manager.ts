@@ -297,6 +297,14 @@ export interface ResolvedPackages {
 const GIT_UPDATE_CONCURRENCY = 4;
 const FULL_SHA_PATTERN = /^[0-9a-f]{40}$/i;
 
+type PackageInstallDiskFailure = {
+  readonly ok: false;
+  readonly code: PackageErrorCode;
+  readonly message: string;
+  readonly tool?: "bun" | "git";
+  readonly exitCode?: number | null;
+};
+
 export const UNTRUSTED_REPOSITORY_PACKAGES_MESSAGE =
   "Repository Packages are not trusted for this repository. Run /trust or pass --trust-project.";
 
@@ -339,6 +347,7 @@ export class PackageManager {
   readonly #platform: NodeJS.Platform;
   readonly #redact?: Redact;
   readonly #lockOptions?: Omit<AcquireStoreLockOptions, "signal" | "platform">;
+  #gitAvailable: boolean | "unknown" = "unknown";
 
   constructor(options: PackageManagerOptions) {
     this.#codingAgentHome = options.codingAgentHome;
@@ -358,6 +367,20 @@ export class PackageManager {
 
   isOffline(flagOffline?: boolean): boolean {
     return flagOffline === true || isOfflineEnv(this.#env, this.#platform);
+  }
+
+  gitAvailable(): boolean | "unknown" {
+    return this.#gitAvailable;
+  }
+
+  async #runGit(options: Parameters<typeof runGit>[0]): Promise<PackageRunResult> {
+    const result = await runGit(options);
+    if (result.errorCode === "git_not_found") {
+      this.#gitAvailable = false;
+    } else if (result.ok || result.errorCode === "non_zero_exit") {
+      this.#gitAvailable = true;
+    }
+    return result;
   }
 
   async install(
@@ -1333,6 +1356,8 @@ export class PackageManager {
               code: locked.value.code,
               message: locked.value.message,
               origin: redactedId,
+              ...(locked.value.tool === undefined ? {} : { tool: locked.value.tool }),
+              ...(locked.value.exitCode === undefined ? {} : { exitCode: locked.value.exitCode }),
             });
             packages.push({
               scope,
@@ -1611,7 +1636,7 @@ export class PackageManager {
             source.ref !== undefined &&
             FULL_SHA_PATTERN.test(source.ref)
           ) {
-            const head = await runGit({
+            const head = await this.#runGit({
               launcher: this.#launcher,
               cwd: candidatePath,
               args: ["rev-parse", "HEAD"],
@@ -1701,6 +1726,15 @@ export class PackageManager {
                 (!locked.ok && locked.code === "aborted") ||
                 (locked.ok && !locked.value.ok && locked.value.code === "aborted");
               if (isAbort) cancelled = true;
+              const errMeta =
+                locked.ok && !locked.value.ok
+                  ? {
+                      ...(locked.value.tool === undefined ? {} : { tool: locked.value.tool }),
+                      ...(locked.value.exitCode === undefined
+                        ? {}
+                        : { exitCode: locked.value.exitCode }),
+                    }
+                  : {};
               if (hasCache) {
                 // Fall back to existing valid cache with a warning.
                 diagnostics.push({
@@ -1708,6 +1742,7 @@ export class PackageManager {
                   code: "temporary_refresh_fallback",
                   message: `Could not refresh ${redactedId}; using cached copy (${errMsg}).`,
                   origin: redactedId,
+                  ...errMeta,
                 });
                 packageRoot = candidatePath;
               } else {
@@ -1718,6 +1753,7 @@ export class PackageManager {
                   code: isAbort ? "aborted" : "temporary_install_failed",
                   message: errMsg,
                   origin: redactedId,
+                  ...errMeta,
                 });
                 pushUnresolved("failed");
                 return;
@@ -1978,7 +2014,7 @@ export class PackageManager {
     // up to an enclosing repository (such as the user's own repo) and `reset --hard` it.
     let toplevelMatches = false;
     if (existsSync(join(targetDir, ".git"))) {
-      const toplevel = await runGit({ ...gitCommon, args: ["rev-parse", "--show-toplevel"] });
+      const toplevel = await this.#runGit({ ...gitCommon, args: ["rev-parse", "--show-toplevel"] });
       if (toplevel.ok && toplevel.stdout.trim().length > 0) {
         const [realTop, realTarget] = await Promise.all([
           realpath(toplevel.stdout.trim()).catch(() => resolve(toplevel.stdout.trim())),
@@ -2012,7 +2048,7 @@ export class PackageManager {
       };
     }
 
-    const headBefore = await runGit({ ...gitCommon, args: ["rev-parse", "HEAD"] });
+    const headBefore = await this.#runGit({ ...gitCommon, args: ["rev-parse", "HEAD"] });
     if (!headBefore.ok) {
       return {
         scope,
@@ -2029,14 +2065,14 @@ export class PackageManager {
       source.ref !== undefined
         ? ["fetch", "--depth", "1", "--no-tags", "origin", source.ref]
         : ["fetch", "--depth", "1", "--no-tags", "origin", "HEAD"];
-    let fetched = await runGit({ ...gitCommon, args: fetchArgs });
+    let fetched = await this.#runGit({ ...gitCommon, args: fetchArgs });
     if (
       !fetched.ok &&
       !fetched.aborted &&
       source.ref !== undefined &&
       fetched.errorCode === "non_zero_exit"
     ) {
-      fetched = await runGit({
+      fetched = await this.#runGit({
         ...gitCommon,
         args: ["fetch", "--no-tags", "origin", source.ref],
       });
@@ -2051,7 +2087,10 @@ export class PackageManager {
       };
     }
 
-    const fetchHead = await runGit({ ...gitCommon, args: ["rev-parse", "FETCH_HEAD^{commit}"] });
+    const fetchHead = await this.#runGit({
+      ...gitCommon,
+      args: ["rev-parse", "FETCH_HEAD^{commit}"],
+    });
     if (
       fetchHead.ok &&
       headBefore.stdout.trim().length > 0 &&
@@ -2078,7 +2117,10 @@ export class PackageManager {
       };
     }
 
-    const reset = await runGit({ ...gitCommon, args: ["reset", "--hard", "FETCH_HEAD^{commit}"] });
+    const reset = await this.#runGit({
+      ...gitCommon,
+      args: ["reset", "--hard", "FETCH_HEAD^{commit}"],
+    });
     if (!reset.ok) {
       return {
         scope,
@@ -2089,7 +2131,7 @@ export class PackageManager {
       };
     }
 
-    const clean = await runGit({ ...gitCommon, args: ["clean", "-fdx"] });
+    const clean = await this.#runGit({ ...gitCommon, args: ["clean", "-fdx"] });
     if (!clean.ok) {
       return {
         scope,
@@ -2294,10 +2336,7 @@ export class PackageManager {
     source: ParsedNpmSource,
     layout: PackageStoreLayout,
     options: { readonly offline: boolean; readonly signal?: AbortSignal },
-  ): Promise<
-    | { readonly ok: true; readonly installedPath: string }
-    | { readonly ok: false; readonly code: PackageErrorCode; readonly message: string }
-  > {
+  ): Promise<{ readonly ok: true; readonly installedPath: string } | PackageInstallDiskFailure> {
     try {
       await ensureNpmStore(layout, this.#platform);
     } catch (error) {
@@ -2336,7 +2375,7 @@ export class PackageManager {
     },
   ): Promise<
     | { readonly ok: true; readonly installedPath: string; readonly backupDir?: string }
-    | { readonly ok: false; readonly code: PackageErrorCode; readonly message: string }
+    | PackageInstallDiskFailure
   > {
     try {
       if (!options.skipEnsureStore) {
@@ -2367,7 +2406,7 @@ export class PackageManager {
       };
 
       if (source.ref === undefined) {
-        const clone = await runGit({
+        const clone = await this.#runGit({
           ...gitCommon,
           cwd: layout.stagingRoot,
           args: [
@@ -2385,12 +2424,12 @@ export class PackageManager {
           return this.#mapRunFailure(clone, options.offline);
         }
       } else {
-        const init = await runGit({ ...gitCommon, cwd: stagingDir, args: ["init"] });
+        const init = await this.#runGit({ ...gitCommon, cwd: stagingDir, args: ["init"] });
         if (!init.ok) {
           await removeStagingDirWithRetries(stagingDir, { platform: this.#platform });
           return this.#mapRunFailure(init, options.offline);
         }
-        const addRemote = await runGit({
+        const addRemote = await this.#runGit({
           ...gitCommon,
           cwd: stagingDir,
           args: ["remote", "add", "origin", source.cloneUrl],
@@ -2399,14 +2438,14 @@ export class PackageManager {
           await removeStagingDirWithRetries(stagingDir, { platform: this.#platform });
           return this.#mapRunFailure(addRemote, options.offline);
         }
-        let fetch = await runGit({
+        let fetch = await this.#runGit({
           ...gitCommon,
           cwd: stagingDir,
           args: ["fetch", "--depth", "1", "--no-tags", "origin", source.ref],
         });
         if (!fetch.ok && !fetch.aborted && fetch.errorCode === "non_zero_exit") {
           // Fallback to deeper fetch when shallow fetch-by-SHA is unsupported.
-          fetch = await runGit({
+          fetch = await this.#runGit({
             ...gitCommon,
             cwd: stagingDir,
             args: ["fetch", "--no-tags", "origin", source.ref],
@@ -2416,7 +2455,7 @@ export class PackageManager {
           await removeStagingDirWithRetries(stagingDir, { platform: this.#platform });
           return this.#mapRunFailure(fetch, options.offline);
         }
-        const checkout = await runGit({
+        const checkout = await this.#runGit({
           ...gitCommon,
           cwd: stagingDir,
           args: ["checkout", "--detach", "FETCH_HEAD"],
@@ -2488,12 +2527,29 @@ export class PackageManager {
   #mapRunFailure(
     run: PackageRunResult,
     offline: boolean,
-  ): { readonly ok: false; readonly code: PackageErrorCode; readonly message: string } {
+  ): {
+    readonly ok: false;
+    readonly code: PackageErrorCode;
+    readonly message: string;
+    readonly tool: "bun" | "git";
+    readonly exitCode: number | null;
+  } {
+    const meta = { tool: run.tool, exitCode: run.exitCode } as const;
     if (run.aborted || run.errorCode === "aborted") {
-      return { ok: false, code: "aborted", message: run.message ?? "Operation was cancelled." };
+      return {
+        ok: false,
+        code: "aborted",
+        message: run.message ?? "Operation was cancelled.",
+        ...meta,
+      };
     }
     if (run.errorCode === "git_not_found") {
-      return { ok: false, code: "git_not_found", message: run.message ?? "git was not found." };
+      return {
+        ok: false,
+        code: "git_not_found",
+        message: run.message ?? "git was not found.",
+        ...meta,
+      };
     }
     if (offline && run.tool === "bun") {
       return {
@@ -2501,12 +2557,14 @@ export class PackageManager {
         code: "offline",
         message:
           `Offline package install failed (package may not be cached): ${run.message ?? ""}`.trim(),
+        ...meta,
       };
     }
     return {
       ok: false,
       code: "operation_failed",
       message: run.message ?? `${run.tool} failed.`,
+      ...meta,
     };
   }
 

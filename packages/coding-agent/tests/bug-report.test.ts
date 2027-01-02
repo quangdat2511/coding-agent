@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test";
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -14,9 +15,11 @@ import {
 import { realpath } from "node:fs/promises";
 import { hostname, tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
+import type { ChildProcess, ChildProcessLauncher } from "@coding-agent/tools";
 import {
   BUG_REPORT_MAX_BYTES,
   BUG_REPORT_MAX_DIAGNOSTICS,
+  BUG_REPORT_MAX_PACKAGES,
   DEBUG_LOG_MAX_BYTES,
   DEBUG_LOG_RETENTION,
   runStandaloneBugReport,
@@ -27,6 +30,7 @@ import {
 import { parseCommandLine } from "../src/command-line.ts";
 import { createAddOnlyRedactor } from "../src/diagnostics.ts";
 import { mcpAuthStorePath, updateMcpAuthEntry } from "../src/mcp/auth-store.ts";
+import { PackageManager } from "../src/packages/manager.ts";
 import type { DiagnosticStoreSnapshot, ResourceDiagnostic } from "../src/resource-diagnostics.ts";
 import { createSessionController } from "../src/session-controller.ts";
 import { sessionsFolder } from "../src/sessions-folder.ts";
@@ -829,4 +833,623 @@ it("redacts custom provider credentials and usernames outside home directories i
   const md = readFileSync(join(cwd, "report.md"), "utf8");
   expect(md).not.toContain("custom-secret-sentinel");
   expect(md).toContain("/tmp/<USER>/work");
+});
+
+describe("Package Manager coverage: Debug Log (/debug)", () => {
+  it("emits additive packages section with schemaVersion 1, local redaction, gitAvailable prior probe, and count-only Effective Settings", async () => {
+    const home = makeTempDir("pkg-debug-home-");
+    const repoRoot = makeTempDir("pkg-debug-repo-");
+    writeFileSync(
+      join(home, "settings.json"),
+      JSON.stringify({
+        packages: [
+          "npm:@acme/tools@1.2.3",
+          "git:git.corp.internal/team/secret-repo@main",
+          "./local-pkg",
+        ],
+      }),
+    );
+    const manager = await SettingsManager.create({ home, repoRoot, env: {} });
+    const result = await writeDebugLog({
+      home,
+      repoRoot,
+      env: { CODING_AGENT_OFFLINE: "1" },
+      redact: (text) => text,
+      entryPoint: "tui:/debug",
+      diagnostics: emptyDiagnostics(),
+      settings: {
+        snapshot: manager.getSnapshot(),
+        globalRaw: manager.getGlobalRaw(),
+        repoRaw: manager.getRepoRaw(),
+      },
+      packages: {
+        repositoryTrust: "untrusted",
+        offline: true,
+        gitAvailable: "unknown",
+        inventory: [
+          {
+            canonicalIdentity: "npm:@acme/tools",
+            scope: "global",
+            sourceType: "npm",
+            status: "pinned",
+            pinned: true,
+            filtered: false,
+            counts: { extensions: 1, skills: 2, prompts: 0 },
+          },
+          {
+            canonicalIdentity: "git:git.corp.internal/team/secret-repo",
+            scope: "global",
+            sourceType: "git",
+            status: "installed",
+            pinned: true,
+            filtered: true,
+            counts: { extensions: 0, skills: 1, prompts: 1 },
+          },
+          {
+            canonicalIdentity: `local:${join(repoRoot, "tools", "my-pkg")}`,
+            scope: "repository",
+            sourceType: "local",
+            status: "installed",
+            pinned: false,
+            filtered: false,
+            counts: { extensions: 1, skills: 0, prompts: 0 },
+          },
+        ],
+        lastResolve: {
+          phase: "startup",
+          attempted: 3,
+          installed: 1,
+          skippedOffline: 1,
+          skippedUntrusted: 0,
+          failed: 0,
+          cancelled: false,
+          durationMs: 42,
+        },
+      },
+    });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error("write failed");
+    const raw = readFileSync(result.path, "utf8");
+    const payload = JSON.parse(raw);
+    expect(payload.schemaVersion).toBe(1);
+    expect(payload.packages).toEqual({
+      repositoryTrust: "untrusted",
+      offline: true,
+      gitAvailable: "unknown",
+      inventory: [
+        {
+          canonicalIdentity: "npm:@acme/tools",
+          scope: "global",
+          sourceType: "npm",
+          status: "pinned",
+          pinned: true,
+          filtered: false,
+          counts: { extensions: 1, skills: 2, prompts: 0 },
+        },
+        {
+          canonicalIdentity: "git:git.corp.internal/team/secret-repo",
+          scope: "global",
+          sourceType: "git",
+          status: "installed",
+          pinned: true,
+          filtered: true,
+          counts: { extensions: 0, skills: 1, prompts: 1 },
+        },
+        {
+          canonicalIdentity: `local:${join("<REPO>", "tools", "my-pkg")}`,
+          scope: "repository",
+          sourceType: "local",
+          status: "installed",
+          pinned: false,
+          filtered: false,
+          counts: { extensions: 1, skills: 0, prompts: 0 },
+        },
+      ],
+      lastResolve: {
+        phase: "startup",
+        attempted: 3,
+        installed: 1,
+        skippedOffline: 1,
+        skippedUntrusted: 0,
+        failed: 0,
+        cancelled: false,
+        durationMs: 42,
+      },
+    });
+    const packagesSetting = payload.effectiveSettings.entries.find(
+      (entry: { key: string }) => entry.key === "packages",
+    );
+    expect(packagesSetting).toEqual({ key: "packages", source: "global", count: 3 });
+    expect(raw).not.toContain("@1.2.3");
+    expect(raw).not.toContain(repoRoot);
+  });
+});
+
+describe("Package Manager coverage: TUI /bug-report", () => {
+  it("applies Bug Report redaction, aggregate counts, 50-entry inventory cap with omitted count, omits subprocess stderr excerpts, and re-ingests Crash Log package fields", async () => {
+    const home = makeTempDir("pkg-br-home-");
+    const repoRoot = makeTempDir("pkg-br-repo-");
+    const cwd = makeTempDir("pkg-br-cwd-");
+
+    // Seed a Crash Log with package CLI fields and forbidden env vars.
+    mkdirSync(join(home, "logs"), { recursive: true });
+    writeFileSync(
+      join(home, "logs", "crash-20261231T000000000Z-1-abcd.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        timestamp: new Date().toISOString(),
+        trigger: "mainCatch",
+        exitCode: 70,
+        runtime: {
+          version: "0.1.0",
+          subcommand: "packages",
+          packageAction: "update",
+          flags: {
+            offline: true,
+            temporaryPackageCount: 2,
+            rawPackage: "npm:@secret/should-be-dropped",
+          },
+        },
+        terminal: {
+          stdinIsTTY: false,
+          stdoutIsTTY: false,
+          stderrIsTTY: false,
+          env: {
+            CODING_AGENT_OFFLINE: "1",
+            BUN_INSTALL_CACHE_DIR: "/secret/cache",
+            NPM_TOKEN: "npm_leaked",
+            GIT_ASKPASS: "/secret/askpass",
+          },
+        },
+        error: { name: "Error", message: "failed to fetch https://git.corp.internal/org/repo.git" },
+      }),
+    );
+
+    const inventory = [
+      {
+        canonicalIdentity: "npm:@acme/public-pkg",
+        scope: "global" as const,
+        sourceType: "npm" as const,
+        status: "installed" as const,
+        pinned: false,
+        filtered: false,
+        counts: { extensions: 1, skills: 0, prompts: 0 },
+      },
+      {
+        canonicalIdentity: "git:github.com/open/tool",
+        scope: "global" as const,
+        sourceType: "git" as const,
+        status: "pinned" as const,
+        pinned: true,
+        filtered: false,
+        counts: { extensions: 0, skills: 1, prompts: 0 },
+      },
+      {
+        canonicalIdentity: "git:git.corp.internal/team/private-repo",
+        scope: "repository" as const,
+        sourceType: "git" as const,
+        status: "installed" as const,
+        pinned: false,
+        filtered: true,
+        counts: { extensions: 1, skills: 1, prompts: 0 },
+      },
+      {
+        canonicalIdentity: `local:${join(repoRoot, "tools", "helper")}`,
+        scope: "temporary" as const,
+        sourceType: "local" as const,
+        status: "installed" as const,
+        pinned: false,
+        filtered: false,
+        counts: { extensions: 0, skills: 0, prompts: 1 },
+      },
+      ...Array.from({ length: 52 }, (_, i) => ({
+        canonicalIdentity: `npm:@bulk/pkg-${i}`,
+        scope: "global" as const,
+        sourceType: "npm" as const,
+        status: "installed" as const,
+        pinned: false,
+        filtered: false,
+        counts: { extensions: 0, skills: 0, prompts: 0 },
+      })),
+    ];
+
+    const diagnostics: DiagnosticStoreSnapshot = {
+      ...emptyDiagnostics(),
+      resourceDiagnostics: [
+        makeDiag({
+          id: "pkg-err-1",
+          severity: "warning",
+          phase: "startup",
+          subsystem: "package",
+          code: "operation_failed",
+          origin: "git:git.corp.internal/team/private-repo",
+          tool: "git",
+          exitCode: 128,
+          message: "fatal: repository 'https://git.corp.internal/team/private-repo' not found",
+        }),
+        makeDiag({
+          id: "pkg-col-1",
+          severity: "warning",
+          phase: "startup",
+          subsystem: "skill",
+          code: "skill_collision",
+          message: "duplicate skill",
+          collision: {
+            resourceType: "skill",
+            name: "review",
+            winnerSource: "package:git:github.com/open/tool",
+            loserSource: "package:git:git.corp.internal/team/private-repo",
+            resolution: "skipped",
+          },
+        }),
+      ],
+    };
+
+    const result = await writeBugReport({
+      home,
+      repoRoot,
+      cwd,
+      outputPath: "tui-packages.md",
+      env: {},
+      redact: (text) => text,
+      entryPoint: "tui:/bug-report",
+      diagnostics,
+      packages: {
+        repositoryTrust: "trusted",
+        offline: false,
+        gitAvailable: true,
+        inventory,
+        lastResolve: {
+          phase: "startup",
+          attempted: 56,
+          installed: 2,
+          skippedOffline: 0,
+          skippedUntrusted: 0,
+          failed: 1,
+          cancelled: false,
+          durationMs: 120,
+        },
+      },
+    });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error("write failed");
+    const md = readFileSync(result.path, "utf8");
+
+    expect(BUG_REPORT_MAX_PACKAGES).toBe(50);
+    expect(md).toContain("## Packages");
+    expect(md).toContain("- Repository trust: trusted");
+    expect(md).toContain("- Offline: false");
+    expect(md).toContain('"global":54');
+    expect(md).toContain('"repository":1');
+    expect(md).toContain('"temporary":1');
+    expect(md).toContain("- Omitted inventory entries: 6");
+    expect(md).toContain("npm:@acme/public-pkg");
+    expect(md).toContain("git:github.com/open/tool");
+    expect(md).toMatch(/git:<redacted-host>\/[0-9a-f]{8}/);
+    expect(md).toContain(JSON.stringify(`local:${join("<REPO>", "tools", "helper")}`));
+    expect(md).toContain("package:git:github.com/open/tool");
+    expect(md).toMatch(/package:git:<redacted-host>\/[0-9a-f]{8}/);
+    expect(md).not.toContain("git.corp.internal");
+    expect(md).not.toContain("private-repo");
+    // Subprocess stderr excerpt is omitted completely while structured fields remain.
+    expect(md).toContain('"tool": "git"');
+    expect(md).toContain('"exitCode": 128');
+    expect(md).toContain('"messageOmitted": true');
+    expect(md).not.toContain("fatal: repository");
+    // Crash Log package allow-list fields preserved; raw/forbidden fields dropped.
+    expect(md).toContain('"subcommand": "packages"');
+    expect(md).toContain('"packageAction": "update"');
+    expect(md).toContain('"offline": true');
+    expect(md).toContain('"temporaryPackageCount": 2');
+    expect(md).toContain('"CODING_AGENT_OFFLINE": "1"');
+    expect(md).not.toContain("should-be-dropped");
+    expect(md).not.toContain("npm_leaked");
+    expect(md).not.toContain("/secret/cache");
+    expect(md).not.toContain("/secret/askpass");
+    expect(md).toContain("<redacted-url>");
+  });
+});
+
+describe("Package Manager coverage: standalone coding-agent bug-report", () => {
+  it("emits read-only Settings-only configuredCounts respecting Trust Store without leaking sources", async () => {
+    const home = makeTempDir("pkg-cli-home-");
+    const repoRoot = makeTempDir("pkg-cli-repo-");
+    const cwd = makeTempDir("pkg-cli-cwd-");
+
+    writeFileSync(
+      join(home, "settings.json"),
+      JSON.stringify({
+        packages: [
+          "npm:@acme/global-one@1.0.0",
+          "git:git.corp.internal/org/global-repo",
+          "./global-local",
+        ],
+      }),
+    );
+    mkdirSync(join(repoRoot, ".coding-agent"), { recursive: true });
+    writeFileSync(
+      join(repoRoot, ".coding-agent", "settings.json"),
+      JSON.stringify({
+        packages: ["npm:@acme/repo-one", "git:github.com/org/repo-two"],
+      }),
+    );
+
+    // 1. Untrusted repository: only global packages are counted.
+    const untrustedExit = await runStandaloneBugReport({
+      args: { repoRoot, output: "untrusted.md" },
+      cwd,
+      env: { CODING_AGENT_HOME: home, CODING_AGENT_OFFLINE: "1" },
+      initialCredentials: [],
+      stdout: () => {},
+      stderr: () => {},
+    });
+    expect(untrustedExit).toBe(0);
+    const untrustedMd = readFileSync(join(cwd, "untrusted.md"), "utf8");
+    expect(untrustedMd).toContain("## Packages");
+    expect(untrustedMd).toContain("- Repository trust: untrusted");
+    expect(untrustedMd).toContain("- Offline: true");
+    expect(untrustedMd).toContain('Configured counts by scope: {"global":3,"repository":0}');
+    expect(untrustedMd).toContain('Configured counts by source type: {"npm":1,"git":1,"local":1}');
+    expect(untrustedMd).toContain(
+      "Runtime package inventory and auto-install summaries are available only from /bug-report in the TUI.",
+    );
+    expect(untrustedMd).not.toContain("@acme/global-one");
+    expect(untrustedMd).not.toContain("git.corp.internal");
+    expect(untrustedMd).not.toContain("@acme/repo-one");
+
+    // 2. Trusted repository: both global and repository packages are counted.
+    const canonicalRepo = await realpath(repoRoot);
+    await new DiskTrustStore({ home }).save(canonicalRepo, "trusted");
+    const trustedExit = await runStandaloneBugReport({
+      args: { repoRoot, output: "trusted.md" },
+      cwd,
+      env: { CODING_AGENT_HOME: home },
+      initialCredentials: [],
+      stdout: () => {},
+      stderr: () => {},
+    });
+    expect(trustedExit).toBe(0);
+    const trustedMd = readFileSync(join(cwd, "trusted.md"), "utf8");
+    expect(trustedMd).toContain("- Repository trust: trusted");
+    expect(trustedMd).toContain("- Offline: false");
+    expect(trustedMd).toContain('Configured counts by scope: {"global":3,"repository":2}');
+    expect(trustedMd).toContain('Configured counts by source type: {"npm":2,"git":2,"local":1}');
+    expect(trustedMd).not.toContain("@acme/repo-one");
+    expect(trustedMd).not.toContain("repo-two");
+  });
+
+  it("redacts private Git hosts in Bug Report diagnostic message, path, winnerPath, and loserPath without double hashing", async () => {
+    const realHome = await realpath(makeTempDir("pkg-br-leak-real-home-"));
+    const symlinkContainer = makeTempDir("pkg-br-leak-link-");
+    const symlinkHome = join(symlinkContainer, "home-link");
+    symlinkSync(realHome, symlinkHome, process.platform === "win32" ? "junction" : "dir");
+    const repoRoot = makeTempDir("pkg-br-leak-repo-");
+    const cwd = makeTempDir("pkg-br-leak-cwd-");
+
+    const simpleIdentity = "git:git.corp.internal/team/secret-repo";
+    const subgroupIdentity = "git:git.corp.internal/team/sub/nested-secret";
+    const expectedSimpleHash = createHash("sha256")
+      .update(simpleIdentity)
+      .digest("hex")
+      .slice(0, 8);
+    const expectedSubgroupHash = createHash("sha256")
+      .update(subgroupIdentity)
+      .digest("hex")
+      .slice(0, 8);
+
+    // 1. Symlinked CODING_AGENT_HOME with realpath in diagnostic + GitLab subgroup path
+    const privateRealHomeSubgroupSkill = join(
+      realHome,
+      "packages",
+      "git",
+      "git.corp.internal",
+      "team",
+      "sub",
+      "nested-secret",
+      "skills",
+      "a",
+      "SKILL.md",
+    );
+    // 2. Temporary --package store path (<CODING_AGENT_HOME>/tmp/packages/git/<hash16>/<host>/...)
+    const privateTmpSkill = join(
+      symlinkHome,
+      "tmp",
+      "packages",
+      "git",
+      "0123456789abcdef",
+      "git.corp.internal",
+      "team",
+      "temp-secret",
+      "skills",
+      "b",
+      "SKILL.md",
+    );
+    const privateRepoSkill = join(
+      repoRoot,
+      ".coding-agent",
+      "packages",
+      "git",
+      "git.corp.internal",
+      "team",
+      "secret-repo",
+      "skills",
+      "a",
+      "SKILL.md",
+    );
+    const publicGlobalSkill = join(
+      symlinkHome,
+      "packages",
+      "git",
+      "github.com",
+      "open",
+      "public-tool",
+      "skills",
+      "a",
+      "SKILL.md",
+    );
+
+    const diagnostics: DiagnosticStoreSnapshot = {
+      ...emptyDiagnostics(),
+      resourceDiagnostics: [
+        makeDiag({
+          id: "pkg-offline-1",
+          severity: "warning",
+          phase: "startup",
+          subsystem: "package",
+          code: "offline_missing",
+          origin: simpleIdentity,
+          message: `Package ${simpleIdentity} is missing and cannot be auto-installed in offline mode.`,
+        }),
+        makeDiag({
+          id: "pkg-offline-subgroup",
+          severity: "warning",
+          phase: "startup",
+          subsystem: "package",
+          code: "offline_missing",
+          origin: subgroupIdentity,
+          message: `Package ${subgroupIdentity} is missing.`,
+        }),
+        makeDiag({
+          id: "pkg-col-path-1",
+          severity: "warning",
+          phase: "startup",
+          subsystem: "skill",
+          code: "skill_collision",
+          path: privateRealHomeSubgroupSkill,
+          message: `Duplicate skill at ${privateRealHomeSubgroupSkill} and ${privateTmpSkill}`,
+          collision: {
+            resourceType: "skill",
+            name: "a",
+            winnerPath: privateRepoSkill,
+            loserPath: privateRealHomeSubgroupSkill,
+            winnerSource: `package:${simpleIdentity}`,
+            loserSource: `package:${subgroupIdentity}`,
+            resolution: "skipped",
+          },
+        }),
+        makeDiag({
+          id: "pkg-col-public-1",
+          severity: "warning",
+          phase: "startup",
+          subsystem: "skill",
+          code: "skill_collision",
+          path: publicGlobalSkill,
+          message: `Public skill at ${publicGlobalSkill}`,
+        }),
+      ],
+    };
+
+    const result = await writeBugReport({
+      home: symlinkHome,
+      repoRoot,
+      cwd,
+      outputPath: "private-git-leak.md",
+      env: {},
+      redact: (text) => text,
+      entryPoint: "tui:/bug-report",
+      diagnostics,
+    });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error("write failed");
+    const md = readFileSync(result.path, "utf8");
+    expect(md).not.toContain("git.corp.internal");
+    expect(md).not.toContain("secret-repo");
+    expect(md).not.toContain("nested-secret");
+    expect(md).not.toContain("temp-secret");
+    // Exact SHA-256 hash matches in both origin and message (no double hashing).
+    expect(md).toContain(`"origin": "git:<redacted-host>/${expectedSimpleHash}"`);
+    expect(md).toContain(
+      `Package git:<redacted-host>/${expectedSimpleHash} is missing and cannot be auto-installed in offline mode.`,
+    );
+    expect(md).toContain(`"origin": "git:<redacted-host>/${expectedSubgroupHash}"`);
+    expect(md).toContain(`Package git:<redacted-host>/${expectedSubgroupHash} is missing.`);
+    expect(md).toContain(`"winnerSource": "package:git:<redacted-host>/${expectedSimpleHash}"`);
+    expect(md).toContain(`"loserSource": "package:git:<redacted-host>/${expectedSubgroupHash}"`);
+    // Store paths (symlinked CODING_AGENT_HOME realpath, tmp --package, and repo store) scrubbed.
+    expect(md).toMatch(/<CODING_AGENT_HOME>(\\\\|\/)packages(\\\\|\/)git(\\\\|\/)<redacted-host>/);
+    expect(md).toMatch(
+      /<CODING_AGENT_HOME>(\\\\|\/)tmp(\\\\|\/)packages(\\\\|\/)git(\\\\|\/)0123456789abcdef(\\\\|\/)<redacted-host>/,
+    );
+    expect(md).toMatch(
+      /<REPO>(\\\\|\/)\.coding-agent(\\\\|\/)packages(\\\\|\/)git(\\\\|\/)<redacted-host>/,
+    );
+    expect(md).toContain("github.com");
+    expect(md).toContain("public-tool");
+  });
+
+  it("keeps PackageManager.gitAvailable unknown on spawn_failed and aborted, sets false on git_not_found, and true on exit", async () => {
+    const home = makeTempDir("pkg-gitavail-home-");
+    const repoRoot = makeTempDir("pkg-gitavail-repo-");
+    writeFileSync(
+      join(home, "settings.json"),
+      JSON.stringify({ packages: ["git:github.com/org/demo"] }),
+    );
+    const settings = await SettingsManager.create({ home, repoRoot, env: {} });
+
+    let mode: "eacces" | "aborted" | "enoent" | "nonzero" = "eacces";
+    const launcher: ChildProcessLauncher = {
+      launch: () => {
+        if (mode === "eacces") {
+          const err = Object.assign(new Error("permission denied"), { code: "EACCES" });
+          throw err;
+        }
+        if (mode === "enoent") {
+          const err = Object.assign(new Error("not found"), { code: "ENOENT" });
+          throw err;
+        }
+        return {
+          pid: 12345,
+          stdin: undefined,
+          stdout: new ReadableStream({
+            start(controller) {
+              controller.close();
+            },
+          }),
+          stderr: new ReadableStream({
+            start(controller) {
+              controller.close();
+            },
+          }),
+          exited: Promise.resolve(128),
+          kill: () => {},
+        } as unknown as ChildProcess;
+      },
+      terminateAll: () => {},
+    };
+
+    const pm = new PackageManager({
+      codingAgentHome: home,
+      repoRoot,
+      launcher,
+      settings,
+      isRepositoryTrusted: () => false,
+      env: {},
+    });
+    expect(pm.gitAvailable()).toBe("unknown");
+
+    // 1. spawn_failed (EACCES) must leave gitAvailable as "unknown".
+    mode = "eacces";
+    await pm.resolve({ mode: "startup" });
+    expect(pm.gitAvailable()).toBe("unknown");
+
+    // 2. Pre-aborted signal must leave gitAvailable as "unknown".
+    mode = "aborted";
+    const aborted = new AbortController();
+    aborted.abort();
+    await pm.resolve({ mode: "startup", signal: aborted.signal });
+    expect(pm.gitAvailable()).toBe("unknown");
+
+    // 3. git_not_found (ENOENT) sets gitAvailable to false.
+    mode = "enoent";
+    await pm.resolve({ mode: "startup" });
+    expect(pm.gitAvailable()).toBe(false);
+
+    // 4. Process actually spawned and exited (even non-zero) sets gitAvailable to true.
+    mode = "nonzero";
+    await pm.resolve({ mode: "startup" });
+    expect(pm.gitAvailable()).toBe(true);
+  });
 });

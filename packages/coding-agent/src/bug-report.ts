@@ -1,19 +1,40 @@
 import { randomBytes } from "node:crypto";
-import { lstatSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync } from "node:fs";
+import {
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+  unlinkSync,
+} from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { hostname, release, userInfo } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { errnoOf, normalizeWindowsShellPath } from "@coding-agent/tools";
+import { errnoOf, isOfflineEnv, normalizeWindowsShellPath } from "@coding-agent/tools";
 import type { BugReportArgs } from "./bug-report-args.ts";
 import { BUILD_INFO } from "./build-info.ts";
 import { bounded, diagnosticSanitizer, terminalEnv } from "./crash-log.ts";
 import { readCredentialsFile } from "./credentials-file.ts";
-import { createAddOnlyRedactor, diagnostic, type Redact } from "./diagnostics.ts";
+import {
+  createAddOnlyRedactor,
+  diagnostic,
+  PUBLIC_GIT_HOSTS,
+  type Redact,
+  redactPackageIdentity,
+  sanitizeStage3,
+} from "./diagnostics.ts";
 import type { ExitCode } from "./exit-codes.ts";
 import { createOwnerOnlyFile } from "./files.ts";
 import { readKeybindingsFile } from "./keybindings-file.ts";
 import { readMcpAuthStore } from "./mcp/auth-store.ts";
 import { type ModelsFileResult, readModelsFile } from "./models-file.ts";
+import type { PackageResolveSummary, RepositoryTrustStatus } from "./packages/manager.ts";
+import type {
+  PackageInventoryDebugEntry,
+  PackagesDebugSnapshot,
+} from "./packages/session-packages.ts";
+import { parsePackageSource } from "./packages/source.ts";
 import {
   type DiagnosticStoreSnapshot,
   fromKeybindingsFileNotice,
@@ -50,6 +71,7 @@ export const DEBUG_LOG_MAX_BYTES = 1024 * 1024;
 export const DEBUG_LOG_RETENTION = 5;
 export const BUG_REPORT_MAX_BYTES = 256 * 1024;
 export const BUG_REPORT_MAX_DIAGNOSTICS = 100;
+export const BUG_REPORT_MAX_PACKAGES = 50;
 export const CRASH_LOG_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 const MD_PATH = /\.md$/i;
@@ -113,6 +135,8 @@ export interface SettingsInput {
   readonly repoRaw?: Readonly<SettingsObject>;
 }
 
+export type { PackageInventoryDebugEntry, PackagesDebugSnapshot };
+
 interface DiagnosticFileOptions {
   readonly home: string;
   readonly repoRoot: string;
@@ -121,6 +145,7 @@ interface DiagnosticFileOptions {
   readonly entryPoint: string;
   readonly diagnostics: DiagnosticStoreSnapshot;
   readonly settings?: SettingsInput;
+  readonly packages?: PackagesDebugSnapshot;
   readonly tui?: TuiStateSnapshot;
   readonly session?: SessionSummary;
   readonly now?: () => Date;
@@ -132,9 +157,26 @@ export interface WriteDebugLogOptions extends DiagnosticFileOptions {
   readonly telemetry?: TelemetryDebugStatus;
 }
 
+export interface StandalonePackagesSummary {
+  readonly repositoryTrust: RepositoryTrustStatus;
+  readonly offline: boolean;
+  readonly configuredCounts: {
+    readonly byScope: {
+      readonly global: number;
+      readonly repository: number;
+    };
+    readonly bySourceType: {
+      readonly npm: number;
+      readonly git: number;
+      readonly local: number;
+    };
+  };
+}
+
 export interface WriteBugReportOptions extends DiagnosticFileOptions {
   readonly cwd: string;
   readonly outputPath?: string;
+  readonly standalonePackages?: StandalonePackagesSummary;
   readonly sessionNote?: string;
   readonly diagnosticsNote?: string;
   readonly redactionWarnings?: readonly string[];
@@ -192,9 +234,61 @@ function repositoryScrubber(name: string): Redact {
   return (text) => text.replace(pattern, "<REPO>");
 }
 
+const FREE_TEXT_GIT_IDENTITY_PATTERN = /\bgit:(?!\/\/)([^\s'",;)}\]]+\/[^\s'",;)}\]]+)/g;
+const GIT_PACKAGE_STORE_PATH_PATTERN =
+  /((?:<CODING_AGENT_HOME>(?:[\\/]tmp)?|<REPO>(?:[\\/]\.coding-agent)?)[\\/]packages[\\/]git[\\/])((?:[0-9a-f]{16}[\\/])?)([^\\/\s'",;)}\]]+)([^\s'",;)}\]]*)/g;
+
+function safeRealpath(path: string): string | undefined {
+  try {
+    return realpathSync(path);
+  } catch {
+    return undefined;
+  }
+}
+
+function pathPrefixPattern(path: string, platform: NodeJS.Platform): RegExp {
+  return new RegExp(
+    path
+      .split(/[\\/]/)
+      .map((part) => escapeRegExp(part))
+      .join("[\\\\/]"),
+    platform === "win32" ? "gi" : "g",
+  );
+}
+
+function scrubPrivateGitIdentitiesAndStorePaths(text: string): string {
+  const afterIdentities = text.replace(FREE_TEXT_GIT_IDENTITY_PATTERN, (match) => {
+    const trailing = match.match(/[.,;:!?]+$/)?.[0] ?? "";
+    const identity = trailing ? match.slice(0, -trailing.length) : match;
+    if (identity.startsWith("git:<redacted-host>/") || !identity.includes("/")) return match;
+    return `${redactPackageIdentity(identity, { tier: "bugReport" })}${trailing}`;
+  });
+  return afterIdentities.replace(
+    GIT_PACKAGE_STORE_PATH_PATTERN,
+    (match, prefix: string, tmpHash: string, firstSeg: string, rest: string) => {
+      if (PUBLIC_GIT_HOSTS.has(firstSeg.toLowerCase())) return match;
+      if (tmpHash !== "" && firstSeg === "repo") return match;
+      const trailing = rest.match(/[.,;:!?]+$/)?.[0] ?? "";
+      return `${prefix}${tmpHash}<redacted-host>${trailing}`;
+    },
+  );
+}
+
 function buildSanitizer(options: PrivacyOptions): Redact {
   const { home, repoRoot, redact, stripIdentifiers, platform } = options;
   const sanitize = diagnosticSanitizer({ home, repoRoot, redact }, platform);
+  const realHome = safeRealpath(home);
+  const realRepoRoot = safeRealpath(repoRoot);
+  const extraPaths = [
+    ...(realRepoRoot !== undefined && realRepoRoot !== repoRoot && realRepoRoot.length > 1
+      ? [{ path: realRepoRoot, label: "<REPO>" }]
+      : []),
+    ...(realHome !== undefined && realHome !== home && realHome.length > 1
+      ? [{ path: realHome, label: "<CODING_AGENT_HOME>" }]
+      : []),
+  ]
+    .sort((a, b) => b.path.length - a.path.length)
+    .map(({ path, label }) => ({ pattern: pathPrefixPattern(path, platform), label }));
   const repoBase = basename(repoRoot);
   const host = stripIdentifiers ? safeHostname() : undefined;
   const username = stripIdentifiers ? safeUsername() : undefined;
@@ -206,14 +300,75 @@ function buildSanitizer(options: PrivacyOptions): Redact {
       : undefined;
 
   return (input: string): string => {
-    let clean = sanitize(input);
+    let prepared = stripIdentifiers ? sanitizeStage3(input, { bugReport: true }) : input;
+    // Replace realpaths before `diagnosticSanitizer` replaces `homedir()` with `<HOME>`,
+    // so symlinked `CODING_AGENT_HOME` / `repoRoot` inside `$HOME` (e.g. Windows `%TEMP%`)
+    // still map to `<CODING_AGENT_HOME>` / `<REPO>`.
+    for (const { pattern, label } of extraPaths) prepared = prepared.replace(pattern, label);
+    let clean = sanitize(prepared);
     if (stripIdentifiers) {
+      clean = scrubPrivateGitIdentitiesAndStorePaths(clean);
       if (userPathPattern !== undefined) clean = clean.replace(userPathPattern, "$1<USER>");
       clean = clean.replace(/([\\/]+(?:Users|home)[\\/]+)[^\\/\s]+/gi, "$1<USER>");
       if (stripRepo) clean = stripRepo(clean);
       if (hostPattern !== undefined) clean = clean.replace(hostPattern, "<HOST>");
     }
     return clean;
+  };
+}
+
+function buildBugReportIdentityRedactor(
+  options: PrivacyOptions,
+  clean: Redact,
+): (value: string) => string {
+  const redactCanonical = (identity: string): string =>
+    clean(
+      redactPackageIdentity(identity, {
+        tier: "bugReport",
+        repoRoot: options.repoRoot,
+        codingAgentHome: options.home,
+        platform: options.platform,
+      }),
+    );
+  return (value: string): string => {
+    const prefix = value.startsWith("package:") ? "package:" : "";
+    const body = prefix ? value.slice(prefix.length) : value;
+    if (body.startsWith("npm:") || body.startsWith("git:") || body.startsWith("local:")) {
+      return `${prefix}${redactCanonical(body)}`;
+    }
+    return clean(value);
+  };
+}
+
+function mapPackageInventoryEntry(
+  entry: PackageInventoryDebugEntry,
+  redactIdentity: (identity: string) => string,
+): PackageInventoryDebugEntry {
+  return {
+    canonicalIdentity: redactIdentity(entry.canonicalIdentity),
+    scope: entry.scope,
+    sourceType: entry.sourceType,
+    status: entry.status,
+    pinned: entry.pinned,
+    filtered: entry.filtered,
+    counts: {
+      extensions: entry.counts.extensions,
+      skills: entry.counts.skills,
+      prompts: entry.counts.prompts,
+    },
+  };
+}
+
+function clonePackageLastResolve(summary: PackageResolveSummary): PackageResolveSummary {
+  return {
+    phase: summary.phase,
+    attempted: summary.attempted,
+    installed: summary.installed,
+    skippedOffline: summary.skippedOffline,
+    skippedUntrusted: summary.skippedUntrusted,
+    failed: summary.failed,
+    cancelled: summary.cancelled,
+    durationMs: summary.durationMs,
   };
 }
 
@@ -391,9 +546,16 @@ function sanitizeDiagnosticForDebug(diag: ResourceDiagnostic, clean: Redact) {
   return sanitizeJsonValue(diag, clean);
 }
 
-function sanitizeDiagnosticForBugReport(diag: ResourceDiagnostic, clean: Redact) {
+function sanitizeDiagnosticForBugReport(
+  diag: ResourceDiagnostic,
+  clean: Redact,
+  redactIdentity: (value: string) => string,
+) {
+  const omitPackageStderr =
+    diag.subsystem === "package" && (diag.tool !== undefined || diag.exitCode !== undefined);
   const omitText =
     diag.subsystem === "ai" ||
+    omitPackageStderr ||
     ((diag.subsystem === "extension" || diag.subsystem === "projection") &&
       diag.phase === "runtime");
   const base: Record<string, unknown> = {
@@ -404,10 +566,23 @@ function sanitizeDiagnosticForBugReport(diag: ResourceDiagnostic, clean: Redact)
     subsystem: diag.subsystem,
   };
   if (diag.code !== undefined) base.code = clean(diag.code);
-  if (diag.source !== undefined) base.source = clean(diag.source);
-  if (diag.origin !== undefined) base.origin = clean(diag.origin);
+  if (diag.tool !== undefined) base.tool = diag.tool;
+  if (diag.exitCode !== undefined) base.exitCode = diag.exitCode;
+  if (diag.source !== undefined) base.source = redactIdentity(diag.source);
+  if (diag.origin !== undefined) base.origin = redactIdentity(diag.origin);
   if (diag.fatal !== undefined) base.fatal = diag.fatal;
-  if (diag.collision !== undefined) base.collision = sanitizeJsonValue(diag.collision, clean);
+  if (diag.collision !== undefined) {
+    const collision = {
+      ...diag.collision,
+      ...(diag.collision.winnerSource === undefined
+        ? {}
+        : { winnerSource: redactIdentity(diag.collision.winnerSource) }),
+      ...(diag.collision.loserSource === undefined
+        ? {}
+        : { loserSource: redactIdentity(diag.collision.loserSource) }),
+    };
+    base.collision = sanitizeJsonValue(collision, clean);
+  }
   if (!omitText) {
     base.message = clean(diag.message);
     if (diag.path !== undefined) base.path = clean(diag.path);
@@ -515,12 +690,17 @@ function allowListCrashPayload(
       "isCompiledBinary",
       "entryMode",
       "subcommand",
+      "packageAction",
       "sessionId",
       ...(stripRepoName ? [] : ["repoRootBasename"]),
     ];
     const rt = pickAllowedFields(raw.runtime, rtKeys, clean);
     if (isRecord(raw.runtime.flags)) {
-      rt.flags = pickAllowedFields(raw.runtime.flags, ["profile", "approvalPolicy"], clean);
+      rt.flags = pickAllowedFields(
+        raw.runtime.flags,
+        ["profile", "approvalPolicy", "offline", "temporaryPackageCount"],
+        clean,
+      );
     }
     result.runtime = rt;
   }
@@ -755,6 +935,28 @@ export async function writeDebugLog(options: WriteDebugLogOptions): Promise<Debu
             : { activeTracePath: clean(options.telemetry.activeTracePath) }),
         };
 
+  const redactLocalIdentity = (identity: string): string =>
+    clean(
+      redactPackageIdentity(identity, {
+        tier: "local",
+        repoRoot: options.repoRoot,
+        codingAgentHome: options.home,
+        platform,
+      }),
+    );
+  const packagesSection =
+    options.packages === undefined
+      ? undefined
+      : {
+          repositoryTrust: options.packages.repositoryTrust,
+          offline: options.packages.offline,
+          gitAvailable: options.packages.gitAvailable,
+          inventory: options.packages.inventory.map((entry) =>
+            mapPackageInventoryEntry(entry, redactLocalIdentity),
+          ),
+          lastResolve: clonePackageLastResolve(options.packages.lastResolve),
+        };
+
   const buildJson = (kept: readonly unknown[], omitted: number): string => {
     const payload = {
       schemaVersion: 1,
@@ -763,6 +965,7 @@ export async function writeDebugLog(options: WriteDebugLogOptions): Promise<Debu
       terminal: terminalInfo(options.env, clean),
       ...(options.tui === undefined ? {} : { tui: options.tui }),
       effectiveSettings: buildEffectiveSettingsSection(options.settings, clean),
+      ...(packagesSection === undefined ? {} : { packages: packagesSection }),
       diagnostics: {
         droppedResourceCount: options.diagnostics.droppedResourceCount,
         droppedRuntimeCount: options.diagnostics.droppedRuntimeCount,
@@ -802,12 +1005,59 @@ export async function writeDebugLog(options: WriteDebugLogOptions): Promise<Debu
   }
 }
 
+interface BugReportRuntimePackagesSection {
+  readonly kind: "runtime";
+  readonly repositoryTrust: RepositoryTrustStatus;
+  readonly offline: boolean;
+  readonly countsByScope: Readonly<Record<string, number>>;
+  readonly countsBySourceType: Readonly<Record<string, number>>;
+  readonly countsByStatus: Readonly<Record<string, number>>;
+  readonly lastResolve: PackageResolveSummary;
+  readonly omittedCount: number;
+  readonly inventory: readonly PackageInventoryDebugEntry[];
+}
+
+interface BugReportStandalonePackagesSection extends StandalonePackagesSummary {
+  readonly kind: "standalone";
+}
+
+type BugReportPackagesSection =
+  | BugReportRuntimePackagesSection
+  | BugReportStandalonePackagesSection;
+
+function buildBugReportPackagesSection(
+  packages: PackagesDebugSnapshot,
+  redactIdentity: (value: string) => string,
+): BugReportRuntimePackagesSection {
+  const countsByScope: Record<string, number> = {};
+  const countsBySourceType: Record<string, number> = {};
+  const countsByStatus: Record<string, number> = {};
+  for (const entry of packages.inventory) {
+    countsByScope[entry.scope] = (countsByScope[entry.scope] ?? 0) + 1;
+    countsBySourceType[entry.sourceType] = (countsBySourceType[entry.sourceType] ?? 0) + 1;
+    countsByStatus[entry.status] = (countsByStatus[entry.status] ?? 0) + 1;
+  }
+  const kept = packages.inventory.slice(0, BUG_REPORT_MAX_PACKAGES);
+  return {
+    kind: "runtime",
+    repositoryTrust: packages.repositoryTrust,
+    offline: packages.offline,
+    countsByScope,
+    countsBySourceType,
+    countsByStatus,
+    lastResolve: clonePackageLastResolve(packages.lastResolve),
+    omittedCount: Math.max(0, packages.inventory.length - kept.length),
+    inventory: kept.map((entry) => mapPackageInventoryEntry(entry, redactIdentity)),
+  };
+}
+
 function renderBugReportMarkdown(options: {
   readonly now: Date;
   readonly runtime: ReturnType<typeof runtimeInfo>;
   readonly terminal: ReturnType<typeof terminalInfo>;
   readonly tui?: TuiStateSnapshot;
   readonly effectiveSettings: ReturnType<typeof buildEffectiveSettingsSection>;
+  readonly packages?: BugReportPackagesSection;
   readonly diagnostics: {
     readonly droppedResourceCount: number;
     readonly droppedRuntimeCount: number;
@@ -904,6 +1154,37 @@ function renderBugReportMarkdown(options: {
     }
   }
 
+  if (options.packages !== undefined) {
+    const pkg = options.packages;
+    lines.push(
+      "",
+      "## Packages",
+      "",
+      `- Repository trust: ${pkg.repositoryTrust}`,
+      `- Offline: ${pkg.offline}`,
+    );
+    if (pkg.kind === "standalone") {
+      lines.push(
+        `- Configured counts by scope: ${JSON.stringify(pkg.configuredCounts.byScope)}`,
+        `- Configured counts by source type: ${JSON.stringify(pkg.configuredCounts.bySourceType)}`,
+        "- Note: Runtime package inventory and auto-install summaries are available only from /bug-report in the TUI.",
+      );
+    } else {
+      lines.push(
+        `- Counts by scope: ${JSON.stringify(pkg.countsByScope)}`,
+        `- Counts by source type: ${JSON.stringify(pkg.countsBySourceType)}`,
+        `- Counts by status: ${JSON.stringify(pkg.countsByStatus)}`,
+        `- Last resolve: ${JSON.stringify(pkg.lastResolve)}`,
+        `- Omitted inventory entries: ${pkg.omittedCount}`,
+      );
+      if (pkg.inventory.length > 0) {
+        lines.push("", safeJsonFence(JSON.stringify(pkg.inventory, null, 2)));
+      } else {
+        lines.push("- Inventory: none");
+      }
+    }
+  }
+
   lines.push(
     "",
     "## Diagnostics",
@@ -974,13 +1255,15 @@ export async function writeBugReport(
   if (!target.ok) return { ok: false, reason: { code: "invalid_path" } };
 
   const platform = options.platform ?? process.platform;
-  const clean = buildSanitizer({
+  const privacy: PrivacyOptions = {
     home: options.home,
     repoRoot: options.repoRoot,
     redact: options.redact,
     stripIdentifiers: true,
     platform,
-  });
+  };
+  const clean = buildSanitizer(privacy);
+  const redactIdentity = buildBugReportIdentityRedactor(privacy, clean);
 
   const nonInfoSorted = sortDiagnosticsByPriority(
     [...options.diagnostics.resourceDiagnostics, ...options.diagnostics.runtimeDiagnostics].filter(
@@ -989,11 +1272,17 @@ export async function writeBugReport(
   );
   const capped = nonInfoSorted.slice(0, BUG_REPORT_MAX_DIAGNOSTICS);
   const baseOmitted = nonInfoSorted.length - capped.length;
-  const entries = capped.map((diag) => sanitizeDiagnosticForBugReport(diag, clean));
+  const entries = capped.map((diag) => sanitizeDiagnosticForBugReport(diag, clean, redactIdentity));
 
   const runtime = runtimeInfo(options.entryPoint, platform);
   const terminal = terminalInfo(options.env, clean);
   const effectiveSettings = buildEffectiveSettingsSection(options.settings, clean);
+  const packagesSection: BugReportPackagesSection | undefined =
+    options.packages !== undefined
+      ? buildBugReportPackagesSection(options.packages, redactIdentity)
+      : options.standalonePackages !== undefined
+        ? { kind: "standalone", ...options.standalonePackages }
+        : undefined;
   const crashLog = readNewestCrashLogSection(
     options.home,
     options.repoRoot,
@@ -1024,6 +1313,7 @@ export async function writeBugReport(
       terminal,
       ...(options.tui === undefined ? {} : { tui: options.tui }),
       effectiveSettings,
+      ...(packagesSection === undefined ? {} : { packages: packagesSection }),
       diagnostics: {
         droppedResourceCount: options.diagnostics.droppedResourceCount,
         droppedRuntimeCount: options.diagnostics.droppedRuntimeCount,
@@ -1200,6 +1490,7 @@ export async function runStandaloneBugReport(
   };
 
   let settingsInput: SettingsInput | undefined;
+  let standalonePackages: StandalonePackagesSummary | undefined;
   try {
     const trustStore = new DiskTrustStore({ home, platform });
     const trustGate: SettingsTrustGate = {
@@ -1226,10 +1517,36 @@ export async function runStandaloneBugReport(
       const converted = fromSettingsError(err, "startup");
       pushDiag(converted);
     }
+    const snapshot = manager.getSnapshot();
     settingsInput = {
-      snapshot: manager.getSnapshot(),
+      snapshot,
       globalRaw: manager.getGlobalRaw(),
       repoRaw: manager.getRepoRaw(),
+    };
+    const configured = manager.getPackages();
+    const repoEntries = snapshot.repoFile.trusted ? configured.repository : [];
+    const bySourceType = { npm: 0, git: 0, local: 0 };
+    for (const entry of [...configured.global, ...repoEntries]) {
+      const parsed = parsePackageSource(entry.source);
+      if (parsed.ok) bySourceType[parsed.source.kind] += 1;
+    }
+    standalonePackages = {
+      // Standalone bug-report intentionally does not inspect an untrusted Repository Settings File
+      // (ADR 0022 §8.3), so any untrusted repo settings file reports "untrusted" rather than
+      // probing whether it declares `packages`.
+      repositoryTrust: snapshot.repoFile.trusted
+        ? "trusted"
+        : snapshot.repoFile.exists
+          ? "untrusted"
+          : "none",
+      offline: isOfflineEnv(env, platform),
+      configuredCounts: {
+        byScope: {
+          global: configured.global.length,
+          repository: repoEntries.length,
+        },
+        bySourceType,
+      },
     };
   } catch {
     pushDiag({
@@ -1298,6 +1615,7 @@ export async function runStandaloneBugReport(
       droppedRuntimeCount: 0,
     },
     ...(settingsInput === undefined ? {} : { settings: settingsInput }),
+    ...(standalonePackages === undefined ? {} : { standalonePackages }),
     ...(session === undefined ? {} : { session }),
     ...(sessionNote === undefined ? {} : { sessionNote }),
     diagnosticsNote:
